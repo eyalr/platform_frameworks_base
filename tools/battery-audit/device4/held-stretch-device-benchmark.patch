@@ -1,0 +1,383 @@
+diff --git a/core/tests/coretests/src/android/widget/HeldStretchDeviceBenchmark.java b/core/tests/coretests/src/android/widget/HeldStretchDeviceBenchmark.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..57f06341e33deb05ae1ac2316241b874f32ab4ba
+--- /dev/null
++++ b/core/tests/coretests/src/android/widget/HeldStretchDeviceBenchmark.java
+@@ -0,0 +1,377 @@
++/*
++ * Copyright (C) 2026 The Android Open Source Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++package android.widget;
++
++import static org.junit.Assume.assumeTrue;
++
++import android.animation.ValueAnimator;
++import android.app.Instrumentation;
++import android.graphics.Color;
++import android.os.Bundle;
++import android.os.SystemClock;
++import android.platform.test.annotations.DisabledOnRavenwood;
++import android.util.Log;
++import android.view.InputDevice;
++import android.view.MotionEvent;
++import android.view.View;
++import android.view.ViewGroup;
++import android.view.ViewTreeObserver;
++import android.view.WindowManager;
++
++import androidx.test.ext.junit.runners.AndroidJUnit4;
++import androidx.test.platform.app.InstrumentationRegistry;
++import androidx.test.rule.ActivityTestRule;
++
++import org.junit.Rule;
++import org.junit.Test;
++import org.junit.runner.RunWith;
++
++import java.util.ArrayList;
++import java.util.List;
++import java.util.Locale;
++import java.util.concurrent.atomic.AtomicReference;
++
++/** Opt-in root draw counts for attached stock or patched scrolling widgets. */
++@DisabledOnRavenwood
++@RunWith(AndroidJUnit4.class)
++public class HeldStretchDeviceBenchmark {
++    private static final String TAG = "HeldStretchBenchmark";
++    private static final int ROWS = 80;
++    private static final int FRAME_MS = 20;
++    private static final int MOVES = 24;
++    private static final int IDLE_MS = 1_000;
++    private static final int HOLD_MS = 1_000;
++    private static final int RELEASE_MS = 800;
++    private static final String HEADER =
++            "view,trial,phase,elapsed_ms,root_draws,width_px,height_px";
++
++    @Rule
++    public final ActivityTestRule<TextViewActivity> mActivityRule =
++            new ActivityTestRule<>(TextViewActivity.class, false, false);
++
++    private final Instrumentation mInstrumentation = InstrumentationRegistry.getInstrumentation();
++
++    @Test
++    public void measureRootDraws() {
++        final Bundle args = InstrumentationRegistry.getArguments();
++        assumeTrue("Enable with -e heldStretchBenchmark true",
++                "true".equals(args.getString("heldStretchBenchmark")));
++        final int trials = Integer.parseInt(args.getString("heldStretchTrials", "3"));
++        if (trials < 1 || trials > 10) {
++            throw new IllegalArgumentException("heldStretchTrials must be between 1 and 10");
++        }
++
++        final TextViewActivity activity = mActivityRule.launchActivity(null);
++        final float[] savedScale = new float[1];
++        final boolean[] savedTouchMode = new boolean[1];
++        onMain(() -> {
++            savedScale[0] = ValueAnimator.getDurationScale();
++            savedTouchMode[0] = activity.getWindow().getDecorView().isInTouchMode();
++        });
++        try {
++            mInstrumentation.setInTouchMode(true);
++            onMain(() -> {
++                ValueAnimator.setDurationScale(1f);
++                activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
++            });
++            emit(HEADER);
++            for (int trial = 1; trial <= trials; trial++) {
++                for (Widget widget : Widget.values()) {
++                    final Trial sample = new Trial(activity, widget, trial);
++                    try {
++                        sample.measure();
++                    } finally {
++                        onMain(sample::close);
++                    }
++                    sample.rows.forEach(HeldStretchDeviceBenchmark.this::emit);
++                }
++            }
++        } finally {
++            try {
++                onMain(() -> {
++                    ValueAnimator.setDurationScale(savedScale[0]);
++                    activity.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
++                });
++            } finally {
++                mInstrumentation.setInTouchMode(savedTouchMode[0]);
++            }
++        }
++    }
++
++    private void onMain(Runnable action) {
++        // Propagate assertions to the instrumentation thread so its cleanup still runs.
++        final AtomicReference<Throwable> failure = new AtomicReference<>();
++        mInstrumentation.runOnMainSync(() -> {
++            try {
++                action.run();
++            } catch (Throwable t) {
++                failure.set(t);
++            }
++        });
++        if (failure.get() != null) {
++            throw new AssertionError("Benchmark action on the main thread", failure.get());
++        }
++    }
++
++    private void emit(String csv) {
++        final Bundle row = new Bundle();
++        row.putString("held_stretch_csv", csv);
++        mInstrumentation.sendStatus(2, row);
++        Log.i(TAG, "held_stretch_csv=" + csv);
++    }
++
++    private enum Widget {
++        SCROLL_VIEW(false), HORIZONTAL_SCROLL_VIEW(true), LIST_VIEW(false), GRID_VIEW(false);
++
++        final boolean horizontal;
++
++        Widget(boolean horizontal) {
++            this.horizontal = horizontal;
++        }
++
++        View create(TextViewActivity activity) {
++            final View view;
++            if (this == SCROLL_VIEW || this == HORIZONTAL_SCROLL_VIEW) {
++                final LinearLayout content = new LinearLayout(activity);
++                content.setOrientation(horizontal ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
++                for (int i = 0; i < ROWS / 2; i++) {
++                    final View item = row(activity, i);
++                    final int extent = item.getLayoutParams().height;
++                    final int match = ViewGroup.LayoutParams.MATCH_PARENT;
++                    content.addView(item, new LinearLayout.LayoutParams(horizontal ? extent : match,
++                            horizontal ? match : extent));
++                }
++                if (horizontal) {
++                    final HorizontalScrollView scroll = new HorizontalScrollView(activity);
++                    scroll.addView(content);
++                    view = scroll;
++                } else {
++                    final ScrollView scroll = new ScrollView(activity);
++                    scroll.addView(content);
++                    view = scroll;
++                }
++            } else {
++                final AbsListView list;
++                if (this == GRID_VIEW) {
++                    final GridView grid = new GridView(activity);
++                    grid.setNumColumns(2);
++                    list = grid;
++                } else {
++                    list = new ListView(activity);
++                }
++                list.setAdapter(new BaseAdapter() {
++                    @Override
++                    public int getCount() {
++                        return ROWS;
++                    }
++
++                    @Override
++                    public Object getItem(int position) {
++                        return position;
++                    }
++
++                    @Override
++                    public long getItemId(int position) {
++                        return position;
++                    }
++
++                    @Override
++                    public View getView(int position, View convertView, ViewGroup parent) {
++                        final View row = convertView == null ? row(activity, position) : convertView;
++                        row.setBackgroundColor(color(position));
++                        return row;
++                    }
++                });
++                view = list;
++            }
++            view.setBackgroundColor(Color.WHITE);
++            view.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
++            view.setOverScrollMode(View.OVER_SCROLL_ALWAYS);
++            view.setVerticalScrollBarEnabled(false);
++            view.setHorizontalScrollBarEnabled(false);
++            return view;
++        }
++
++        private static View row(TextViewActivity activity, int position) {
++            final View row = new View(activity);
++            final int extent = Math.round(96 * activity.getResources().getDisplayMetrics().density);
++            row.setBackgroundColor(color(position));
++            row.setLayoutParams(new AbsListView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
++                    extent));
++            return row;
++        }
++
++        private static int color(int position) {
++            return position % 2 == 0 ? 0xffc7d6e0 : 0xffe3eaf0;
++        }
++    }
++
++    private final class Trial implements ViewTreeObserver.OnDrawListener {
++        private final TextViewActivity mActivity;
++        private final Widget mWidget;
++        private final int mTrial;
++        final List<String> rows = new ArrayList<>();
++
++        // These fields are used only on the main thread.
++        private View mView;
++        private ViewTreeObserver mObserver;
++        private int mDraws;
++        private long mStart;
++        private long mDownTime;
++        private float mPosition;
++
++        Trial(TextViewActivity activity, Widget widget, int trial) {
++            mActivity = activity;
++            mWidget = widget;
++            mTrial = trial;
++        }
++
++        @Override
++        public void onDraw() {
++            mDraws++;
++        }
++
++        void measure() {
++            onMain(() -> {
++                mView = mWidget.create(mActivity);
++                mActivity.setContentView(mView);
++            });
++            awaitReady();
++            onMain(() -> {
++                mObserver = mView.getViewTreeObserver();
++                mObserver.addOnDrawListener(this);
++            });
++            SystemClock.sleep(350);
++            count("idle", IDLE_MS);
++            onMain(() -> {
++                check(!canScroll(-1) && canScroll(1), "widget not at its scrollable start");
++                begin();
++            });
++            swipe(0.78f, 0.25f, MOVES);
++            touch(MotionEvent.ACTION_CANCEL, 0.25f);
++            onMain(() -> check(canScroll(-1), "ordinary swipe did not move content"));
++            end("ordinary");
++
++            // Reset via a fresh widget to avoid relying on different scroll APIs or leaving a
++            // fling running. It stays in the same activity and under the same root listener.
++            onMain(() -> {
++                mView = mWidget.create(mActivity);
++                mActivity.setContentView(mView);
++            });
++            awaitReady();
++            SystemClock.sleep(350);
++            onMain(() -> check(!canScroll(-1) && canScroll(1), "widget not at its scrollable start"));
++            swipe(0.28f, 0.75f, 10);
++            count("held", HOLD_MS);
++            onMain(() -> {
++                begin();
++                dispatch(MotionEvent.ACTION_UP, 0.75f);
++            });
++            SystemClock.sleep(RELEASE_MS);
++            end("release");
++        }
++
++        private void awaitReady() {
++            final long deadline = SystemClock.uptimeMillis() + 5_000;
++            final boolean[] ready = new boolean[1];
++            do {
++                onMain(() -> ready[0] = mView.isAttachedToWindow() && mView.hasWindowFocus()
++                        && mView.isHardwareAccelerated() && mView.isInTouchMode()
++                        && mView.getWidth() > 0 && mView.getHeight() > 0 && canScroll(1));
++                if (ready[0]) return;
++                SystemClock.sleep(50);
++            } while (SystemClock.uptimeMillis() < deadline);
++            throw new AssertionError("Expected an unlocked, focused hardware activity in touch mode");
++        }
++
++        private boolean canScroll(int direction) {
++            return mWidget.horizontal ? mView.canScrollHorizontally(direction)
++                    : mView.canScrollVertically(direction);
++        }
++
++        private void count(String name, int duration) {
++            onMain(this::begin);
++            SystemClock.sleep(duration);
++            end(name);
++        }
++
++        private void begin() {
++            check(mView.hasWindowFocus(), "activity lost focus before measurement");
++            mDraws = 0;
++            mStart = SystemClock.uptimeMillis();
++        }
++
++        private void end(String name) {
++            final String[] row = new String[1];
++            onMain(() -> {
++                check(mView.hasWindowFocus(), "activity lost focus during measurement");
++                row[0] = String.format(Locale.ROOT, "%s,%d,%s,%d,%d,%d,%d", mWidget, mTrial, name,
++                        SystemClock.uptimeMillis() - mStart, mDraws, mView.getWidth(),
++                        mView.getHeight());
++            });
++            rows.add(row[0]);
++        }
++
++        private void swipe(float start, float end, int moves) {
++            touch(MotionEvent.ACTION_DOWN, start);
++            final long now = SystemClock.uptimeMillis();
++            for (int i = 1; i <= moves; i++) {
++                SystemClock.sleep(Math.max(0, now + (long) i * FRAME_MS - SystemClock.uptimeMillis()));
++                touch(MotionEvent.ACTION_MOVE, start + (end - start) * i / moves);
++            }
++        }
++
++        private void touch(int action, float position) {
++            onMain(() -> dispatch(action, position));
++        }
++
++        private void dispatch(int action, float position) {
++            final long now = SystemClock.uptimeMillis();
++            if (action == MotionEvent.ACTION_DOWN) mDownTime = now;
++            mPosition = position;
++            final float x = mView.getWidth() * (mWidget.horizontal ? position : 0.5f);
++            final float y = mView.getHeight() * (mWidget.horizontal ? 0.5f : position);
++            final MotionEvent event = MotionEvent.obtain(mDownTime, now, action, x, y, 0);
++            event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
++            try {
++                final boolean handled = mView.dispatchTouchEvent(event);
++                if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
++                    mDownTime = 0;
++                }
++                check(handled, "touch not handled: " + action);
++            } finally {
++                event.recycle();
++            }
++        }
++
++        void close() {
++            if (mView == null) return;
++            try {
++                if (mDownTime != 0) dispatch(MotionEvent.ACTION_CANCEL, mPosition);
++            } finally {
++                if (mObserver != null && mObserver.isAlive()) {
++                    mObserver.removeOnDrawListener(this);
++                }
++                mActivity.setContentView(new View(mActivity));
++            }
++        }
++
++        private void check(boolean valid, String reason) {
++            if (!valid) throw new AssertionError(mWidget + " trial " + mTrial + ": " + reason);
++        }
++    }
++}

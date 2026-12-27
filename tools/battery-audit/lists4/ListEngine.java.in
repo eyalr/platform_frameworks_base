@@ -1,0 +1,40 @@
+static class ENGINE_NAME extends View {
+    EdgeEffect mEdgeGlowTop, mEdgeGlowBottom;
+    int mScrollY, mFirstPositionDistanceGuess, mLastPositionDistanceGuess;
+    int mPaddingLeft,mPaddingRight,mPaddingTop,mPaddingBottom;
+    int mActivePointerId=0, mTouchMode=TOUCH_MODE_SCROLL;
+    boolean mRedrawStretchOnVisible, focused=true, touch=true;
+    FlingRunnable mFlingRunnable;
+    Object mPendingCheckForLongPress;
+    int mMotionPosition,mFirstPosition;
+    final Context context=new Context();
+    ENGINE_NAME() { /* CONSTRUCTOR */ }
+    static class ListView extends ENGINE_NAME {}
+    static class GridView extends ENGINE_NAME {}
+    class FlingRunnable {
+        void startSpringback(){mTouchMode=TOUCH_MODE_REST;}
+    }
+    boolean hasWindowFocus(){return focused;}
+    boolean isInTouchMode(){return touch;}
+    boolean canScrollUp(){return false;}
+    boolean canScrollDown(){return false;}
+    void endDragTrace(){}
+    void setPressed(boolean enabled){}
+    View getChildAt(int index){return null;}
+    void clearScrollingCache(){}
+    boolean removeCallbacks(Object callback){return true;}
+    void recycleVelocityTracker(){}
+    @Override boolean recordingOwner(RecordingCanvas canvas){return isRecordingOwnDisplayList(canvas);}
+    @Override void pull(boolean top,float distance){
+        (top ? mEdgeGlowTop : mEdgeGlowBottom).onPullDistance(distance,0.5f);
+        invalidate();
+    }
+    @Override int reverse(int delta){return releaseGlow(delta,50);}
+    @Override int fling(int delta){return consumeFlingInStretch(delta);}
+    @Override void cancel(){onTouchCancel();}
+    @Override void finish(){finishGlows();}
+    @Override EdgeEffect edge(boolean top){return top?mEdgeGlowTop:mEdgeGlowBottom;}
+    @Override void dragMode(int mode){mTouchMode=mode;}
+    @Override void pointer(int id){mActivePointerId=id;}
+    /* METHODS */
+}

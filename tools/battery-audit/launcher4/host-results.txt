@@ -1,0 +1,2 @@
+PASS pinned patch, production test accessor only, no behavioral changes
+PASS directed quick release/real reversal/subclass checks and 51,200 differential steps.

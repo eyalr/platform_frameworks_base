@@ -1,0 +1,95 @@
+    static volatile long sink;
+
+    enum Workload {
+        INTERIOR(20, 45000), MOVING_EDGE(20, 6000), REVERSING_EDGE(24, 6000),
+        SHORT_HOLD(6, 8000), LONG_HOLD(60, 4500);
+
+        final int ticks;
+        final int iterations;
+
+        Workload(int ticks, int iterations) {
+            this.ticks = ticks;
+            this.iterations = iterations;
+        }
+    }
+
+    static int move(Subject view, int position, int distance, int x) {
+        int remaining = view.reverse(distance);
+        // The real widget gets this consumed distance from trackMotionScroll.
+        int nextPosition = Math.clamp(position - remaining, 0, 4096);
+        int leftover = remaining + nextPosition - position;
+        if (remaining != 0) {
+            if (leftover == 0) view.invalidate();
+            else view.moveAtScrollEdge(leftover, x, -leftover);
+        }
+        return nextPosition;
+    }
+
+    static void frame(Subject view, RecordingCanvas canvas) {
+        if (!view.pending) return;
+        view.pending = false;
+        view.frames++;
+        view.node.clear();
+        view.draw(canvas);
+    }
+
+    static int run(Subject view, RecordingCanvas canvas, Workload workload, int repetitions) {
+        int framesBefore = view.frames;
+        long checksum = 0;
+        for (int run = 0; run < repetitions; run++) {
+            view.finish();
+            view.pending = false;
+            view.pointer(0);
+            view.dragMode(TOUCH_MODE_SCROLL);
+            int position = workload == Workload.INTERIOR ? 2048 : 0;
+            long start = AnimationUtils.now;
+            for (int tick = 0; tick < workload.ticks; tick++) {
+                AnimationUtils.now = start + tick * 1000 / 60;
+                int distance = switch (workload) {
+                    case INTERIOR -> 4 + ((tick + run) & 3);
+                    case MOVING_EDGE -> tick == 0 ? 26 : 1 + (tick & 3);
+                    case REVERSING_EDGE -> tick % 8 == 0 ? 24 : (tick < 4 ? 3 : -5);
+                    case SHORT_HOLD, LONG_HOLD -> tick == 0 ? 26 : 0;
+                };
+                if (distance != 0) position = move(view, position, distance, 30 + (tick & 31));
+                frame(view, canvas);
+                checksum += Float.floatToRawIntBits(view.node.y);
+            }
+            view.cancel();
+            if (workload != Workload.INTERIOR) {
+                for (int tick = workload.ticks; tick < workload.ticks + 36; tick++) {
+                    AnimationUtils.now = start + tick * 1000 / 60;
+                    frame(view, canvas);
+                    checksum += Float.floatToRawIntBits(view.node.y);
+                }
+            }
+            checksum += position;
+        }
+        sink = checksum;
+        return view.frames - framesBefore;
+    }
+
+    public static void main(String[] args) {
+        var bean = (ThreadMXBean)
+                java.lang.management.ManagementFactory.getThreadMXBean();
+        bean.setThreadAllocatedMemoryEnabled(true);
+        bean.setThreadCpuTimeEnabled(true);
+        long thread = Thread.currentThread().threadId();
+        for (Workload workload : Workload.values()) {
+            Subject view = new Subject.ListView();
+            RecordingCanvas canvas = new RecordingCanvas(view.node);
+            run(view, canvas, workload, workload.iterations * 4);
+            for (int sample = 0; sample < 7; sample++) {
+                long bytes = bean.getThreadAllocatedBytes(thread);
+                long cpu = bean.getCurrentThreadCpuTime();
+                int frames = run(view, canvas, workload, workload.iterations);
+                long elapsed = bean.getCurrentThreadCpuTime() - cpu;
+                long allocated = bean.getThreadAllocatedBytes(thread) - bytes;
+                System.out.printf(Locale.ROOT, "%s,%s,%s,%d,%.2f,%.2f,%.2f,%d%n", args[0], args[1],
+                        workload, sample, (double) elapsed / workload.iterations,
+                        (double) allocated / workload.iterations, (double) frames / workload.iterations, sink);
+            }
+            view.finish();
+            if (!ValueAnimator.listeners.isEmpty()) throw new AssertionError("observer still registered");
+        }
+    }

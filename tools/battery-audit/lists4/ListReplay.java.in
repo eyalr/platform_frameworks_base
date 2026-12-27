@@ -1,0 +1,160 @@
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
+import java.util.*;
+
+class ListReplay {
+    static final int INVALID_POINTER=-1, TOUCH_MODE_REST=-1, TOUCH_MODE_SCROLL=3,
+            TOUCH_MODE_OVERSCROLL=5, TOUCH_MODE_OVERFLING=6;
+    static final float FLING_DESTRETCH_FACTOR=4f;
+    /* MODELS */
+    /* EDGE */
+    /* SHARED */
+
+    static class View extends FrameLayout {
+        void setPressed(boolean enabled){}
+        boolean isRecordingOwnDisplayList(RecordingCanvas canvas){return mRenderNode==canvas.mNode;}
+        boolean recordingOwner(RecordingCanvas canvas){return false;}
+        void pull(boolean top,float distance){}
+        int reverse(int delta){return delta;}
+        int fling(int delta){return 0;}
+        void wheel(boolean top,float distance){}
+        void cancel(){}
+        void finish(){}
+        EdgeEffect edge(boolean top){return null;}
+        void dragMode(int mode){}
+        void pointer(int id){}
+        void moveAtScrollEdge(int incrementalDeltaY, int x, int overscroll) {}
+        void frame(boolean external) {
+            if(!pending&&!external)return;
+            frames++;
+            pending=false;
+            node.clear();
+            draw(new RecordingCanvas(node));
+        }
+    }
+    /* STOCK */
+    /* PATCHED */
+
+    static void check(boolean valid,String description) {
+        if(!valid)throw new AssertionError(description);
+    }
+
+    static void compare(boolean grid, boolean top, int hz, int mode, String sequence) {
+        View old=grid?new Stock.GridView():new Stock.ListView();
+        View fresh=grid?new Patched.GridView():new Patched.ListView();
+        old.dragMode(mode);fresh.dragMode(mode);
+        int holdFrames=0;
+        for(int i=0;i<2*hz;i++) {
+            AnimationUtils.now=i*1000L/hz;
+            boolean independent=sequence.equals("shared") && i%4==0;
+            if(i==0 || sequence.equals("moving") && i<hz || sequence.equals("jitter") && i%9==0 && i<hz){
+                old.pull(top,.18f);fresh.pull(top,.18f);
+            }
+            if(i==hz) {
+                holdFrames=fresh.frames;
+                if(sequence.equals("reverse")||sequence.equals("reverse_zero")) {
+                    int pixels=sequence.equals("reverse")?12:Math.round(old.edge(top).getDistance()*old.getHeight());
+                    int delta=top?-pixels:pixels;
+                    check(old.reverse(delta)==fresh.reverse(delta),"reverse consumed pixels");
+                } else if(sequence.equals("wheel")) {
+                    old.wheel(top,top?.05f:-.05f);fresh.wheel(top,top?.05f:-.05f);
+                } else if(sequence.equals("foreign")) {
+                    RecordingCanvas a=new RecordingCanvas(new RenderNode());
+                    RecordingCanvas b=new RecordingCanvas(new RenderNode());
+                    check(old.edge(top).draw(a)==fresh.edge(top).draw(b)
+                            && a.mNode.y==b.mNode.y,"foreign renderer");
+                } else if(sequence.equals("scale")) {
+                    ValueAnimator.scale(0f);
+                    old.invalidate();
+                } else if(sequence.equals("mode")) {
+                    old.setOverScrollMode(View.OVER_SCROLL_NEVER);
+                    fresh.setOverScrollMode(View.OVER_SCROLL_NEVER);
+                    old.invalidate();
+                } else if(sequence.equals("visibility")) {
+                    fresh.onVisibilityAggregated(false);
+                    check(ValueAnimator.listeners.isEmpty(),"hidden owner kept its observer");
+                    fresh.onVisibilityAggregated(true);
+                    check(fresh.pending,"reshown owner needs a recording");
+                } else if(sequence.equals("absorb")) {
+                    old.dragMode(TOUCH_MODE_OVERFLING);fresh.dragMode(TOUCH_MODE_OVERFLING);
+                    old.pointer(INVALID_POINTER);fresh.pointer(INVALID_POINTER);
+                    old.edge(top).onAbsorb(1400);fresh.edge(top).onAbsorb(1400);
+                } else {
+                    old.cancel();fresh.cancel();
+                    old.invalidate();
+                }
+            }
+            old.frame(independent);fresh.frame(independent);
+            check(old.node.y==fresh.node.y && old.edge(top).getDistance()==fresh.edge(top).getDistance(),
+                    sequence+" vector or spring tick diverged @ "+i);
+        }
+        if(sequence.equals("held"))check(holdFrames==2,"hold must park once confirmed");
+        if(sequence.equals("moving"))check(holdFrames==hz,"moving gesture keeps recording");
+        old.finish();fresh.finish();
+        fresh.onVisibilityAggregated(false);
+        ValueAnimator.scale(1f);
+        check(ValueAnimator.listeners.isEmpty(),"observer leaked");
+        System.out.printf("%s,%s,%d,%d,%s,%d,%d%n",grid?"grid":"list",top?"top":"bottom",hz,mode,
+                sequence,old.frames,fresh.frames);
+    }
+    static void compareFallback(Stock old, Patched fresh, String scenario) {
+        AnimationUtils.now = 0;
+        old.pull(true, .18f);
+        fresh.pull(true, .18f);
+        for (int i = 0; i < 12; i++) {
+            AnimationUtils.now += 16;
+            old.frame(false);
+            fresh.frame(false);
+            check(old.frames == fresh.frames && old.node.y == fresh.node.y
+                            && old.node.glow == fresh.node.glow,
+                    scenario + " uses stock fallback");
+        }
+        check(ValueAnimator.listeners.isEmpty(), scenario + " registered a hold observer");
+    }
+
+    static void checkFallbacks() {
+        compareFallback(new Stock.ListView() {}, new Patched.ListView() {}, "list subclass");
+        compareFallback(new Stock.GridView() {}, new Patched.GridView() {}, "grid subclass");
+        int savedTarget = Compatibility.targetSdk;
+        try {
+            Compatibility.targetSdk = Build.VERSION_CODES.P;
+            compareFallback(new Stock.ListView(), new Patched.ListView(), "legacy target");
+        } finally {
+            Compatibility.targetSdk = savedTarget;
+        }
+        Compatibility.stretch = false;
+        try {
+            compareFallback(new Stock.ListView(), new Patched.ListView(), "glow compatibility");
+        } finally {
+            Compatibility.stretch = true;
+        }
+        Stock old = new Stock.ListView();
+        Patched fresh = new Patched.ListView();
+        old.focused = fresh.focused = false;
+        compareFallback(old, fresh, "no window focus");
+        old = new Stock.ListView();
+        fresh = new Patched.ListView();
+        old.touch = fresh.touch = false;
+        compareFallback(old, fresh, "outside touch mode");
+        old = new Stock.ListView();
+        fresh = new Patched.ListView();
+        old.pointer(INVALID_POINTER);
+        fresh.pointer(INVALID_POINTER);
+        compareFallback(old, fresh, "no active pointer");
+        old = new Stock.ListView();
+        fresh = new Patched.ListView();
+        old.dragMode(TOUCH_MODE_REST);
+        fresh.dragMode(TOUCH_MODE_REST);
+        compareFallback(old, fresh, "non-drag state");
+    }
+
+    public static void main(String[] args){
+        checkFallbacks();
+        System.out.println("view,edge,hz,mode,scenario,stock_recordings,patched_recordings");
+        for(boolean grid:new boolean[]{false,true})for(boolean top:new boolean[]{false,true})
+            for(int hz:new int[]{60,120})for(int mode:new int[]{TOUCH_MODE_SCROLL,TOUCH_MODE_OVERSCROLL})
+                for(String seq:List.of("held","moving","shared","reverse","reverse_zero","wheel",
+                        "foreign","scale","mode","visibility","absorb","jitter"))
+                    compare(grid,top,hz,mode,seq);
+    }
+}
