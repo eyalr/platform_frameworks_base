@@ -1,0 +1,162 @@
+diff --git a/services/core/java/com/android/server/content/SyncManager.java b/services/core/java/com/android/server/content/SyncManager.java
+index 9d7bf684064d0bf4d156af68bc9b940c99c74a41..37b9d886239d4371e9c0d680ee4b9c8ecf8af26f 100644
+--- a/services/core/java/com/android/server/content/SyncManager.java
++++ b/services/core/java/com/android/server/content/SyncManager.java
+@@ -387,8 +387,11 @@ public class SyncManager {
+             };
+ 
+     private void clearAllBackoffs(String why) {
+-        mSyncStorageEngine.clearAllBackoffsLocked();
+-        rescheduleSyncs(EndPoint.USER_ALL_PROVIDER_ALL_ACCOUNTS_ALL, why);
++        final SyncStorageEngine.ClearedBackoffs cleared = mSyncStorageEngine.clearAllBackoffsLocked();
++        if (cleared != null) {
++            rescheduleSyncs(EndPoint.USER_ALL_PROVIDER_ALL_ACCOUNTS_ALL,
++                    cleared.reconcileAll ? null : cleared, why);
++        }
+     }
+ 
+     private boolean readDataConnectionState() {
+@@ -1630,12 +1633,18 @@ public class SyncManager {
+      * to current backoff and delayUntil values of this EndPoint.
+      */
+     private void rescheduleSyncs(EndPoint target, String why) {
++        rescheduleSyncs(target, null, why);
++    }
++
++    private void rescheduleSyncs(EndPoint target,
++            @Nullable SyncStorageEngine.ClearedBackoffs cleared, String why) {
+         mLogger.log("rescheduleSyncs() ep=", target, " why=", why);
+ 
+         List<SyncOperation> ops = getAllPendingSyncs();
+         int count = 0;
+         for (SyncOperation op: ops) {
+-            if (!op.isPeriodic && op.target.matchesSpec(target)) {
++            if (!op.isPeriodic
++                    && (cleared == null ? op.target.matchesSpec(target) : cleared.contains(op.target))) {
+                 count++;
+                 cancelJob(op, why);
+                 postScheduleSyncMessage(op, 0 /* min delay */);
+@@ -1948,8 +1957,7 @@ public class SyncManager {
+                 getSyncStorageEngine().markPending(op.target, false);
+             }
+         }
+-        mSyncStorageEngine.setBackoff(info,
+-                SyncStorageEngine.NOT_IN_BACKOFF_MODE, SyncStorageEngine.NOT_IN_BACKOFF_MODE);
++        mSyncStorageEngine.resetBackoffAfterCancellation(info);
+     }
+ 
+     /**
+@@ -1968,8 +1976,7 @@ public class SyncManager {
+         setAuthorityPendingState(info);
+         // Reset the back-off if there are no more syncs pending.
+         if (!mSyncStorageEngine.isSyncPending(info)) {
+-            mSyncStorageEngine.setBackoff(info,
+-                    SyncStorageEngine.NOT_IN_BACKOFF_MODE, SyncStorageEngine.NOT_IN_BACKOFF_MODE);
++            mSyncStorageEngine.resetBackoffAfterCancellation(info);
+         }
+     }
+ 
+diff --git a/services/core/java/com/android/server/content/SyncStorageEngine.java b/services/core/java/com/android/server/content/SyncStorageEngine.java
+index 0dec56029918d58e7104249495eee344a5125072..9a9a081ac94254cfcba8cb66d2bc2f7b83489019 100644
+--- a/services/core/java/com/android/server/content/SyncStorageEngine.java
++++ b/services/core/java/com/android/server/content/SyncStorageEngine.java
+@@ -888,6 +888,15 @@ public class SyncStorageEngine {
+      * the account or provider info be null, which signifies all accounts or providers.
+      */
+     public void setBackoff(EndPoint info, long nextSyncTime, long nextDelay) {
++        setBackoff(info, nextSyncTime, nextDelay, false);
++    }
++
++    void resetBackoffAfterCancellation(EndPoint info) {
++        setBackoff(info, NOT_IN_BACKOFF_MODE, NOT_IN_BACKOFF_MODE, true);
++    }
++
++    private void setBackoff(EndPoint info, long nextSyncTime, long nextDelay,
++            boolean fromCancellation) {
+         if (Log.isLoggable(TAG, Log.VERBOSE)) {
+             Slog.v(TAG, "setBackoff: " + info
+                     + " -> nextSyncTime " + nextSyncTime + ", nextDelay " + nextDelay);
+@@ -914,6 +923,10 @@ public class SyncStorageEngine {
+                     changed = true;
+                 }
+             }
++            if (changed && fromCancellation) {
++                // A wildcard cancellation can reset backoff for jobs that survive it.
++                mNeedsFullBackoffReconciliation = true;
++            }
+         }
+         if (changed) {
+             reportChange(ContentResolver.SYNC_OBSERVER_TYPE_SETTINGS, info);
+@@ -953,9 +966,50 @@ public class SyncStorageEngine {
+         return changed;
+     }
+ 
+-    public void clearAllBackoffsLocked() {
++    // Guarded by mAuthorities. Persisted sync jobs can retain a previous process's
++    // minimum latency even though the backoff that generated it was not persisted.
++    private boolean mNeedsFullBackoffReconciliation = true;
++
++    /** Exact targets whose in-memory backoff settings changed during a reconnect. */
++    static final class ClearedBackoffs {
++        final boolean reconcileAll;
++        private final SparseArray<ArrayMap<Account, ArraySet<String>>> mTargets = new SparseArray<>();
++
++        private ClearedBackoffs(boolean reconcileAll) {
++            this.reconcileAll = reconcileAll;
++        }
++
++        private void add(EndPoint target) {
++            ArrayMap<Account, ArraySet<String>> accounts = mTargets.get(target.userId);
++            if (accounts == null) {
++                accounts = new ArrayMap<>();
++                mTargets.put(target.userId, accounts);
++            }
++            ArraySet<String> providers = accounts.get(target.account);
++            if (providers == null) {
++                providers = new ArraySet<>();
++                accounts.put(target.account, providers);
++            }
++            providers.add(target.provider);
++        }
++
++        boolean contains(EndPoint target) {
++            final ArrayMap<Account, ArraySet<String>> accounts = mTargets.get(target.userId);
++            if (accounts == null) {
++                return false;
++            }
++            final ArraySet<String> providers = accounts.get(target.account);
++            return providers != null && providers.contains(target.provider);
++        }
++    }
++
++    @Nullable
++    public ClearedBackoffs clearAllBackoffsLocked() {
+         final ArraySet<Integer> changedUserIds = new ArraySet<>();
++        ClearedBackoffs cleared;
+         synchronized (mAuthorities) {
++            cleared = mNeedsFullBackoffReconciliation ? new ClearedBackoffs(true) : null;
++            mNeedsFullBackoffReconciliation = false;
+             // Clear backoff for all sync adapters.
+             for (AccountInfo accountInfo : mAccounts.values()) {
+                 for (AuthorityInfo authorityInfo : accountInfo.authorities.values()) {
+@@ -972,6 +1026,12 @@ public class SyncStorageEngine {
+                         authorityInfo.backoffTime = NOT_IN_BACKOFF_MODE;
+                         authorityInfo.backoffDelay = NOT_IN_BACKOFF_MODE;
+                         changedUserIds.add(accountInfo.accountAndUser.userId);
++                        if (cleared == null) {
++                            cleared = new ClearedBackoffs(false);
++                        }
++                        if (!cleared.reconcileAll) {
++                            cleared.add(authorityInfo.target);
++                        }
+                     }
+                 }
+             }
+@@ -981,6 +1041,7 @@ public class SyncStorageEngine {
+             reportChange(ContentResolver.SYNC_OBSERVER_TYPE_SETTINGS,
+                     null /* callingPackageName */, changedUserIds.valueAt(i));
+         }
++        return cleared;
+     }
+ 
+     public long getDelayUntilTime(EndPoint info) {

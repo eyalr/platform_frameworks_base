@@ -1,0 +1,41 @@
+scenario,version,job_enumerations,job_cancels,repost_messages,modeled_adapter_stops,modeled_adapter_restarts,fixture_replay_bytes,local_launch_delay_ms,modeled_local_launch_outside_5s_active_window
+changed_backoff_targets,Stock,1,7,7,0,0,0,,
+unaffected_stop_first,Stock,1,2,2,1,1,65536,0,0
+unaffected_repost_first,Stock,1,2,2,1,0,0,0,0
+changed_backoff_targets,LiveOnly,1,7,7,0,0,0,,
+unaffected_stop_first,LiveOnly,1,1,1,0,0,0,0,0
+unaffected_repost_first,LiveOnly,1,1,1,0,0,0,0,0
+changed_backoff_targets,Indexed,1,7,7,0,0,0,,
+unaffected_stop_first,Indexed,1,1,1,0,0,0,0,0
+unaffected_repost_first,Indexed,1,1,1,0,0,0,0,0
+changed_backoff_targets,Cached,1,7,7,0,0,0,,
+unaffected_stop_first,Cached,1,1,1,0,0,0,0,0
+unaffected_repost_first,Cached,1,1,1,0,0,0,0,0
+changed_backoff_targets,NoOp,1,7,7,0,0,0,,
+unaffected_stop_first,NoOp,0,0,0,0,0,0,30000,1
+unaffected_repost_first,NoOp,0,0,0,0,0,0,30000,1
+changed_backoff_targets,Candidate,1,3,3,0,0,0,,
+unaffected_stop_first,Candidate,0,0,0,0,0,0,30000,1
+unaffected_repost_first,Candidate,0,0,0,0,0,0,30000,1
+PASS: restore, connectivity edge, exact cross-user/authority, expired backoffs,
+      periodic and local sync, cancellation, callback ordering, bound identity,
+      explicit cancellation, non-cancel STOP before/after reconnect, and ordinary delay.
+changed_of_64_targets,bound_adapters,version,cpu_ns_median,cpu_ns_min,cpu_ns_max,allocated_bytes_median
+0,0,Stock-A,7788.0,7634.8,8008.3,9704
+0,0,Stock-B,7851.5,7672.1,9315.7,9704
+0,0,LiveOnly,7716.3,7607.4,8354.9,9704
+0,0,NoOp,537.5,526.0,562.8,272
+0,0,Candidate,481.0,464.2,570.2,272
+2,0,Stock-A,15809.8,14635.3,32064.0,9784
+2,0,Stock-B,17288.2,15034.0,47883.7,9784
+2,0,LiveOnly,15037.8,10291.9,23565.2,9784
+2,0,NoOp,14898.1,14253.1,40623.5,9784
+2,0,Candidate,4600.2,4406.7,9189.7,6128
+64,0,Stock-A,17600.4,15885.1,40586.8,9784
+64,0,Stock-B,18074.6,15647.9,31374.2,9784
+64,0,LiveOnly,17925.8,16406.4,32855.1,9784
+64,0,NoOp,18582.5,15013.1,37390.9,9784
+64,0,Candidate,26120.0,24122.9,49717.3,21408
+0,1,Stock-A,19196.3,15950.3,32309.6,9728
+0,1,Stock-B,17966.4,14457.7,68478.1,9728
+0,1,LiveOnly,21158.4,15658.1,83397.4,9656

@@ -1,0 +1,660 @@
+import java.lang.management.ManagementFactory;
+import java.util.*;
+
+@interface Nullable {}
+
+class Log {
+    static final int VERBOSE = 2;
+    static boolean isLoggable(String tag, int priority) { return false; }
+}
+class Slog {
+    static void v(String tag, String text) {}
+    static void wtf(String tag, String text) { throw new AssertionError(text); }
+}
+class Context {}
+class Intent {}
+record Bundle(String key) {}
+abstract class BroadcastReceiver {
+    public abstract void onReceive(Context context, Intent intent);
+}
+class ContentResolver {
+    static final int SYNC_OBSERVER_TYPE_SETTINGS = 1;
+}
+class SystemClock {
+    static long elapsedRealtime() { return 10_000; }
+}
+class Account {
+    final String name;
+    final String type;
+    Account(String name, String type) { this.name = name; this.type = type; }
+    @Override public boolean equals(Object other) {
+        return other instanceof Account account && name.equals(account.name) && type.equals(account.type);
+    }
+    @Override public int hashCode() { return 31 * name.hashCode() + type.hashCode(); }
+}
+class AccountAndUser {
+    final Account account;
+    final int userId;
+    AccountAndUser(Account account, int userId) { this.account = account; this.userId = userId; }
+    @Override public boolean equals(Object other) {
+        return other instanceof AccountAndUser key && userId == key.userId && account.equals(key.account);
+    }
+    @Override public int hashCode() { return 31 * account.hashCode() + userId; }
+}
+class EndPoint {
+    static final EndPoint USER_ALL_PROVIDER_ALL_ACCOUNTS_ALL = new EndPoint(null, null, -1);
+    final Account account;
+    final String provider;
+    final int userId;
+    EndPoint(Account account, String provider, int userId) {
+        this.account = account;
+        this.provider = provider;
+        this.userId = userId;
+    }
+
+    boolean matchesSpec(EndPoint spec) {
+        return (userId == spec.userId || userId == -1 || spec.userId == -1)
+                && (spec.account == null || spec.account.equals(account))
+                && (spec.provider == null || spec.provider.equals(provider));
+    }
+}
+class ArrayMap<K, V> extends HashMap<K, V> {}
+class SparseArray<V> {
+    private final Map<Integer, V> map = new HashMap<>();
+    V get(int key) { return map.get(key); }
+    void put(int key, V value) { map.put(key, value); }
+}
+class ArraySet<T> extends ArrayList<T> {
+    @Override public boolean add(T value) { return !contains(value) && super.add(value); }
+    T valueAt(int i) { return get(i); }
+}
+class AccountInfo {
+    final AccountAndUser accountAndUser;
+    final Map<String, AuthorityInfo> authorities = new LinkedHashMap<>();
+    AccountInfo(AccountAndUser a) { accountAndUser = a; }
+}
+class AuthorityInfo {
+    final EndPoint target;
+    long backoffTime, backoffDelay;
+    AuthorityInfo(EndPoint t, long time, long delay) {
+        target = t;
+        backoffTime = time;
+        backoffDelay = delay;
+    }
+}
+class StorageFixture {
+    static final int NOT_IN_BACKOFF_MODE = -1;
+    static final String TAG = "SyncFixture";
+    final Object mAuthorities = new Object();
+    final Map<AccountAndUser, AccountInfo> mAccounts = new LinkedHashMap<>();
+    final List<Integer> reportedUsers = new ArrayList<>();
+    final List<Long> serverDelays = new ArrayList<>();
+    final List<EndPoint> pending = new ArrayList<>();
+
+    AuthorityInfo add(EndPoint e, long time, long delay) {
+        AccountAndUser a = new AccountAndUser(e.account, e.userId);
+        var group = mAccounts.computeIfAbsent(a, AccountInfo::new);
+        var entry = new AuthorityInfo(e, time, delay);
+        group.authorities.put(e.provider, entry);
+        return entry;
+    }
+
+    void reportChange(int kind, String pkg, int user) { reportedUsers.add(user); }
+    void reportChange(int kind, EndPoint target) { reportedUsers.add(target.userId); }
+    void setDelayUntilTime(EndPoint e, long delay) { serverDelays.add(delay); }
+    AuthorityInfo getOrCreateAuthorityLocked(EndPoint e, int id, boolean force) {
+        AccountInfo account = mAccounts.get(new AccountAndUser(e.account, e.userId));
+        if (account != null && account.authorities.containsKey(e.provider)) {
+            return account.authorities.get(e.provider);
+        }
+        return add(e, NEVER, NEVER);
+    }
+    private static final int NEVER = NOT_IN_BACKOFF_MODE;
+    void markPending(EndPoint target, boolean state) {
+        pending.removeIf(existing -> existing.matchesSpec(target));
+        if (state) pending.add(target);
+    }
+    boolean isSyncPending(EndPoint target) { return pending.stream().anyMatch(op -> op.matchesSpec(target)); }
+}
+class SyncOperation {
+    final int jobId;
+    final EndPoint target;
+    final String label;
+    final boolean isPeriodic;
+    final String key;
+    long expectedRuntime = 10_000;
+    int sourcePeriodicId = -1;
+    int owningUid = 1000;
+    String owningPackage = "fixture";
+    SyncOperation(int jobId, EndPoint target, String label, boolean isPeriodic) {
+        this.jobId = jobId;
+        this.target = target;
+        this.label = label;
+        this.key = label;
+        this.isPeriodic = isPeriodic;
+    }
+
+    static SyncOperation maybeCreateFromJobExtras(JobInfo job) {
+        SyncOperation op = job.operation;
+        if (op == null) return null;
+        SyncOperation copy = new SyncOperation(op.jobId, op.target, op.label, op.isPeriodic);
+        copy.expectedRuntime = op.expectedRuntime;
+        copy.sourcePeriodicId = op.sourcePeriodicId;
+        copy.owningUid = op.owningUid;
+        copy.owningPackage = op.owningPackage;
+        return copy;
+    }
+    boolean areExtrasEqual(Bundle extras, boolean includeSettings) { return label.equals(extras.key()); }
+}
+class JobInfo {
+    final SyncOperation operation;
+    final long delayMs;
+    JobInfo(SyncOperation operation, long delayMs) { this.operation = operation; this.delayMs = delayMs; }
+    JobInfo getExtras() { return this; }
+}
+record JobStatus(String getNamespace, JobInfo getJob) {}
+class JobStore {
+    final ArraySet<JobStatus> entries = new ArraySet<>();
+    ArraySet<JobStatus> getJobsByUid(int uid) { return entries; }
+}
+class SchedulerFixture {
+    final Object mLock = new Object();
+    final String namespace = "SyncManager";
+    final JobStore mJobs = new JobStore();
+}
+class ActiveSyncContext {
+    final SyncOperation mSyncOperation;
+    final Object mSyncAdapter;
+
+    ActiveSyncContext(SyncOperation operation, boolean bound) {
+        mSyncOperation = operation;
+        mSyncAdapter = bound ? new Object() : null;
+    }
+}
+record Posted(SyncOperation syncOperation, long minDelayMillis) {}
+class ManagerFixture {
+    static final String TAG = "SyncFixture";
+    static final int MESSAGE_SCHEDULE_SYNC = 12;
+    final Scheduler scheduler = new Scheduler();
+    final ArrayDeque<Posted> posts = new ArrayDeque<>();
+    final List<String> stopQueue = new ArrayList<>();
+    final List<Integer> canceled = new ArrayList<>();
+    final List<ActiveSyncContext> mActiveSyncContexts = new ArrayList<>();
+    final Set<String> runningAdapters = new HashSet<>();
+    final SyncHandler mSyncHandler = new SyncHandler();
+    final JobScheduler mJobScheduler = new JobScheduler();
+    final Logger mLogger = new Logger();
+
+    boolean mDataConnectionIsConnected;
+    boolean network;
+    int enumerations;
+    int startingTransfers;
+    int stoppingTransfers;
+    int duplicateDrops;
+    long modelBytes;
+
+    static class Logger {
+        void log(Object... unused) {}
+    }
+
+    record ScheduleSyncMessagePayload(SyncOperation syncOperation, long minDelayMillis) {}
+
+    final class SyncHandler {
+        static final int MESSAGE_SCHEDULE_SYNC = ManagerFixture.MESSAGE_SCHEDULE_SYNC;
+        ActiveSyncContext findActiveSyncContextH(int jobId) {
+            return ManagerFixture.this.findActiveSyncContextH(jobId);
+        }
+
+        Message obtainMessage(int what, ScheduleSyncMessagePayload payload) {
+            if (what != MESSAGE_SCHEDULE_SYNC) throw new AssertionError("wrong handler event");
+            return new Message(payload);
+        }
+    }
+
+    final class Message {
+        final ScheduleSyncMessagePayload payload;
+        Message(ScheduleSyncMessagePayload payload) { this.payload = payload; }
+        void sendToTarget() { posts.add(new Posted(payload.syncOperation, payload.minDelayMillis)); }
+    }
+
+    final class JobScheduler {
+        List<JobInfo> getAllPendingJobs() { enumerations++; return scheduler.all(); }
+        void cancel(int id) {
+            canceled.add(id);
+            scheduler.mJobs.entries.removeIf(job -> {
+                SyncOperation op = job.getJob().operation;
+                if (op.jobId != id || !scheduler.namespace.equals(job.getNamespace())) return false;
+                if (runningAdapters.contains(op.label)) stopQueue.add(op.label);
+                return true;
+            });
+        }
+    }
+
+    ActiveSyncContext findActiveSyncContextH(int jobId) { throw new UnsupportedOperationException(); }
+    StorageFixture storage() { throw new UnsupportedOperationException(); }
+    void requestDelay(EndPoint target, long seconds) { throw new UnsupportedOperationException(); }
+    public void clearScheduledSyncOperations(EndPoint target) { throw new UnsupportedOperationException(); }
+    public void cancelScheduledSyncOperation(EndPoint target, Bundle extras) { throw new UnsupportedOperationException(); }
+    void broadcast() { throw new UnsupportedOperationException(); }
+    boolean readDataConnectionState() { return network; }
+    JobScheduler getJobScheduler() { return mJobScheduler; }
+    StorageFixture getSyncStorageEngine() { return storage(); }
+    void verifyJobScheduler() {}
+    void notifyNetwork(boolean connected) { network = connected; broadcast(); }
+    void addJob(SyncOperation operation, long delayMs) {
+        scheduler.mJobs.entries.removeIf(job -> scheduler.namespace.equals(job.getNamespace())
+                && job.getJob().operation.jobId == operation.jobId);
+        scheduler.mJobs.entries.add(new JobStatus(scheduler.namespace, new JobInfo(operation, delayMs)));
+    }
+
+    void activate(SyncOperation op, boolean bound) {
+        mActiveSyncContexts.add(new ActiveSyncContext(op, bound));
+        if (bound) runningAdapters.add(op.label);
+    }
+
+    void processNetworkLoss(SyncOperation op) {
+        // A legitimate scheduler STOP removes the old attempt and synchronously
+        // defers it through scheduleSyncOperationH. The scheduler may run it later.
+        scheduler.mJobs.entries.removeIf(job -> scheduler.namespace.equals(job.getNamespace())
+                && job.getJob().operation.jobId == op.jobId);
+        if (mActiveSyncContexts.removeIf(asc -> asc.mSyncOperation.jobId == op.jobId)) {
+            if (runningAdapters.remove(op.label)) stoppingTransfers++;
+            addJob(op, 0);
+        }
+    }
+
+    void processStops() {
+        for (String label : stopQueue) {
+            mActiveSyncContexts.removeIf(asc -> asc.mSyncOperation.label.equals(label));
+            if (runningAdapters.remove(label)) stoppingTransfers++;
+        }
+        stopQueue.clear();
+    }
+
+    void processReposts() {
+        while (!posts.isEmpty()) {
+            Posted post = posts.removeFirst();
+            SyncOperation op = post.syncOperation();
+            // Model SyncManager's duplicate-active check, which rejects an exact key
+            // before the pending job scheduler receives the replay.
+            if (runningAdapters.contains(op.label)) {
+                duplicateDrops++;
+            } else {
+                addJob(op, post.minDelayMillis());
+                if (post.minDelayMillis() == 0 && op.label.startsWith("transfer")) {
+                    activate(op, true);
+                    startingTransfers++;
+                    modelBytes += 65_536;
+                }
+            }
+        }
+    }
+}
+
+public class SyncReconnectHost {
+    static final Account MAIL = new Account("fixture", "mail");
+    static final Account OTHER_TYPE = new Account("fixture", "other");
+    static final EndPoint U0 = new EndPoint(MAIL, "contacts", 0);
+    static final EndPoint U10 = new EndPoint(MAIL, "contacts", 10);
+    static final EndPoint U20 = new EndPoint(MAIL, "contacts", 20);
+    static final EndPoint U30 = new EndPoint(MAIL, "contacts", 30);
+    static final EndPoint CAL = new EndPoint(MAIL, "calendar", 0);
+    static final EndPoint OTHER = new EndPoint(OTHER_TYPE, "contacts", 0);
+    static final long NEVER = -1;
+    static volatile int sink;
+
+    static void require(boolean condition, String label) {
+        if (!condition) throw new AssertionError(label);
+    }
+
+    static void initialReconcile() {
+        for (ManagerFixture f : List.of(new Stock(), new Candidate(), new NoOp(), new LiveOnly())) {
+            f.storage().add(U0, NEVER, NEVER);
+            f.addJob(new SyncOperation(3, U0, "restored-retry", false), 90_000);
+            f.addJob(new SyncOperation(5, U0, "already-due-periodic", true), 0);
+            f.notifyNetwork(true);
+            require(f.canceled.equals(List.of(3)), "first connection must reconcile restored job");
+            require(f.posts.size() == 1 && f.posts.getFirst().minDelayMillis() == 0,
+                    "first connection must resume restored job through original scheduling");
+        }
+        Candidate f = new Candidate();
+        f.storage().add(U0, NEVER, NEVER);
+        f.addJob(new SyncOperation(3, U0, "restored-retry", false), 90_000);
+        f.mDataConnectionIsConnected = true; // mSyncHandler sampled connected before first broadcast.
+        f.notifyNetwork(true);
+        require(f.canceled.isEmpty(), "patch added a reconnect without a stock connectivity edge");
+        f.notifyNetwork(false);
+        f.notifyNetwork(true);
+        require(f.canceled.equals(List.of(3)), "first observed stock reconnect did not reconcile restored jobs");
+        int enumerations = f.enumerations;
+        f.notifyNetwork(true);
+        require(f.enumerations == enumerations && f.posts.size() == 1, "duplicate connected broadcast");
+    }
+
+    static void exactMixedTargets(ManagerFixture f, boolean patch) {
+        f.notifyNetwork(true); // Consume first reconciliation, with an empty job store.
+        f.notifyNetwork(false);
+        AuthorityInfo activeBackoff = f.storage().add(U0, 50_000, 30_000);
+        AuthorityInfo expiredBackoff = f.storage().add(U20, 1_000, 30_000);
+        AuthorityInfo delayOnlyBackoff = f.storage().add(U30, NEVER, 30_000);
+        f.storage().add(U10, NEVER, NEVER);
+        f.storage().add(CAL, NEVER, NEVER);
+        f.storage().add(OTHER, NEVER, NEVER);
+        // All targets passed with reconstructed values to exercise exact equality across DTOs.
+        f.addJob(new SyncOperation(1, new EndPoint(new Account("fixture", "mail"), "contacts", 0),
+                "future-backoff", false), 40_000);
+        f.addJob(new SyncOperation(2, U20, "expired-backoff", false), 0);
+        f.addJob(new SyncOperation(3, U30, "backoff-history", false), 10_000);
+        f.addJob(new SyncOperation(4, U10, "other-user", false), 30_000);
+        f.addJob(new SyncOperation(5, CAL, "different-authority", false), 30_000);
+        f.addJob(new SyncOperation(6, OTHER, "different-account-type", false), 30_000);
+        f.addJob(new SyncOperation(7, new EndPoint(MAIL, "unknown", 0), "unknown-authority", false), 15_000);
+        f.addJob(new SyncOperation(8, U0, "due-periodic", true), 0);
+        f.notifyNetwork(true);
+        require(f.canceled.equals(patch ? List.of(3, 2, 1) : List.of(7, 6, 5, 4, 3, 2, 1)),
+                "incorrect targets: " + f.canceled);
+        require(f.posts.stream().map(post -> post.syncOperation().jobId).toList().equals(f.canceled),
+                "repost ordering changed");
+        require(f.posts.stream().allMatch(post -> post.minDelayMillis() == 0), "changed targets got new delay");
+        require(activeBackoff.backoffTime == NEVER && activeBackoff.backoffDelay == NEVER
+                && expiredBackoff.backoffTime == NEVER && expiredBackoff.backoffDelay == NEVER
+                && delayOnlyBackoff.backoffDelay == NEVER, "backoffs not cleared");
+        require(f.storage().reportedUsers.equals(List.of(30, 20)), "legacy observer loop changed");
+        System.out.printf("changed_backoff_targets,%s,%d,%d,%d,%d,%d,%d,,%n", f.getClass().getSimpleName(),
+                f.enumerations - 1, f.canceled.size(), f.posts.size(), f.stoppingTransfers,
+                f.startingTransfers, f.modelBytes);
+    }
+
+    static void unaffectedLiveTransfers(ManagerFixture f, boolean stopFirst) {
+        boolean avoidsWholePass = f instanceof Candidate || f instanceof NoOp;
+        boolean stock = f instanceof Stock;
+        f.notifyNetwork(true);
+        f.notifyNetwork(false);
+        f.storage().add(U0, NEVER, NEVER);
+        var transfer = new SyncOperation(1, U0, "transfer-running", false);
+        f.addJob(transfer, 0);
+        f.activate(transfer, true);
+        var local = new SyncOperation(2, U0, "local-delay", false);
+        local.expectedRuntime = 40_000;
+        f.addJob(local, 30_000);
+        f.addJob(new SyncOperation(3, U0, "periodic-due", true), 0);
+        f.posts.addLast(new Posted(new SyncOperation(4, CAL, "earlier-queued-reschedule", false), 1_000));
+        f.notifyNetwork(true);
+        require(f.enumerations == (avoidsWholePass ? 1 : 2), "unexpected job enumeration on reconnect");
+        var expectedCanceled = stock ? List.of(2, 1) : avoidsWholePass ? List.of() : List.of(2);
+        require(f.canceled.equals(expectedCanceled), "reconnect canceled unexpected jobs");
+        require(f.posts.getFirst().syncOperation().jobId == 4, "earlier queued work reordered");
+        int newPosts = f.posts.size() - 1;
+        if (stopFirst) f.processStops();
+        f.processReposts();
+        if (!stopFirst) f.processStops();
+        JobInfo localJob = f.scheduler.mJobs.entries.stream().map(JobStatus::getJob)
+                .filter(job -> job.operation.jobId == 2).findFirst().orElseThrow();
+        long localLaunchDelay = avoidsWholePass ? 30_000 : 0;
+        require(localJob.delayMs == localLaunchDelay, "local sync release changed unexpectedly");
+        // Isolate this job's launch opportunity using a synthetic connectivity window.
+        boolean localLaunchCold = localJob.delayMs >= 5_000;
+        require(localLaunchCold == avoidsWholePass, "radio-window counterexample changed");
+        require(f.stoppingTransfers == (stock ? 1 : 0), "unexpected transfer cancellation");
+        require(f.startingTransfers == (stock && stopFirst ? 1 : 0), "unexpected transfer replay");
+        require(f.duplicateDrops == (stock && !stopFirst ? 1 : 0), "unexpected duplicate outcome");
+        System.out.printf("unaffected_%s,%s,%d,%d,%d,%d,%d,%d,%d,%d%n",
+                stopFirst ? "stop_first" : "repost_first", f.getClass().getSimpleName(),
+                f.enumerations - 1, f.canceled.size(), newPosts,
+                f.stoppingTransfers, f.startingTransfers, f.modelBytes, localJob.delayMs,
+                localLaunchCold ? 1 : 0);
+    }
+
+    static void boundAdapterGuards(java.util.function.Supplier<ManagerFixture> create) {
+        ManagerFixture f = create.get();
+        AuthorityInfo backoff = f.storage().add(U0, 55_000, 45_000);
+        var same = new SyncOperation(11, U0, "transfer-bound", false);
+        same.owningPackage = null;
+        f.addJob(same, 0);
+        f.activate(same, true);
+        var unbound = new SyncOperation(12, U0, "unbound", false);
+        f.addJob(unbound, 30_000);
+        f.activate(unbound, false);
+        var old = new SyncOperation(13, U0, "old-job", false);
+        f.activate(old, true);
+        f.addJob(new SyncOperation(13, U0, "replacement", false), 30_000);
+        var oldRuntime = new SyncOperation(14, U0, "runtime-replacement", false);
+        f.activate(oldRuntime, true);
+        var replacement = new SyncOperation(14, U0, "runtime-replacement", false);
+        replacement.expectedRuntime++;
+        f.addJob(replacement, 30_000);
+        f.notifyNetwork(true);
+        require(f.canceled.equals(List.of(14, 13, 12)), "new job or unbound context skipped");
+        require(f.runningAdapters.contains(same.label), "bound operation with null package was stopped");
+        require(backoff.backoffTime == NEVER, "live adapter's backoff was not cleared");
+        f.requestDelay(U0, 0);
+        require(f.canceled.equals(List.of(14, 13, 12, 11)),
+                "ordinary delay reconciliation reused reconnect behavior");
+
+        f = create.get();
+        var explicitlyCanceled = new SyncOperation(15, U0, "transfer-explicit-cancel", false);
+        f.addJob(explicitlyCanceled, 0);
+        f.activate(explicitlyCanceled, true);
+        f.cancelScheduledSyncOperation(U0, new Bundle(explicitlyCanceled.label));
+        f.processStops();
+        require(f.canceled.equals(List.of(15)) && f.stoppingTransfers == 1 && f.posts.isEmpty(),
+                "a normal explicit cancellation no longer stops without retry");
+    }
+
+    static void trueNetworkLoss(java.util.function.Supplier<ManagerFixture> create,
+            boolean stopBeforeReconnect) {
+        ManagerFixture f = create.get();
+        var transfer = new SyncOperation(1, U0, "transfer-network-loss", false);
+        f.addJob(transfer, 0);
+        f.activate(transfer, true);
+        if (stopBeforeReconnect) f.processNetworkLoss(transfer);
+        f.notifyNetwork(true);
+        if (!stopBeforeReconnect) f.processNetworkLoss(transfer);
+        require(f.canceled.equals(stopBeforeReconnect ? List.of(1) : List.of()),
+                "reconnect did not distinguish a pending retry and a live attempt");
+        f.processStops();
+        f.processReposts();
+        var failures = f.scheduler.mJobs.entries.stream()
+                .filter(job -> job.getJob().operation.jobId == transfer.jobId).toList();
+        require(f.stoppingTransfers == 1 && failures.size() == 1
+                && failures.getFirst().getJob().delayMs == 0,
+                "true non-cancel STOP did not stop once and leave a runnable retry");
+        require(f.duplicateDrops == 0, "true STOP retry was lost as duplicate");
+    }
+
+    static void ordinaryTiming(ManagerFixture f) {
+        f.storage().add(U0, NEVER, NEVER);
+        f.addJob(new SyncOperation(1, U0, "ordinary-delayed", false), 30_000);
+        f.addJob(new SyncOperation(2, U10, "different-user", false), 30_000);
+        f.addJob(new SyncOperation(3, U0, "periodic", true), 0);
+        f.requestDelay(U0, 0);
+        require(f.canceled.equals(List.of(1)), "ordinary exact timing reschedule was changed");
+        require(f.posts.getFirst().minDelayMillis() == 0, "ordinary delay contract changed");
+        require(f.storage().serverDelays.equals(List.of(0L)), "adapter delay no longer stored");
+    }
+
+    static void cancellationFallback() {
+        var wildcard = new EndPoint(null, "contacts", 0);
+        Candidate f = new Candidate();
+        f.notifyNetwork(true);
+        f.notifyNetwork(false);
+        AuthorityInfo survivor = f.storage().add(U10, 70_000, 60_000);
+        f.addJob(new SyncOperation(1, U0, "canceled", false), 30_000);
+        f.addJob(new SyncOperation(2, U10, "survivor", false), 60_000);
+        f.clearScheduledSyncOperations(wildcard);
+        require(f.canceled.equals(List.of(1)), "wildcard cancellation removed the wrong user");
+        require(survivor.backoffTime == NEVER, "stock wildcard backoff reset semantics changed");
+        f.notifyNetwork(true);
+        require(f.canceled.equals(List.of(1, 2)), "wildcard reset left surviving job's old latency");
+
+        Candidate retained = new Candidate();
+        retained.notifyNetwork(true);
+        retained.notifyNetwork(false);
+        AuthorityInfo info = retained.storage().add(U0, 70_000, 60_000);
+        retained.addJob(new SyncOperation(1, U0, "canceled", false), 30_000);
+        retained.addJob(new SyncOperation(2, U0, "preserved", false), 30_000);
+        retained.addJob(new SyncOperation(3, U10, "untouched", false), 30_000);
+        retained.cancelScheduledSyncOperation(U0, new Bundle("canceled"));
+        require(info.backoffTime == 70_000, "explicit cancellation cleared live target backoff");
+        retained.notifyNetwork(true);
+        require(retained.canceled.equals(List.of(1, 2)), "retry with a retained backoff was not released");
+
+        Candidate empty = new Candidate();
+        empty.notifyNetwork(true);
+        empty.notifyNetwork(false);
+        empty.storage().add(U0, NEVER, NEVER);
+        empty.clearScheduledSyncOperations(U0);
+        int existing = empty.enumerations;
+        empty.notifyNetwork(true);
+        require(empty.enumerations == existing, "no-op cancellation caused global reconciliation");
+    }
+
+    record BenchFixture(ManagerFixture manager, List<JobStatus> original, List<AuthorityInfo> authorities) {}
+    record Sample(double cpu, double allocated) {}
+
+    static BenchFixture benchFixture(ManagerFixture f, boolean bound) {
+        return benchFixture(f, 64 - (bound ? 1 : 0), bound ? 1 : 0);
+    }
+
+    static BenchFixture benchFixture(ManagerFixture f, int queued, int bound) {
+        f.notifyNetwork(true);
+        var authorities = new ArrayList<AuthorityInfo>();
+        for (int i = 0; i < queued + bound; i++) {
+            EndPoint target = new EndPoint(new Account("a" + i, "mail"), "contacts", i % 4);
+            authorities.add(f.storage().add(target, NEVER, NEVER));
+            var job = new SyncOperation(i, target, "job-" + i, false);
+            f.addJob(job, i < bound ? 0 : 30_000);
+            if (i < bound) f.activate(job, true);
+        }
+        return new BenchFixture(f, List.copyOf(f.scheduler.mJobs.entries), authorities);
+    }
+
+    static Sample sample(BenchFixture fixtures, int changed, int operations) {
+        ManagerFixture f = fixtures.manager;
+        var bean = (com.sun.management.ThreadMXBean) ManagementFactory.getThreadMXBean();
+        long start = bean.getCurrentThreadCpuTime();
+        long startBytes = bean.getCurrentThreadAllocatedBytes();
+        for (int i = 0; i < operations; i++) {
+            for (int j = 0; j < changed; j++) {
+                AuthorityInfo authority = fixtures.authorities.get(j);
+                authority.backoffTime = 50_000;
+                authority.backoffDelay = 50_000;
+            }
+            f.notifyNetwork(false);
+            f.notifyNetwork(true);
+            sink = f.canceled.size();
+            f.posts.clear();
+            f.stopQueue.clear();
+            f.canceled.clear();
+            f.storage().reportedUsers.clear();
+            f.scheduler.mJobs.entries.clear();
+            f.scheduler.mJobs.entries.addAll(fixtures.original);
+        }
+        return new Sample((double) (bean.getCurrentThreadCpuTime() - start) / operations,
+                (double) (bean.getCurrentThreadAllocatedBytes() - startBytes) / operations);
+    }
+
+    static void bench(int changed, boolean bound) {
+        var fixtures = new ArrayList<>(List.of(benchFixture(new Stock(), bound),
+                benchFixture(new Stock(), bound), benchFixture(new LiveOnly(), bound)));
+        if (!bound) {
+            fixtures.add(benchFixture(new NoOp(), false));
+            fixtures.add(benchFixture(new Candidate(), false));
+        }
+        String[] names = {"Stock-A", "Stock-B", "LiveOnly", "NoOp", "Candidate"};
+        for (int i = 0; i < 5; i++) {
+            for (BenchFixture fixture : fixtures) sample(fixture, changed, 1_000);
+        }
+        double[][] cpu = new double[fixtures.size()][9];
+        double[][] alloc = new double[fixtures.size()][9];
+        for (int i = 0; i < 9; i++) {
+            for (int j = 0; j < fixtures.size(); j++) {
+                int which = (i + j) % fixtures.size();
+                Sample data = sample(fixtures.get(which), changed, 1_500);
+                cpu[which][i] = data.cpu;
+                alloc[which][i] = data.allocated;
+            }
+        }
+        for (int i = 0; i < fixtures.size(); i++) {
+            Arrays.sort(cpu[i]);
+            Arrays.sort(alloc[i]);
+            System.out.printf(Locale.ROOT, "%d,%d,%s,%.1f,%.1f,%.1f,%.0f%n", changed,
+                    bound ? 1 : 0, names[i], cpu[i][4], cpu[i][0], cpu[i][8], alloc[i][4]);
+        }
+    }
+
+    static void lookupBench(int trial) {
+        if (trial == 0) {
+            System.out.println("fork,queued,bound,version,cpu_ns_median,cpu_ns_min,cpu_ns_max,"
+                    + "allocated_bytes_median");
+        }
+        for (int queued : new int[] {1, 2, 64}) {
+            for (int bound : new int[] {0, 1, 4}) {
+                var fixtures = List.of(benchFixture(new Stock(), queued, bound),
+                        benchFixture(new Stock(), queued, bound),
+                        benchFixture(new LiveOnly(), queued, bound),
+                        benchFixture(new Indexed(), queued, bound),
+                        benchFixture(new Cached(), queued, bound));
+                int operations = queued < 64 ? 5_000 : 1_000;
+                String[] names = {"Stock-A", "Stock-B", "LiveOnly", "Indexed", "Cached"};
+                for (int i = 0; i < 3; i++) {
+                    for (BenchFixture fixture : fixtures) sample(fixture, 0, operations);
+                }
+                double[][] cpu = new double[fixtures.size()][7];
+                double[][] alloc = new double[fixtures.size()][7];
+                for (int i = 0; i < 7; i++) {
+                    for (int offset = 0; offset < fixtures.size(); offset++) {
+                        int which = (trial + i + offset) % fixtures.size();
+                        Sample data = sample(fixtures.get(which), 0, operations);
+                        cpu[which][i] = data.cpu;
+                        alloc[which][i] = data.allocated;
+                    }
+                }
+                for (int i = 0; i < fixtures.size(); i++) {
+                    Arrays.sort(cpu[i]);
+                    Arrays.sort(alloc[i]);
+                    System.out.printf(Locale.ROOT, "%d,%d,%d,%s,%.1f,%.1f,%.1f,%.0f%n",
+                            trial, queued, bound, names[i], cpu[i][3], cpu[i][0], cpu[i][6], alloc[i][3]);
+                }
+            }
+        }
+    }
+
+    public static void main(String[] args) {
+        initialReconcile();
+        ordinaryTiming(new Stock());
+        ordinaryTiming(new Candidate());
+        ordinaryTiming(new NoOp());
+        ordinaryTiming(new LiveOnly());
+        cancellationFallback();
+        for (var create : List.<java.util.function.Supplier<ManagerFixture>>of(
+                LiveOnly::new, Indexed::new, Cached::new)) {
+            boundAdapterGuards(create);
+            trueNetworkLoss(create, false);
+            trueNetworkLoss(create, true);
+        }
+        if (args.length != 0) {
+            lookupBench(Integer.parseInt(args[0]));
+            return;
+        }
+        System.out.println("scenario,version,job_enumerations,job_cancels,repost_messages,"
+                + "modeled_adapter_stops,modeled_adapter_restarts,fixture_replay_bytes,"
+                + "local_launch_delay_ms,modeled_local_launch_outside_5s_active_window");
+        for (var create : List.<java.util.function.Supplier<ManagerFixture>>of(
+                Stock::new, LiveOnly::new, Indexed::new, Cached::new, NoOp::new, Candidate::new)) {
+            ManagerFixture mixed = create.get();
+            exactMixedTargets(mixed, mixed instanceof Candidate);
+            unaffectedLiveTransfers(create.get(), true);
+            unaffectedLiveTransfers(create.get(), false);
+        }
+        System.out.println("PASS: restore, connectivity edge, exact cross-user/authority, expired backoffs,");
+        System.out.println("      periodic and local sync, cancellation, callback ordering, bound identity,");
+        System.out.println("      explicit cancellation, non-cancel STOP before/after reconnect, and ordinary delay.");
+        System.out.println("changed_of_64_targets,bound_adapters,version,"
+                + "cpu_ns_median,cpu_ns_min,cpu_ns_max,allocated_bytes_median");
+        bench(0, false);
+        bench(2, false);
+        bench(64, false);
+        bench(0, true);
+    }
+}
