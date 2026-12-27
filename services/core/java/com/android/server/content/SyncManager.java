@@ -386,7 +386,8 @@ public class SyncManager {
                 }
             };
 
-    private void clearAllBackoffs(String why) {
+    @VisibleForTesting
+    void clearAllBackoffs(String why) {
         mSyncStorageEngine.clearAllBackoffsLocked();
         rescheduleSyncs(EndPoint.USER_ALL_PROVIDER_ALL_ACCOUNTS_ALL, why,
                 !mActiveSyncContexts.isEmpty());
@@ -1516,7 +1517,8 @@ public class SyncManager {
         mSyncHandler.sendMessageDelayed(monitorMessage, SYNC_MONITOR_WINDOW_LENGTH_MILLIS);
     }
 
-    private void postScheduleSyncMessage(SyncOperation syncOperation, long minDelayMillis) {
+    @VisibleForTesting
+    void postScheduleSyncMessage(SyncOperation syncOperation, long minDelayMillis) {
         ScheduleSyncMessagePayload payload =
                 new ScheduleSyncMessagePayload(syncOperation, minDelayMillis);
         mSyncHandler.obtainMessage(mSyncHandler.MESSAGE_SCHEDULE_SYNC, payload).sendToTarget();
