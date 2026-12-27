@@ -72,9 +72,7 @@ public class NotificationRankingUpdate implements Parcelable {
             }
             // We only need read-only access to the shared memory region.
             buffer = mRankingMapFd.mapReadOnly();
-            byte[] payload = new byte[buffer.remaining()];
-            buffer.get(payload);
-            mapParcel.unmarshall(payload, 0, payload.length);
+            mapParcel.unmarshall(buffer);
             mapParcel.setDataPosition(0);
 
             mRankingMap =
