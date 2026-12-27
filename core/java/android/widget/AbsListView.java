@@ -34,6 +34,7 @@ import android.content.res.Configuration;
 import android.content.res.TypedArray;
 import android.graphics.Canvas;
 import android.graphics.Rect;
+import android.graphics.RecordingCanvas;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.TransitionDrawable;
 import android.os.Build;
@@ -264,6 +265,7 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
      * The thread that created this view.
      */
     private final Thread mOwnerThread;
+    private boolean mRedrawStretchOnVisible;
 
     private boolean mIsTracingDrag = false;
 
@@ -945,8 +947,7 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
     public AbsListView(Context context) {
         super(context);
         setupDeviceConfigProperties();
-        mEdgeGlowBottom = new EdgeEffect(context);
-        mEdgeGlowTop = new EdgeEffect(context);
+        initEdgeEffects(context, null);
         initAbsListView();
 
         mOwnerThread = Thread.currentThread();
@@ -968,8 +969,7 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
     public AbsListView(Context context, AttributeSet attrs, int defStyleAttr, int defStyleRes) {
         super(context, attrs, defStyleAttr, defStyleRes);
         setupDeviceConfigProperties();
-        mEdgeGlowBottom = new EdgeEffect(context, attrs);
-        mEdgeGlowTop = new EdgeEffect(context, attrs);
+        initEdgeEffects(context, attrs);
         initAbsListView();
 
         mOwnerThread = Thread.currentThread();
@@ -1018,6 +1018,15 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
         if (context.getResources().getConfiguration().uiMode == Configuration.UI_MODE_TYPE_WATCH) {
             setRevealOnFocusHint(false);
         }
+    }
+
+    private void initEdgeEffects(Context context, AttributeSet attrs) {
+        final boolean canParkStretch = (getClass() == ListView.class || getClass() == GridView.class)
+                && context.getApplicationInfo().targetSdkVersion > Build.VERSION_CODES.P;
+        mEdgeGlowBottom = canParkStretch ? new OwnedEdgeEffect(context, attrs)
+                : new EdgeEffect(context, attrs);
+        mEdgeGlowTop = canParkStretch ? new OwnedEdgeEffect(context, attrs)
+                : new EdgeEffect(context, attrs);
     }
 
     private void initAbsListView() {
@@ -3164,6 +3173,7 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
         super.onDetachedFromWindow();
 
         mIsDetaching = true;
+        mRedrawStretchOnVisible |= stopHeldStretchObserving();
 
         // Dismiss the popup in case onSaveInstanceState() was not invoked
         dismissPopup();
@@ -3224,6 +3234,9 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
         final int touchMode = isInTouchMode() ? TOUCH_MODE_ON : TOUCH_MODE_OFF;
 
         if (!hasWindowFocus) {
+            if (stopHeldStretchObserving()) {
+                invalidate();
+            }
             setChildrenDrawingCacheEnabled(false);
             if (mFlingRunnable != null) {
                 removeCallbacks(mFlingRunnable);
@@ -4010,6 +4023,9 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
             }
             updateSelectorState();
         } else {
+            if (stopHeldStretchObserving()) {
+                invalidate();
+            }
             int touchMode = mTouchMode;
             if (touchMode == TOUCH_MODE_OVERSCROLL || touchMode == TOUCH_MODE_OVERFLING) {
                 if (mFlingRunnable != null) {
@@ -4527,6 +4543,53 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
         return unconsumed;
     }
 
+    @Override
+    public void setOverScrollMode(int mode) {
+        super.setOverScrollMode(mode);
+        if (mode == OVER_SCROLL_NEVER && stopHeldStretchObserving()) {
+            invalidate();
+        }
+    }
+
+    @Override
+    public void onVisibilityAggregated(boolean isVisible) {
+        super.onVisibilityAggregated(isVisible);
+        if (!isVisible) {
+            mRedrawStretchOnVisible |= stopHeldStretchObserving();
+        } else if (mRedrawStretchOnVisible) {
+            mRedrawStretchOnVisible = false;
+            invalidate();
+        }
+    }
+
+    private boolean stopHeldStretchObserving() {
+        return ScrollStretchEdgeEffect.stopObserving(this, mEdgeGlowTop, mEdgeGlowBottom);
+    }
+
+    private final class OwnedEdgeEffect extends ScrollStretchEdgeEffect {
+        OwnedEdgeEffect(Context context, AttributeSet attrs) {
+            super(context, attrs);
+        }
+
+        @Override
+        View getOwner() {
+            return AbsListView.this;
+        }
+
+        @Override
+        boolean isDragging() {
+            // The default overscroll distance is zero. An edge can still stretch
+            // while the touch mode is SCROLL, even without an overscroll offset.
+            return mActivePointerId != INVALID_POINTER && hasWindowFocus() && isInTouchMode()
+                    && (mTouchMode == TOUCH_MODE_SCROLL || mTouchMode == TOUCH_MODE_OVERSCROLL);
+        }
+
+        @Override
+        boolean isRecordingOwner(RecordingCanvas canvas) {
+            return isRecordingOwnDisplayList(canvas);
+        }
+    }
+
     private boolean shouldDisplayEdgeEffects() {
         return getOverScrollMode() != OVER_SCROLL_NEVER;
     }
@@ -4626,13 +4689,11 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
                                     /* isStart= */ hitTopLimit);
                         }
                         if (hitTopLimit) {
-                            mEdgeGlowTop.onPullDistance(overscroll, 0.5f);
-                            mEdgeGlowTop.onRelease();
+                            ScrollStretchEdgeEffect.pullAndRelease(this, mEdgeGlowTop, overscroll);
                         } else {
-                            mEdgeGlowBottom.onPullDistance(-overscroll, 0.5f);
-                            mEdgeGlowBottom.onRelease();
+                            ScrollStretchEdgeEffect.pullAndRelease(this, mEdgeGlowBottom,
+                                    -overscroll);
                         }
-                        invalidate();
                         return true;
                     }
                 }
