@@ -1,0 +1,524 @@
+{
+  "repositories": {
+    "base": {
+      "project": "platform/frameworks/base",
+      "revision": "008444ab4b0b846a884dcbe6de97d8d5cd4e7451"
+    },
+    "launcher": {
+      "project": "platform/packages/apps/Launcher3",
+      "revision": "91b64952f67240db038e90bfeed2c7e297697d9c"
+    }
+  },
+  "cookies": {
+    "1": "framework-res.apk",
+    "2": "SystemUI.apk",
+    "3": "Launcher3 Quickstep resource APK"
+  },
+  "layouts": [
+    {
+      "cookie": 1,
+      "file": "res/layout/notification_action_list.xml",
+      "repository": "base",
+      "sourcePath": "core/res/res/layout/notification_action_list.xml",
+      "blob": "db19aad0694c6729ebd9b7aafb42d387e5310a78"
+    },
+    {
+      "cookie": 1,
+      "file": "res/layout/notification_close_button.xml",
+      "repository": "base",
+      "sourcePath": "core/res/res/layout/notification_close_button.xml",
+      "blob": "9656d3945d92e84b991bf375c7da9b79cab88110"
+    },
+    {
+      "cookie": 1,
+      "file": "res/layout/notification_conversation_header.xml",
+      "repository": "base",
+      "sourcePath": "core/res/res/layout/notification_conversation_header.xml",
+      "blob": "b3f10a4f1b83ba4b29f61a3793782b9431ada56a"
+    },
+    {
+      "cookie": 1,
+      "file": "res/layout/notification_conversation_icon_container.xml",
+      "repository": "base",
+      "sourcePath": "core/res/res/layout/notification_conversation_icon_container.xml",
+      "blob": "6f2f56cb6b37424308fd0b887e3e6997bc5c2160"
+    },
+    {
+      "cookie": 1,
+      "file": "res/layout/notification_expand_button.xml",
+      "repository": "base",
+      "sourcePath": "core/res/res/layout/notification_expand_button.xml",
+      "blob": "585e2266ebacf447b130cb5a6ecc7c62fea59690"
+    },
+    {
+      "cookie": 1,
+      "file": "res/layout/notification_material_media_action.xml",
+      "repository": "base",
+      "sourcePath": "core/res/res/layout/notification_material_media_action.xml",
+      "blob": "5f1b60e8d0f225f230c31d4c0b41eec486456d17"
+    },
+    {
+      "cookie": 1,
+      "file": "res/layout/notification_right_icon.xml",
+      "repository": "base",
+      "sourcePath": "core/res/res/layout/notification_right_icon.xml",
+      "blob": "3cb8c0ed91b7e9b3ec69f1cf4ceff89ec12a743d"
+    },
+    {
+      "cookie": 1,
+      "file": "res/layout/notification_subtext.xml",
+      "repository": "base",
+      "sourcePath": "core/res/res/layout/notification_subtext.xml",
+      "blob": "0596a5dd060dc4ac79b34b7c49b683b593056238"
+    },
+    {
+      "cookie": 1,
+      "file": "res/layout/notification_template_collapsed_base.xml",
+      "repository": "base",
+      "sourcePath": "core/res/res/layout/notification_template_collapsed_base.xml",
+      "blob": "5af08ceb6adaae7c17a0bf91ec049e7efd877a14"
+    },
+    {
+      "cookie": 1,
+      "file": "res/layout/notification_template_collapsed_conversation.xml",
+      "repository": "base",
+      "sourcePath": "core/res/res/layout/notification_template_collapsed_conversation.xml",
+      "blob": "8ee52c9450550a47ebd7eacbb95f632a0590207a"
+    },
+    {
+      "cookie": 1,
+      "file": "res/layout/notification_template_collapsed_media.xml",
+      "repository": "base",
+      "sourcePath": "core/res/res/layout/notification_template_collapsed_media.xml",
+      "blob": "846a7ce6b5d61765ec04762b8ad7de893e040240"
+    },
+    {
+      "cookie": 1,
+      "file": "res/layout/notification_template_collapsed_messaging.xml",
+      "repository": "base",
+      "sourcePath": "core/res/res/layout/notification_template_collapsed_messaging.xml",
+      "blob": "ce7e1c8eaf71d44b6cc2a844992897d91b2b3a97"
+    },
+    {
+      "cookie": 1,
+      "file": "res/layout/notification_template_expanded_big_text.xml",
+      "repository": "base",
+      "sourcePath": "core/res/res/layout/notification_template_expanded_big_text.xml",
+      "blob": "a5ba1538ea621fe07e571275f0f81029786ac30f"
+    },
+    {
+      "cookie": 1,
+      "file": "res/layout/notification_template_expanded_conversation.xml",
+      "repository": "base",
+      "sourcePath": "core/res/res/layout/notification_template_expanded_conversation.xml",
+      "blob": "6207a72efcf908e8222ad207205d78ef96899793"
+    },
+    {
+      "cookie": 1,
+      "file": "res/layout/notification_template_expanded_media.xml",
+      "repository": "base",
+      "sourcePath": "core/res/res/layout/notification_template_expanded_media.xml",
+      "blob": "849f8d0cf84643934f1b1ecebe33e86b9aef67cc"
+    },
+    {
+      "cookie": 1,
+      "file": "res/layout/notification_template_expanded_messaging.xml",
+      "repository": "base",
+      "sourcePath": "core/res/res/layout/notification_template_expanded_messaging.xml",
+      "blob": "5d2fc921548e2e4fe1b007aae88aa231026e8e91"
+    },
+    {
+      "cookie": 1,
+      "file": "res/layout/notification_template_header.xml",
+      "repository": "base",
+      "sourcePath": "core/res/res/layout/notification_template_header.xml",
+      "blob": "4ec1e3bb57d962c784a251818ab0f3ec29496115"
+    },
+    {
+      "cookie": 1,
+      "file": "res/layout/notification_template_heads_up_base.xml",
+      "repository": "base",
+      "sourcePath": "core/res/res/layout/notification_template_heads_up_base.xml",
+      "blob": "3ced28d77fb59ddc62d3d1cb8123ef114f5a26ed"
+    },
+    {
+      "cookie": 1,
+      "file": "res/layout/notification_template_progress.xml",
+      "repository": "base",
+      "sourcePath": "core/res/res/layout/notification_template_progress.xml",
+      "blob": "85532add78611de11c8d3c3283c8d05ed175b15b"
+    },
+    {
+      "cookie": 1,
+      "file": "res/layout/notification_template_smart_reply_container.xml",
+      "repository": "base",
+      "sourcePath": "core/res/res/layout/notification_template_smart_reply_container.xml",
+      "blob": "637241eba982acf2f9950e332a7edc0a6f6bc766"
+    },
+    {
+      "cookie": 1,
+      "file": "res/layout/notification_text.xml",
+      "repository": "base",
+      "sourcePath": "core/res/res/layout/notification_text.xml",
+      "blob": "a725de44b0bff382d511446d9144cec240ebd1f9"
+    },
+    {
+      "cookie": 1,
+      "file": "res/layout/notification_title.xml",
+      "repository": "base",
+      "sourcePath": "core/res/res/layout/notification_title.xml",
+      "blob": "7cea5ea08449a0437d0b7ce64ec9989720261bc7"
+    },
+    {
+      "cookie": 1,
+      "file": "res/layout/notification_top_line_views.xml",
+      "repository": "base",
+      "sourcePath": "core/res/res/layout/notification_top_line_views.xml",
+      "blob": "6730ffb2636b4dc82ba1ff9bc7acdb459071616a"
+    },
+    {
+      "cookie": 2,
+      "file": "res/layout/ambient_indication.xml",
+      "repository": "base",
+      "sourcePath": "packages/SystemUI/res/layout/ambient_indication.xml",
+      "blob": "37ba35fd0855b74f77251e5e90b20e8b0b749fb6"
+    },
+    {
+      "cookie": 2,
+      "file": "res/layout/combined_qs_header.xml",
+      "repository": "base",
+      "sourcePath": "packages/SystemUI/res/layout/combined_qs_header.xml",
+      "blob": "cd3787e59ac1fd1945fdd36ee51701d39cfaac60"
+    },
+    {
+      "cookie": 2,
+      "file": "res/layout/dock_info_bottom_area_overlay.xml",
+      "repository": "base",
+      "sourcePath": "packages/SystemUI/res/layout/dock_info_bottom_area_overlay.xml",
+      "blob": "8b70dd78240767c04768115b3d55d77d131a47b6"
+    },
+    {
+      "cookie": 2,
+      "file": "res/layout/dock_info_overlay.xml",
+      "repository": "base",
+      "sourcePath": "packages/SystemUI/res/layout/dock_info_overlay.xml",
+      "blob": "430143ca3bc285ccd2d622dc3426dddfc6c604ad"
+    },
+    {
+      "cookie": 2,
+      "file": "res/layout/keyguard_bottom_area_overlay.xml",
+      "repository": "base",
+      "sourcePath": "packages/SystemUI/res/layout/keyguard_bottom_area_overlay.xml",
+      "blob": "37ba35fd0855b74f77251e5e90b20e8b0b749fb6"
+    },
+    {
+      "cookie": 2,
+      "file": "res/layout/keyguard_bottom_area.xml",
+      "repository": "base",
+      "sourcePath": "packages/SystemUI/res/layout/keyguard_bottom_area.xml",
+      "blob": "dea67092be59bbf9ac0648f24579164991cd8c93"
+    },
+    {
+      "cookie": 2,
+      "file": "res/layout/keyguard_settings_popup_menu.xml",
+      "repository": "base",
+      "sourcePath": "packages/SystemUI/res/layout/keyguard_settings_popup_menu.xml",
+      "blob": "a5225b2fb6c281aa9a1c5701664ac8ee5170503b"
+    },
+    {
+      "cookie": 2,
+      "file": "res/layout/keyguard_status_bar.xml",
+      "repository": "base",
+      "sourcePath": "packages/SystemUI/res/layout/keyguard_status_bar.xml",
+      "blob": "50963b94599cab167f2ce8416459bb4ed59b9c00"
+    },
+    {
+      "cookie": 2,
+      "file": "res/layout/mobile_signal_group.xml",
+      "repository": "base",
+      "sourcePath": "packages/SystemUI/res/layout/mobile_signal_group.xml",
+      "blob": "b6ceeed1e0e584bf2bcdcde09973da0b9c007d02"
+    },
+    {
+      "cookie": 2,
+      "file": "res/layout/notification_stack_scroll_layout.xml",
+      "repository": "base",
+      "sourcePath": "packages/SystemUI/res/layout/notification_stack_scroll_layout.xml",
+      "blob": "50677b31441decdefe4940e3bc8941a16e49186d"
+    },
+    {
+      "cookie": 2,
+      "file": "res/layout/ongoing_activity_chip_content.xml",
+      "repository": "base",
+      "sourcePath": "packages/SystemUI/res/layout/ongoing_activity_chip_content.xml",
+      "blob": "a66673d680c094459d8c6606bc8c504d72d828a3"
+    },
+    {
+      "cookie": 2,
+      "file": "res/layout/ongoing_activity_chip_primary.xml",
+      "repository": "base",
+      "sourcePath": "packages/SystemUI/res/layout/ongoing_activity_chip_primary.xml",
+      "blob": "114fe6c0d8494eb163f2c0c6b89dd7cc7bcace14"
+    },
+    {
+      "cookie": 2,
+      "file": "res/layout/ongoing_activity_chip_secondary.xml",
+      "repository": "base",
+      "sourcePath": "packages/SystemUI/res/layout/ongoing_activity_chip_secondary.xml",
+      "blob": "81a782236a4951bc6704b59a4679eef0b3363a95"
+    },
+    {
+      "cookie": 2,
+      "file": "res/layout/photo_preview_overlay.xml",
+      "repository": "base",
+      "sourcePath": "packages/SystemUI/res/layout/photo_preview_overlay.xml",
+      "blob": "9210996fb9c6198f3e2e63fced56687607d5465a"
+    },
+    {
+      "cookie": 2,
+      "file": "res/layout/shade_carrier_group.xml",
+      "repository": "base",
+      "sourcePath": "packages/SystemUI/res/layout/shade_carrier_group.xml",
+      "blob": "6551f3b8160d89d5acce1ca88616f840a144e805"
+    },
+    {
+      "cookie": 2,
+      "file": "res/layout/shade_carrier.xml",
+      "repository": "base",
+      "sourcePath": "packages/SystemUI/res/layout/shade_carrier.xml",
+      "blob": "6a5df9c3ed102f9ae212d5d3b12b8afdacaae294"
+    },
+    {
+      "cookie": 2,
+      "file": "res/layout/status_bar_expanded_plugin_frame.xml",
+      "repository": "base",
+      "sourcePath": "packages/SystemUI/res/layout/status_bar_expanded_plugin_frame.xml",
+      "blob": "30c9f03ba969ed0ec9c102edf13a0ef74b7b8e83"
+    },
+    {
+      "cookie": 2,
+      "file": "res/layout/status_bar_expanded.xml",
+      "repository": "base",
+      "sourcePath": "packages/SystemUI/res/layout/status_bar_expanded.xml",
+      "blob": "7daa2f7814739df372e2743933c4da821a1f3602"
+    },
+    {
+      "cookie": 2,
+      "file": "res/layout/status_bar_user_chip_container.xml",
+      "repository": "base",
+      "sourcePath": "packages/SystemUI/res/layout/status_bar_user_chip_container.xml",
+      "blob": "80f5d87bec00cf6dd5165091478e63146ac893d1"
+    },
+    {
+      "cookie": 2,
+      "file": "res/layout/status_bar.xml",
+      "repository": "base",
+      "sourcePath": "packages/SystemUI/res/layout/status_bar.xml",
+      "blob": "7fbcdb14bfb6f94f0f212e5e1444084ddd6d9b33"
+    },
+    {
+      "cookie": 2,
+      "file": "res/layout/super_notification_shade.xml",
+      "repository": "base",
+      "sourcePath": "packages/SystemUI/res/layout/super_notification_shade.xml",
+      "blob": "cf689c803391d38022592a17bc0c8a90c8d8aceb"
+    },
+    {
+      "cookie": 2,
+      "file": "res/layout/system_icons.xml",
+      "repository": "base",
+      "sourcePath": "packages/SystemUI/res/layout/system_icons.xml",
+      "blob": "4d5ffc5795ff9caadeffaa1a41baf1568c5ee278"
+    },
+    {
+      "cookie": 3,
+      "file": "res/layout/all_apps_bottom_sheet_background.xml",
+      "repository": "launcher",
+      "sourcePath": "res/layout/all_apps_bottom_sheet_background.xml",
+      "blob": "b0157c9c3e9247d2603f663d0835fc41e70b9772"
+    },
+    {
+      "cookie": 3,
+      "file": "res/layout/all_apps_content.xml",
+      "repository": "launcher",
+      "sourcePath": "res/layout/all_apps_content.xml",
+      "blob": "892ab67fa879139b76b36277824fef6629ad29b9"
+    },
+    {
+      "cookie": 3,
+      "file": "res/layout/all_apps_fast_scroller.xml",
+      "repository": "launcher",
+      "sourcePath": "res/layout/all_apps_fast_scroller.xml",
+      "blob": "7e16ca5c0b8cd74fe0541e30f3607791143b67f3"
+    },
+    {
+      "cookie": 3,
+      "file": "res/layout/all_apps_personal_work_tabs.xml",
+      "repository": "launcher",
+      "sourcePath": "res/layout/all_apps_personal_work_tabs.xml",
+      "blob": "f81ea977e7629a26fb6a09882db360a81c4c0c1e"
+    },
+    {
+      "cookie": 3,
+      "file": "res/layout/all_apps_rv_layout.xml",
+      "repository": "launcher",
+      "sourcePath": "res/layout/all_apps_rv_layout.xml",
+      "blob": "26d8ecc4c6c83f3b3c9c70ec04229aca227ed3de"
+    },
+    {
+      "cookie": 3,
+      "file": "res/layout/all_apps.xml",
+      "repository": "launcher",
+      "sourcePath": "res/layout/all_apps.xml",
+      "blob": "655c75d1b5c6535fde8e2dbaad89a73d0b7df4b9"
+    },
+    {
+      "cookie": 3,
+      "file": "res/layout/drop_target_bar.xml",
+      "repository": "launcher",
+      "sourcePath": "res/layout/drop_target_bar.xml",
+      "blob": "2f21c605a5282541c81b9b4dd9bb3fe169a85c46"
+    },
+    {
+      "cookie": 3,
+      "file": "res/layout/floating_header_content.xml",
+      "repository": "launcher",
+      "sourcePath": "quickstep/res/layout/floating_header_content.xml",
+      "blob": "0021e224f57c486249589ba08d8464da67cc86ca"
+    },
+    {
+      "cookie": 3,
+      "file": "res/layout/hotseat.xml",
+      "repository": "launcher",
+      "sourcePath": "res/layout/hotseat.xml",
+      "blob": "d14dcd54afb92efce0d56fa7e04492b7dcb414b8"
+    },
+    {
+      "cookie": 3,
+      "file": "res/layout/launcher.xml",
+      "repository": "launcher",
+      "sourcePath": "res/layout/launcher.xml",
+      "blob": "17ef35ec25121a39d16a98882655cf528105fa36"
+    },
+    {
+      "cookie": 3,
+      "file": "res/layout/overview_actions_container.xml",
+      "repository": "launcher",
+      "sourcePath": "quickstep/res/layout/overview_actions_container.xml",
+      "blob": "b89fce2f6b466196d8e76a64df3312740912f680"
+    },
+    {
+      "cookie": 3,
+      "file": "res/layout/overview_empty_recents_message.xml",
+      "repository": "launcher",
+      "sourcePath": "quickstep/res/layout/overview_empty_recents_message.xml",
+      "blob": "c1f6bb40cc07e294fecc293633e037f7f053d5c0"
+    },
+    {
+      "cookie": 3,
+      "file": "res/layout/overview_panel.xml",
+      "repository": "launcher",
+      "sourcePath": "quickstep/res/layout/overview_panel.xml",
+      "blob": "d03005a3fcc8c398b995d84e9af78acf61413b04"
+    },
+    {
+      "cookie": 3,
+      "file": "res/layout/search_results_rv_layout.xml",
+      "repository": "launcher",
+      "sourcePath": "res/layout/search_results_rv_layout.xml",
+      "blob": "9127521090e72c38bf59509bc13797e9d7d95053"
+    }
+  ],
+  "sessions": {
+    "framework_mixed_notifications": [
+      [
+        1,
+        "notification_template_collapsed_base"
+      ],
+      [
+        1,
+        "notification_template_collapsed_messaging"
+      ],
+      [
+        1,
+        "notification_template_expanded_messaging"
+      ],
+      [
+        1,
+        "notification_template_collapsed_media"
+      ],
+      [
+        1,
+        "notification_template_expanded_media"
+      ],
+      [
+        1,
+        "notification_template_collapsed_base"
+      ],
+      [
+        1,
+        "notification_template_expanded_big_text"
+      ]
+    ],
+    "framework_message_burst": [
+      [
+        1,
+        "notification_template_collapsed_conversation"
+      ],
+      [
+        1,
+        "notification_template_heads_up_base"
+      ],
+      [
+        1,
+        "notification_template_collapsed_conversation"
+      ],
+      [
+        1,
+        "notification_template_expanded_conversation"
+      ],
+      [
+        1,
+        "notification_template_collapsed_conversation"
+      ]
+    ],
+    "systemui_startup_and_shade": [
+      [
+        2,
+        "status_bar"
+      ],
+      [
+        2,
+        "super_notification_shade"
+      ],
+      [
+        2,
+        "combined_qs_header"
+      ]
+    ],
+    "launcher_cold_home": [
+      [
+        3,
+        "launcher"
+      ]
+    ],
+    "launcher_home_drawer_recreation": [
+      [
+        3,
+        "launcher"
+      ],
+      [
+        3,
+        "all_apps_content"
+      ],
+      [
+        3,
+        "launcher"
+      ],
+      [
+        3,
+        "all_apps_content"
+      ]
+    ]
+  }
+}

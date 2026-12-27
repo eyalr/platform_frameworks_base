@@ -1,0 +1,64 @@
+PASS pinned original and patched blobs and git apply --check
+JVM 1/3
+PASS sort order, exact diagnostics, comparator signs, arbitrary and missing keys, binary search, snapshots, group proxies, and rank wrap
+pattern,records,nonempty_pct,stock_cpu_ns,patched_cpu_ns,stock_bytes,patched_bytes
+reshuffle,16,0,4465,2146,3360,160
+reshuffle,16,20,4364,2232,3472,160
+reshuffle,16,100,3898,1871,5256,160
+reshuffle,64,0,19300,11542,13984,1184
+reshuffle,64,20,18634,10979,15088,1184
+reshuffle,64,100,20888,11683,20608,1184
+reshuffle,256,0,101099,65067,55200,4000
+reshuffle,256,20,118157,57894,60360,4000
+reshuffle,256,100,156203,70610,86576,4000
+one-change,16,0,4031,2922,3360,160
+one-change,16,20,3595,1568,3472,160
+one-change,16,100,6184,1907,5256,160
+one-change,64,0,43319,14491,13984,1184
+one-change,64,20,27511,14303,15088,1184
+one-change,64,100,42372,24877,20608,1184
+one-change,256,0,228997,76027,55200,4000
+one-change,256,20,191235,70065,60360,4000
+one-change,256,100,232582,89275,86576,4000
+JVM 2/3
+PASS sort order, exact diagnostics, comparator signs, arbitrary and missing keys, binary search, snapshots, group proxies, and rank wrap
+pattern,records,nonempty_pct,stock_cpu_ns,patched_cpu_ns,stock_bytes,patched_bytes
+reshuffle,16,0,11746,3870,3360,160
+reshuffle,16,20,7874,3657,3472,160
+reshuffle,16,100,6578,2434,5256,160
+reshuffle,64,0,18632,10929,13984,1184
+reshuffle,64,20,23199,10623,15088,1184
+reshuffle,64,100,36934,13150,20608,1184
+reshuffle,256,0,224396,68041,55200,4000
+reshuffle,256,20,105993,55734,60360,4000
+reshuffle,256,100,132287,60967,86576,4000
+one-change,16,0,3880,1597,3360,160
+one-change,16,20,11514,1674,3472,160
+one-change,16,100,6630,2039,5256,160
+one-change,64,0,21138,10918,13984,1184
+one-change,64,20,33918,13273,15088,1184
+one-change,64,100,31301,14731,20608,1184
+one-change,256,0,112665,69506,55200,4000
+one-change,256,20,144152,81880,60360,4000
+one-change,256,100,180367,62052,86576,4000
+JVM 3/3
+PASS sort order, exact diagnostics, comparator signs, arbitrary and missing keys, binary search, snapshots, group proxies, and rank wrap
+pattern,records,nonempty_pct,stock_cpu_ns,patched_cpu_ns,stock_bytes,patched_bytes
+reshuffle,16,0,4265,2280,3360,160
+reshuffle,16,20,3711,1813,3472,160
+reshuffle,16,100,4977,1881,5256,160
+reshuffle,64,0,22914,13227,13984,1184
+reshuffle,64,20,19409,11501,15088,1184
+reshuffle,64,100,19581,11089,20608,1184
+reshuffle,256,0,140571,86887,55200,4000
+reshuffle,256,20,197624,98560,60360,4000
+reshuffle,256,100,124503,63010,86576,4000
+one-change,16,0,3082,1272,3360,160
+one-change,16,20,4066,1523,3472,160
+one-change,16,100,4037,1763,5256,160
+one-change,64,0,25361,14544,13984,1184
+one-change,64,20,31680,25296,15088,1184
+one-change,64,100,30605,21175,20608,1184
+one-change,256,0,105953,55623,55200,4000
+one-change,256,20,119354,62731,60360,4000
+one-change,256,100,185058,90118,86576,4000

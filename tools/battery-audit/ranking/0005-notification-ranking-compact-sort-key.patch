@@ -1,0 +1,318 @@
+diff --git a/services/core/java/com/android/server/notification/GlobalSortKeyComparator.java b/services/core/java/com/android/server/notification/GlobalSortKeyComparator.java
+index acedafc4025cb9f5dca9b7e99a396a44b9bce05a..e608eb9d06f05b3f30882fefea33c30adba4660a 100644
+--- a/services/core/java/com/android/server/notification/GlobalSortKeyComparator.java
++++ b/services/core/java/com/android/server/notification/GlobalSortKeyComparator.java
+@@ -27,14 +27,47 @@ public class GlobalSortKeyComparator implements Comparator<NotificationRecord> {
+ 
+     @Override
+     public int compare(NotificationRecord left, NotificationRecord right) {
+-        if (left.getGlobalSortKey() == null) {
+-            Slog.wtf(TAG, "Missing left global sort key: " + left);
+-            return 1;
++        final long leftOrder = left.getGlobalSortKeyOrder();
++        final long rightOrder = right.getGlobalSortKeyOrder();
++        final long missing = NotificationRecord.NO_GLOBAL_SORT_KEY_ORDER;
++        if (leftOrder == missing || rightOrder == missing) {
++            final String leftKey = left.getGlobalSortKey();
++            if (leftKey == null) {
++                Slog.wtf(TAG, "Missing left global sort key: " + left);
++                return 1;
++            }
++            final String rightKey = right.getGlobalSortKey();
++            if (rightKey == null) {
++                Slog.wtf(TAG, "Missing right global sort key: " + right);
++                return -1;
++            }
++            return leftKey.compareTo(rightKey);
+         }
+-        if (right.getGlobalSortKey() == null) {
+-            Slog.wtf(TAG, "Missing right global sort key: " + right);
+-            return  -1;
++
++        // Compare the fixed fields through app-key type before considering app key text.
++        final int fixedOrder = Long.compare(leftOrder >>> 16, rightOrder >>> 16);
++        if (fixedOrder != 0) {
++            return fixedOrder;
++        }
++        final String leftAppKey = left.getGlobalSortKeyText();
++        final String rightAppKey = right.getGlobalSortKeyText();
++        if (leftAppKey != null) {
++            final int appOrder = leftAppKey.compareTo(rightAppKey);
++            if (appOrder < 0) {
++                if (rightAppKey.startsWith(leftAppKey)) {
++                    return NotificationRecord.compareGlobalSortKeySuffix(leftOrder, rightAppKey,
++                            leftAppKey.length(), rightOrder);
++                }
++                return appOrder;
++            }
++            if (appOrder > 0) {
++                if (leftAppKey.startsWith(rightAppKey)) {
++                    return -NotificationRecord.compareGlobalSortKeySuffix(rightOrder, leftAppKey,
++                            rightAppKey.length(), leftOrder);
++                }
++                return appOrder;
++            }
+         }
+-        return left.getGlobalSortKey().compareTo(right.getGlobalSortKey());
++        return Long.compare(leftOrder, rightOrder);
+     }
+ }
+diff --git a/services/core/java/com/android/server/notification/NotificationRecord.java b/services/core/java/com/android/server/notification/NotificationRecord.java
+index 9254d16d56cccd5efb961f61040ef8c77b68b137..d3e3f6c4fdf25a4610bfa36c2bfd3a1c40c25123 100644
+--- a/services/core/java/com/android/server/notification/NotificationRecord.java
++++ b/services/core/java/com/android/server/notification/NotificationRecord.java
+@@ -232,6 +232,11 @@ public final class NotificationRecord {
+     private int mPackagePriority;
+ 
+     private int mAuthoritativeRank;
++    static final long NO_GLOBAL_SORT_KEY_ORDER = -1;
++    private static final String GLOBAL_SORT_RANK_PREFIX = ":rnk=0x";
++    private static final String HEX_DIGITS = "0123456789abcdef";
++    private long mGlobalSortKeyOrder = NO_GLOBAL_SORT_KEY_ORDER;
++    // The nonempty app sort key for a generated key, or the entire explicit key.
+     private String mGlobalSortKey;
+     private int mPackageVisibility;
+     private int mSystemImportance = IMPORTANCE_UNSPECIFIED;
+@@ -722,7 +727,7 @@ public final class NotificationRecord {
+         pw.println(prefix + "mCanceledAfterLifetimeExtension=" + mCanceledAfterLifetimeExtension);
+         pw.println(prefix + "mIntercept=" + mIntercept);
+         pw.println(prefix + "mHidden==" + mHidden);
+-        pw.println(prefix + "mGlobalSortKey=" + mGlobalSortKey);
++        pw.println(prefix + "mGlobalSortKey=" + getGlobalSortKey());
+         pw.println(prefix + "mRankingTimeMs=" + mRankingTimeMs);
+         pw.println(prefix + "mCreationTimeMs=" + mCreationTimeMs);
+         pw.println(prefix + "mVisibleSinceMs=" + mVisibleSinceMs);
+@@ -1660,12 +1665,90 @@ public final class NotificationRecord {
+ 
+     public void setGlobalSortKey(String globalSortKey) {
+         mGlobalSortKey = globalSortKey;
++        mGlobalSortKeyOrder = NO_GLOBAL_SORT_KEY_ORDER;
+     }
+ 
+-    public String getGlobalSortKey() {
++    void setGlobalSortKey(int criticality, int groupRank, boolean isGroupSummary,
++            @Nullable String groupSortKey, int rank) {
++        // The serialized key orders empty, nonempty, then null app keys (esk/gsk/nsk).
++        final int sortKeyType = groupSortKey == null ? 2 : (groupSortKey.isEmpty() ? 0 : 1);
++        // Pack the fixed fields in string order, preserving the low four hex digits.
++        mGlobalSortKeyOrder = ((long) (criticality & 0xffff) << 35)
++                | ((long) (groupRank & 0xffff) << 19)
++                | (isGroupSummary ? 0 : (1L << 18))
++                | ((long) sortKeyType << 16)
++                | (rank & 0xffff);
++        mGlobalSortKey = sortKeyType == 1 ? groupSortKey : null;
++    }
++
++    @Nullable String getGlobalSortKeyText() {
+         return mGlobalSortKey;
+     }
+ 
++    long getGlobalSortKeyOrder() {
++        return mGlobalSortKeyOrder;
++    }
++
++    public String getGlobalSortKey() {
++        final long order = mGlobalSortKeyOrder;
++        return order == NO_GLOBAL_SORT_KEY_ORDER ? mGlobalSortKey
++                : formatGlobalSortKey(order, mGlobalSortKey);
++    }
++
++    private static String formatGlobalSortKey(long order, @Nullable String groupSortKey) {
++        final StringBuilder key = new StringBuilder(
++                groupSortKey == null ? 56 : 57 + groupSortKey.length());
++        key.append("crtcl=0x");
++        appendLowHexDigits(key, (int) (order >>> 35));
++        key.append(":intrsv=2:grnk=0x");
++        appendLowHexDigits(key, (int) (order >>> 19));
++        key.append(":gsmry=").append((order & (1L << 18)) == 0 ? '0' : '1').append(':');
++        switch ((int) (order >>> 16) & 3) {
++            case 0:
++                key.append("esk");
++                break;
++            case 1:
++                key.append("gsk=").append(groupSortKey);
++                break;
++            default:
++                key.append("nsk");
++        }
++        key.append(GLOBAL_SORT_RANK_PREFIX);
++        appendLowHexDigits(key, (int) order);
++        return key.toString();
++    }
++
++    private static void appendLowHexDigits(StringBuilder key, int value) {
++        key.append(HEX_DIGITS.charAt((value >>> 12) & 0xf));
++        key.append(HEX_DIGITS.charAt((value >>> 8) & 0xf));
++        key.append(HEX_DIGITS.charAt((value >>> 4) & 0xf));
++        key.append(HEX_DIGITS.charAt(value & 0xf));
++    }
++
++    // Compare the shorter app key's rank suffix with the rest of the longer app key and
++    // its suffix. The app keys have already matched up to offset.
++    static int compareGlobalSortKeySuffix(long shorterOrder, String longerKey, int offset,
++            long longerOrder) {
++        final int remaining = longerKey.length() - offset;
++        final int suffixLength = GLOBAL_SORT_RANK_PREFIX.length() + 4;
++        for (int i = 0; i < suffixLength; i++) {
++            final char left = globalSortKeySuffixChar(shorterOrder, i);
++            final char right = i < remaining ? longerKey.charAt(offset + i)
++                    : globalSortKeySuffixChar(longerOrder, i - remaining);
++            if (left != right) {
++                return left - right;
++            }
++        }
++        // The shorter complete key is a prefix of the longer complete key.
++        return -1;
++    }
++
++    private static char globalSortKeySuffixChar(long order, int index) {
++        final int prefixLength = GLOBAL_SORT_RANK_PREFIX.length();
++        return index < prefixLength ? GLOBAL_SORT_RANK_PREFIX.charAt(index)
++                : HEX_DIGITS.charAt((int) (order >>> ((prefixLength + 3 - index) * 4)) & 0xf);
++    }
++
+     /** Check if any of the listeners have marked this notification as seen by the user. */
+     public boolean isSeen() {
+         return mStats.hasSeen();
+diff --git a/services/core/java/com/android/server/notification/RankingHelper.java b/services/core/java/com/android/server/notification/RankingHelper.java
+index 5b005a02560e0262608e3b99856e88ea431f973e..886e67cc3f194ad8139abba61f0d49a2e06d0958 100644
+--- a/services/core/java/com/android/server/notification/RankingHelper.java
++++ b/services/core/java/com/android/server/notification/RankingHelper.java
+@@ -132,40 +132,12 @@ public class RankingHelper {
+                     mProxyByGroupTmp.put(groupKey, record);
+                 }
+             }
+-            // assign global sort key:
+-            //   is_recently_intrusive:group_rank:is_group_summary:group_sort_key:rank
+             for (int i = 0; i < N; i++) {
+                 final NotificationRecord record = notificationList.get(i);
+-                NotificationRecord groupProxy = mProxyByGroupTmp.get(record.getGroupKey());
+-                String groupSortKey = record.getNotification().getSortKey();
+-
+-                // We need to make sure the developer provided group sort key (gsk) is handled
+-                // correctly:
+-                //   gsk="" < gsk=non-null-string < gsk=null
+-                //
+-                // We enforce this by using different prefixes for these three cases.
+-                String groupSortKeyPortion;
+-                if (groupSortKey == null) {
+-                    groupSortKeyPortion = "nsk";
+-                } else if (groupSortKey.equals("")) {
+-                    groupSortKeyPortion = "esk";
+-                } else {
+-                    groupSortKeyPortion = "gsk=" + groupSortKey;
+-                }
+-
+-                // 60 is the size of the sorting key when {@code groupeSortKey is empty}
+-                StringBuilder sb = new StringBuilder(60);
+-                sb.append("crtcl=0x");
+-                appendLowHexDigits(sb, record.getCriticality());
+-                sb.append(":intrsv=2:grnk=0x");
+-                appendLowHexDigits(sb, groupProxy.getAuthoritativeRank());
+-                sb.append(":gsmry=");
+-                sb.append(record.getNotification().isGroupSummary() ? '0' : '1');
+-                sb.append(":");
+-                sb.append(groupSortKeyPortion);
+-                sb.append(":rnk=0x");
+-                appendLowHexDigits(sb, record.getAuthoritativeRank());
+-                record.setGlobalSortKey(sb.toString());
++                final NotificationRecord groupProxy = mProxyByGroupTmp.get(record.getGroupKey());
++                record.setGlobalSortKey(record.getCriticality(), groupProxy.getAuthoritativeRank(),
++                        record.getNotification().isGroupSummary(),
++                        record.getNotification().getSortKey(), record.getAuthoritativeRank());
+             }
+             mProxyByGroupTmp.clear();
+         }
+@@ -199,34 +171,4 @@ public class RankingHelper {
+                     mSignalExtractors[i].getClass().getSimpleName());
+         }
+     }
+-
+-    /**
+-     * Appends four hexadecimal characters for the four LSB bytes of the int value to the given
+-     * {@link StringBuilder}. The upper four MSB bytes are ignored.
+-     *
+-     * @param sb a StringBuilder to append to, non-null
+-     * @param v an int value
+-     */
+-    private static void appendLowHexDigits(@NonNull StringBuilder sb, int v) {
+-        sb.append(toLowHexDigit(v >> 12));
+-        sb.append(toLowHexDigit(v >> 8));
+-        sb.append(toLowHexDigit(v >> 4));
+-        sb.append(toLowHexDigit(v));
+-    }
+-
+-    /**
+-     * Returns the hexadecimal character for the low 4 bits of the int value. The values in the
+-     * range {@code 10-15} are returned as {@code "a-f"}, The values in the range {@code 0-9} are
+-     * returned as {@code "0-9"}.
+-     *
+-     * @param v a value, only the low 4 bits {@code 0-3} of the value are used
+-     * @return the hexadecimal character for the low 4 bits {@code 0-3} of the value
+-     */
+-    private static char toLowHexDigit(int v) {
+-        v = 0xf & v;
+-        if (v < 10) {
+-            return (char) ('0' + v);
+-        }
+-        return (char) ('a' - 10 + v);
+-    }
+ }
+diff --git a/services/tests/uiservicestests/src/com/android/server/notification/GlobalSortKeyComparatorTest.java b/services/tests/uiservicestests/src/com/android/server/notification/GlobalSortKeyComparatorTest.java
+index d3e1b902cea0d028720c4bf8f6e9d04d789ef010..ff9d74686d13beb16126df93a86bc91f8a62a4c3 100644
+--- a/services/tests/uiservicestests/src/com/android/server/notification/GlobalSortKeyComparatorTest.java
++++ b/services/tests/uiservicestests/src/com/android/server/notification/GlobalSortKeyComparatorTest.java
+@@ -16,6 +16,7 @@
+ package com.android.server.notification;
+ 
+ import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertNull;
+ 
+ import android.app.Notification;
+ import android.app.NotificationChannel;
+@@ -142,6 +143,45 @@ public class GlobalSortKeyComparatorTest extends UiServiceTestCase {
+         assertEquals(expected, actual);
+     }
+ 
++    @Test
++    public void testGeneratedKeysPreserveSerializedOrder() {
++        final GlobalSortKeyComparator comparator = new GlobalSortKeyComparator();
++        final NotificationRecord empty = newRecord();
++        final NotificationRecord appKey = newRecord();
++        final NotificationRecord unspecified = newRecord();
++        final NotificationRecord explicit = newRecord();
++
++        empty.setGlobalSortKey(0x10001, -1, true, "", 0x20002);
++        appKey.setGlobalSortKey(1, 0xffff, true, "a:rnk=0x0000", 1);
++        unspecified.setGlobalSortKey(1, 0xffff, true, null, 0);
++        final String legacyEmpty = "crtcl=0x0001:intrsv=2:grnk=0xffff:gsmry=0:esk:rnk=0x0002";
++        assertEquals(legacyEmpty, empty.getGlobalSortKey());
++        explicit.setGlobalSortKey(legacyEmpty);
++        assertEquals(0, comparator.compare(empty, explicit));
++        assertEquals(-1, Integer.signum(comparator.compare(empty, appKey)));
++        assertEquals(-1, Integer.signum(comparator.compare(appKey, unspecified)));
++
++        // The first app key is a prefix of the second, but its rank suffix sorts after '!'.
++        explicit.setGlobalSortKey(1, 0xffff, true, "a", 3);
++        appKey.setGlobalSortKey(1, 0xffff, true, "a!", 4);
++        assertEquals(1, Integer.signum(comparator.compare(explicit, appKey)));
++        assertEquals(-1, Integer.signum(comparator.compare(appKey, explicit)));
++
++        explicit.setGlobalSortKey("arbitrary");
++        assertEquals(1, Integer.signum(comparator.compare(empty, explicit)));
++        unspecified.setGlobalSortKey(null);
++        assertNull(unspecified.getGlobalSortKey());
++        assertEquals(-1, comparator.compare(empty, unspecified));
++    }
++
++    private NotificationRecord newRecord() {
++        final Notification notification = new Notification.Builder(getContext(), TEST_CHANNEL_ID)
++                .build();
++        return new NotificationRecord(getContext(), new StatusBarNotification(
++                PKG, PKG, 1, "media", UID, UID, notification,
++                new UserHandle(UserHandle.myUserId()), "", 1499), getDefaultChannel());
++    }
++
+     private NotificationChannel getDefaultChannel() {
+         return new NotificationChannel(NotificationChannel.DEFAULT_CHANNEL_ID, "name",
+                 NotificationManager.IMPORTANCE_LOW);

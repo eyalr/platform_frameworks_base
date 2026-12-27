@@ -1,0 +1,217 @@
+import java.lang.management.ManagementFactory;
+import java.util.*;
+
+class RankingFixture {
+    @interface NonNull {}
+    @interface Nullable {}
+    static class Slog { static void wtf(String tag, String message) {} }
+    static volatile int blackhole;
+    static final String[] NONEMPTY = {
+        "a", "a\0", "a:", "a:rnk=0x0000", "a{", "A", ":rnk=0x0", "\u00e9",
+        "\u6f22", "\ud83d\ude03", "\ud800", "\udfff", "esk", "nsk", "a:0"
+    };
+    static final int[] CRITICALITY = {0, 1, 2, 15, 16, 65535, 65536, 65537, -1, -2, Integer.MIN_VALUE};
+
+    record Entry(int id, int priority, String group, boolean summary, String appKey, int criticality) {}
+
+    interface Engine {
+        void sort();
+        void rerank(int index, int iteration);
+        int id(int index);
+        String key(int id);
+        void explicit(int id, String key);
+        int compare(int leftId, int rightId);
+        int lookup(int id);
+        void mutate(int id);
+    }
+
+    // INSERT_BASELINE
+    // INSERT_PATCHED
+
+    static Entry[] data(int count, int seed, int nonemptyPercent, boolean edges) {
+        var random = new Random(seed);
+        var entries = new Entry[count];
+        String[] groups = new String[Math.max(1, count / 3)];
+        for (int i = 0; i < groups.length; i++) groups[i] = "group" + i;
+        for (int i = 0; i < count; i++) {
+            String key = random.nextInt(100) < nonemptyPercent ? NONEMPTY[random.nextInt(NONEMPTY.length)]
+                    : random.nextInt(5) == 0 ? "" : null;
+            int criticality = edges ? CRITICALITY[random.nextInt(CRITICALITY.length)]
+                    : random.nextInt(20) == 0 ? random.nextInt(2) : 2;
+            entries[i] = new Entry(i, random.nextInt(edges ? count : count * 10),
+                    groups[random.nextInt(groups.length)], random.nextInt(6) == 0, key, criticality);
+        }
+        return entries;
+    }
+
+    static void equal(Object before, Object after, String message) {
+        if (!Objects.equals(before, after)) {
+            throw new AssertionError(message + " before=" + before + " after=" + after);
+        }
+    }
+
+    static void differential(Entry[] entries, int seed) {
+        int count = entries.length;
+        Engine before = new Baseline.Case(entries);
+        Engine after = new Patched.Case(entries);
+        before.sort();
+        after.sort();
+        for (int i = 0; i < count; i++) {
+            equal(before.id(i), after.id(i), "sort index " + i + ", seed " + seed);
+            equal(before.key(i), after.key(i), "diagnostic key " + i + ", seed " + seed);
+        }
+        for (int i = 0; i < count; i += Math.max(1, count / 128)) {
+            equal(before.lookup(i), after.lookup(i), "binary search");
+            String key = before.key(i);
+            before.explicit(count, key);
+            after.explicit(count, key);
+            equal(before.lookup(count), after.lookup(count), "binary search with serialized target");
+        }
+        if (count == 0) return;
+        var random = new Random(seed);
+        for (int i = 0; i < Math.min(300, count * 2); i++) {
+            int left = random.nextInt(count);
+            int right = random.nextInt(count);
+            equal(Integer.signum(before.compare(left, right)),
+                    Integer.signum(after.compare(left, right)), "generated comparator sign");
+        }
+        List<String> explicitKeys = Arrays.asList(null, "", " ", "zzz", "crtcl", before.key(0),
+                before.key(0).substring(0, 16), before.key(0) + "\u00e9", "\udfff");
+        for (String arbitrary : explicitKeys) {
+            before.explicit(count, arbitrary);
+            after.explicit(count, arbitrary);
+            equal(before.key(count), after.key(count), "explicit diagnostic key");
+            for (int i = 0; i < count; i += Math.max(1, count / 32)) {
+                equal(before.compare(i, count), after.compare(i, count), "explicit right");
+                equal(before.compare(count, i), after.compare(count, i), "explicit left");
+            }
+            equal(before.compare(count, count), after.compare(count, count), "explicit self");
+            equal(before.lookup(count), after.lookup(count), "binary search with arbitrary target");
+        }
+        for (int i = 0; i < Math.min(10, count); i++) {
+            before.mutate(i);
+            after.mutate(i);
+            equal(before.key(i), after.key(i), "snapshot after notification change");
+        }
+        before.sort();
+        after.sort();
+        for (int i = 0; i < count; i++) {
+            equal(before.id(i), after.id(i), "order after rerank");
+            equal(before.key(i), after.key(i), "key after rerank");
+        }
+        for (int update = 0; update < Math.min(5, count); update++) {
+            before.rerank(update, update + 1);
+            after.rerank(update, update + 1);
+            for (int i = 0; i < count; i += Math.max(1, count / 128)) {
+                equal(before.id(i), after.id(i), "order after one changed priority");
+            }
+        }
+    }
+
+    static void check() {
+        differential(new Entry[0], 0);
+        differential(data(1, 42, 0, true), 42);
+        for (int seed = 0; seed < 50; seed++) {
+            differential(data(3 + seed * 7, seed, seed % 3 * 50, true), seed);
+        }
+        Entry[] adversarial = new Entry[NONEMPTY.length + 5];
+        for (int i = 0; i < NONEMPTY.length; i++) {
+            adversarial[i] = new Entry(i, i, "same", false, NONEMPTY[i], 1);
+        }
+        adversarial[NONEMPTY.length] = new Entry(NONEMPTY.length, -10, "same", true, "", 1);
+        adversarial[NONEMPTY.length + 1] = new Entry(NONEMPTY.length + 1, -4, "same", false, null, 1);
+        adversarial[NONEMPTY.length + 2] = new Entry(NONEMPTY.length + 2, -3, "same", false, "", 1);
+        adversarial[NONEMPTY.length + 3] = new Entry(NONEMPTY.length + 3, -2, "summary-only", true, "", -1);
+        adversarial[NONEMPTY.length + 4] = new Entry(NONEMPTY.length + 4, -1, "summary-only", true, null, -1);
+        differential(adversarial, 11);
+        differential(new Entry[] {
+            new Entry(0, 0, "suffix", false, "x", 0),
+            new Entry(1, 1, "suffix", false, "x:rnk=0x0000", 0),
+            new Entry(2, 2, "suffix", false, "x:r", 0),
+            new Entry(3, 3, "suffix", false, "x!", 0),
+            new Entry(4, 4, "suffix", false, "x:rnk=0x0000\u00e9", 0),
+        }, 19);
+        Entry[] boundary = data(65_560, 1337, 15, true);
+        for (int i = 65_545; i < boundary.length; i++) {
+            boundary[i] = new Entry(i, Integer.MAX_VALUE - boundary.length + i,
+                    "wrap-group", i == 65_545, i % 2 == 0 ? null : "", i - 10);
+        }
+        differential(boundary, 1337);
+        System.out.println("PASS sort order, exact diagnostics, comparator signs, arbitrary and missing keys,"
+                + " binary search, snapshots, group proxies, and rank wrap");
+    }
+
+    static void run(Engine engine, int iterations, int records, boolean steady) {
+        int result = 0;
+        for (int i = 0; i < iterations; i++) {
+            if (steady) engine.rerank(i % records, i);
+            else engine.sort();
+            result += engine.id(i % records);
+        }
+        blackhole = result;
+    }
+
+    static double[] sample(com.sun.management.ThreadMXBean bean, Engine engine,
+            int iterations, int records, boolean steady) {
+        long thread = Thread.currentThread().threadId();
+        long bytesBefore = bean.getThreadAllocatedBytes(thread);
+        long cpuBefore = bean.getCurrentThreadCpuTime();
+        run(engine, iterations, records, steady);
+        long cpuAfter = bean.getCurrentThreadCpuTime();
+        long bytesAfter = bean.getThreadAllocatedBytes(thread);
+        return new double[] {(cpuAfter - cpuBefore) / (double) iterations,
+                (bytesAfter - bytesBefore) / (double) iterations};
+    }
+
+    static double median(double[][] rows, int field) {
+        double[] values = Arrays.stream(rows).mapToDouble(row -> row[field]).sorted().toArray();
+        return values[values.length / 2];
+    }
+
+    static void benchmark() {
+        var bean = (com.sun.management.ThreadMXBean) ManagementFactory.getThreadMXBean();
+        bean.setThreadAllocatedMemoryEnabled(true);
+        bean.setThreadCpuTimeEnabled(true);
+        // Exercise both branches and both work patterns before collecting the first row.
+        for (int nonempty : new int[] {0, 20, 100}) {
+            Entry[] entries = data(64, 23, nonempty, false);
+            for (boolean steady : new boolean[] {false, true}) {
+                run(new Baseline.Case(entries), 4000, 64, steady);
+                run(new Patched.Case(entries), 4000, 64, steady);
+            }
+        }
+        System.out.println("pattern,records,nonempty_pct,stock_cpu_ns,patched_cpu_ns,"
+                + "stock_bytes,patched_bytes");
+        for (boolean steady : new boolean[] {false, true}) {
+            for (int records : new int[] {16, 64, 256}) {
+                for (int nonempty : new int[] {0, 20, 100}) {
+                    Entry[] entries = data(records, 51, nonempty, false);
+                    Engine baseline = new Baseline.Case(entries);
+                    Engine patched = new Patched.Case(entries);
+                    int iterations = 100_000 / records;
+                    run(baseline, iterations * 4, records, steady);
+                    run(patched, iterations * 4, records, steady);
+                    var old = new double[5][];
+                    var next = new double[5][];
+                    for (int rep = 0; rep < old.length; rep++) {
+                        if (rep % 2 == 0) {
+                            old[rep] = sample(bean, baseline, iterations, records, steady);
+                            next[rep] = sample(bean, patched, iterations, records, steady);
+                        } else {
+                            next[rep] = sample(bean, patched, iterations, records, steady);
+                            old[rep] = sample(bean, baseline, iterations, records, steady);
+                        }
+                    }
+                    System.out.printf(Locale.ROOT, "%s,%d,%d,%.0f,%.0f,%.0f,%.0f%n",
+                            steady ? "one-change" : "reshuffle", records, nonempty,
+                            median(old, 0), median(next, 0), median(old, 1), median(next, 1));
+                }
+            }
+        }
+    }
+
+    public static void main(String[] args) {
+        check();
+        if (Arrays.asList(args).contains("--benchmark")) benchmark();
+    }
+}

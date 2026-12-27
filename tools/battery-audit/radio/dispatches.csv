@@ -1,0 +1,274 @@
+trace,policy,t_s,reason,cold,incremental_cold,score,next_guaranteed_s,job_ids,wait_seconds
+mixed,immediate,2,immediate,1,1,,8,m00,0
+mixed,immediate,5,immediate,1,1,,8,m01,0
+mixed,immediate,17,immediate,1,1,,21,m02,0
+mixed,immediate,44,immediate,1,1,,55,m03,0
+mixed,immediate,53,immediate,1,1,,55,m04,0
+mixed,immediate,59,immediate,1,1,,76,m05,0
+mixed,immediate,61,immediate,1,1,,76,m06,0
+mixed,immediate,62,urgent,1,0,,76,urgent1,0
+mixed,immediate,87,immediate,1,1,,93,m07,0
+mixed,immediate,106,immediate,1,1,,113,m08,0
+mixed,immediate,109,immediate,1,1,,113,m09,0
+mixed,immediate,116,immediate,1,1,,129,m10,0
+mixed,immediate,149,immediate,1,1,,161,m11,0
+mixed,immediate,152,immediate,1,1,,161,m12,0
+mixed,immediate,160,immediate,1,1,,161,m13,0
+mixed,immediate,165,immediate,1,1,,170,m14,0
+mixed,immediate,201,immediate,1,1,,214,m15,0
+mixed,immediate,205,immediate,1,1,,214,m16,0
+mixed,immediate,222,immediate,1,1,,225,m17,0
+mixed,immediate,237,immediate,1,1,,246,report,0
+mixed,immediate,248,immediate,1,1,,255,m18,0
+mixed,immediate,251,immediate,1,1,,255,m19,0
+mixed,immediate,271,immediate,1,1,,276,m20,0
+mixed,immediate,302,immediate,1,1,,310,m21,0
+mixed,immediate,303,immediate,1,1,,310,m22,0
+mixed,immediate,305,immediate,1,1,,310,m23,0
+mixed,immediate,307,urgent,1,0,,310,urgent2,0
+mixed,immediate,315,immediate,1,1,,331,m24,0
+mixed,immediate,351,immediate,1,1,,361,m25,0
+mixed,immediate,359,immediate,1,1,,361,m26,0
+mixed,immediate,382,immediate,1,1,,384,m27,0
+mixed,immediate,401,immediate,1,1,,416,m28,0
+mixed,immediate,405,immediate,1,1,,416,m29,0
+mixed,immediate,408,immediate,1,1,,416,m30,0
+mixed,immediate,448,immediate,1,1,,453,m31,0
+mixed,immediate,471,immediate,1,1,,480,upload,0
+mixed,immediate,477,immediate,1,1,,480,m32,0
+mixed,immediate,488,immediate,1,1,,501,m33,0
+mixed,immediate,523,immediate,1,1,,531,m34,0
+mixed,immediate,524,immediate,1,1,,531,m35,0
+mixed,immediate,549,immediate,1,1,,554,m36,0
+mixed,immediate,568,immediate,1,1,,586,m37,0
+mixed,immediate,587,immediate,1,1,,595,m38,0
+mixed,immediate,588,immediate,1,1,,595,m39,0
+mixed,count3,17,count,1,1,,21,m00 m01 m02,15 12 0
+mixed,count3,59,count,1,1,,76,m03 m04 m05,15 6 0
+mixed,count3,62,urgent,1,0,,76,m06 urgent1,1 0
+mixed,count3,109,count,1,1,,113,m07 m08 m09,22 3 0
+mixed,count3,152,count,1,1,,161,m10 m11 m12,36 3 0
+mixed,count3,201,count,1,1,,214,m13 m14 m15,41 36 0
+mixed,count3,207,active,0,0,,214,m16,2
+mixed,count3,248,count,1,1,,255,m17 report m18,26 11 0
+mixed,count3,302,count,1,1,,310,m19 m20 m21,51 31 0
+mixed,count3,307,urgent,1,0,,310,m22 m23 urgent2,4 2 0
+mixed,count3,359,count,1,1,,361,m24 m25 m26,44 8 0
+mixed,count3,390,active,0,0,,395,m27,8
+mixed,count3,408,count,1,1,,416,m28 m29 m30,7 3 0
+mixed,count3,477,count,1,1,,480,m31 upload m32,29 6 0
+mixed,count3,524,count,1,1,,531,m33 m34 m35,36 1 0
+mixed,count3,552,active,0,0,,554,m36,3
+mixed,count3,588,count,1,1,,595,m37 m38 m39,20 1 0
+mixed,additive,21,budget,1,1,39,28,m00 m01 m02,19 16 4
+mixed,additive,62,urgent,1,0,31,76,m03 m04 m05 m06 urgent1,18 9 3 1 0
+mixed,additive,113,budget,1,1,37,129,m07 m08 m09,26 7 4
+mixed,additive,152,budget,1,1,39,161,m10 m11 m12,36 3 0
+mixed,additive,191,budget,1,1,57,198,m13 m14,31 26
+mixed,additive,207,active,0,0,8,214,m15 m16,6 2
+mixed,additive,248,budget,1,1,37,255,m17 report m18,26 11 0
+mixed,additive,283,budget,1,1,44,299,m19 m20,32 12
+mixed,additive,307,urgent,1,0,11,310,m21 m22 m23 urgent2,5 4 2 0
+mixed,additive,351,budget,1,1,36,361,m24 m25,36 0
+mixed,additive,390,active,0,0,39,395,m26 m27,31 8
+mixed,additive,425,budget,1,1,61,433,m28 m29 m30,24 20 17
+mixed,additive,480,last_safe_check,1,1,44,501,m31 upload m32,32 9 3
+mixed,additive,524,budget,1,1,37,531,m33 m34 m35,36 1 0
+mixed,additive,552,active,0,0,3,554,m36,3
+mixed,additive,595,budget,1,1,42,603,m37 m38 m39,27 8 7
+mixed,topk,21,budget,1,1,39,28,m00 m01 m02,19 16 4
+mixed,topk,62,urgent,1,0,14,76,m03 m04 m05 m06 urgent1,18 9 3 1 0
+mixed,topk,140,last_safe_check,1,1,65,161,m07 m08 m09 m10,53 34 31 24
+mixed,topk,201,budget,1,1,36,214,m11 m12 m13 m14 m15,52 49 41 36 0
+mixed,topk,207,active,0,0,0,214,m16,2
+mixed,topk,255,last_safe_check,1,1,0,263,m17 report m18 m19,33 18 7 4
+mixed,topk,307,urgent,1,0,0,310,m20 m21 m22 m23 urgent2,36 5 4 2 0
+mixed,topk,368,last_safe_check,1,1,4,384,m24 m25 m26,53 17 9
+mixed,topk,390,active,0,0,0,395,m27,8
+mixed,topk,453,last_safe_check,1,1,0,469,m28 m29 m30 m31,52 48 45 5
+mixed,topk,480,last_safe_check,1,1,0,501,upload m32,9 3
+mixed,topk,538,last_safe_check,1,1,0,554,m33 m34 m35,50 15 14
+mixed,topk,552,active,0,0,0,554,m36,3
+mixed,topk,623,last_safe_check,1,1,3,639,m37 m38 m39,55 36 35
+sparse,immediate,4,immediate,1,1,,8,s00,0
+sparse,immediate,83,immediate,1,1,,85,s01,0
+sparse,immediate,159,immediate,1,1,,161,s02,0
+sparse,immediate,239,immediate,1,1,,246,s03,0
+sparse,immediate,327,immediate,1,1,,331,s04,0
+sparse,immediate,421,immediate,1,1,,425,s05,0
+sparse,immediate,509,immediate,1,1,,510,s06,0
+sparse,immediate,590,immediate,1,1,,595,s07,0
+sparse,count3,55,last_safe_check,1,1,,76,s00,51
+sparse,count3,140,last_safe_check,1,1,,161,s01,57
+sparse,count3,188,active,0,0,,191,s02,29
+sparse,count3,299,last_safe_check,1,1,,310,s03,60
+sparse,count3,384,last_safe_check,1,1,,395,s04,57
+sparse,count3,480,last_safe_check,1,1,,501,s05,59
+sparse,count3,565,last_safe_check,1,1,,586,s06,56
+sparse,count3,620,active,0,0,,623,s07,30
+sparse,additive,44,budget,1,1,40,55,s00,40
+sparse,additive,129,budget,1,1,46,140,s01,46
+sparse,additive,188,active,0,0,29,191,s02,29
+sparse,additive,276,budget,1,1,37,283,s03,37
+sparse,additive,368,budget,1,1,41,384,s04,41
+sparse,additive,469,budget,1,1,48,480,s05,48
+sparse,additive,554,budget,1,1,45,565,s06,45
+sparse,additive,620,active,0,0,30,623,s07,30
+sparse,topk,44,budget,1,1,40,55,s00,40
+sparse,topk,129,budget,1,1,46,140,s01,46
+sparse,topk,188,active,0,0,29,191,s02,29
+sparse,topk,299,last_safe_check,1,1,31,310,s03,60
+sparse,topk,384,last_safe_check,1,1,17,395,s04,57
+sparse,topk,480,last_safe_check,1,1,13,501,s05,59
+sparse,topk,565,last_safe_check,1,1,0,586,s06,56
+sparse,topk,620,active,0,0,0,623,s07,30
+burst,immediate,13,immediate,1,1,,21,b00 b04 b08,0 0 0
+burst,immediate,14,immediate,1,1,,21,b01 b05 b09,0 0 0
+burst,immediate,15,immediate,1,1,,21,b02 b06,0 0
+burst,immediate,16,immediate,1,1,,21,b03 b07,0 0
+burst,immediate,111,immediate,1,1,,113,b10 b14 b18,0 0 0
+burst,immediate,112,immediate,1,1,,113,b11 b15 b19,0 0 0
+burst,immediate,113,immediate,1,1,,129,b12 b16,0 0
+burst,immediate,114,immediate,1,1,,129,b13 b17,0 0
+burst,immediate,209,immediate,1,1,,214,b20 b24 b28,0 0 0
+burst,immediate,210,immediate,1,1,,214,b21 b25 b29,0 0 0
+burst,immediate,211,immediate,1,1,,214,b22 b26,0 0
+burst,immediate,212,active,0,0,,214,b23 b27,0 0
+burst,immediate,307,immediate,1,1,,310,b30 b34 b38,0 0 0
+burst,immediate,308,immediate,1,1,,310,b31 b35 b39,0 0 0
+burst,immediate,309,immediate,1,1,,310,b32 b36,0 0
+burst,immediate,310,immediate,1,1,,331,b33 b37,0 0
+burst,immediate,405,immediate,1,1,,416,b40 b44 b48,0 0 0
+burst,immediate,406,immediate,1,1,,416,b41 b45 b49,0 0 0
+burst,immediate,407,immediate,1,1,,416,b42 b46,0 0
+burst,immediate,408,immediate,1,1,,416,b43 b47,0 0
+burst,immediate,503,immediate,1,1,,510,b50 b54 b58,0 0 0
+burst,immediate,504,immediate,1,1,,510,b51 b55 b59,0 0 0
+burst,immediate,505,immediate,1,1,,510,b52 b56,0 0
+burst,immediate,506,immediate,1,1,,510,b53 b57,0 0
+burst,count3,13,count,1,1,,21,b00 b04 b08,0 0 0
+burst,count3,14,count,1,1,,21,b01 b05 b09,0 0 0
+burst,count3,16,count,1,1,,21,b02 b06 b03 b07,1 1 0 0
+burst,count3,111,count,1,1,,113,b10 b14 b18,0 0 0
+burst,count3,112,count,1,1,,113,b11 b15 b19,0 0 0
+burst,count3,114,count,1,1,,129,b12 b16 b13 b17,1 1 0 0
+burst,count3,209,count,1,1,,214,b20 b24 b28,0 0 0
+burst,count3,210,count,1,1,,214,b21 b25 b29,0 0 0
+burst,count3,212,active,0,0,,214,b22 b26 b23 b27,1 1 0 0
+burst,count3,307,count,1,1,,310,b30 b34 b38,0 0 0
+burst,count3,308,count,1,1,,310,b31 b35 b39,0 0 0
+burst,count3,310,count,1,1,,331,b32 b36 b33 b37,1 1 0 0
+burst,count3,405,count,1,1,,416,b40 b44 b48,0 0 0
+burst,count3,406,count,1,1,,416,b41 b45 b49,0 0 0
+burst,count3,408,count,1,1,,416,b42 b46 b43 b47,1 1 0 0
+burst,count3,503,count,1,1,,510,b50 b54 b58,0 0 0
+burst,count3,504,count,1,1,,510,b51 b55 b59,0 0 0
+burst,count3,506,count,1,1,,510,b52 b56 b53 b57,1 1 0 0
+burst,additive,21,budget,1,1,67,28,b00 b04 b08 b01 b05 b09 b02 b06 b03 b07,8 8 8 7 7 7 6 6 5 5
+burst,additive,129,budget,1,1,167,140,b10 b14 b18 b11 b15 b19 b12 b16 b13 b17,18 18 18 17 17 17 16 16 15 15
+burst,additive,212,active,0,0,17,214,b20 b24 b28 b21 b25 b29 b22 b26 b23 b27,3 3 3 2 2 2 1 1 0 0
+burst,additive,331,budget,1,1,227,340,b30 b34 b38 b31 b35 b39 b32 b36 b33 b37,24 24 24 23 23 23 22 22 21 21
+burst,additive,416,budget,1,1,97,425,b40 b44 b48 b41 b45 b49 b42 b46 b43 b47,11 11 11 10 10 10 9 9 8 8
+burst,additive,510,budget,1,1,57,518,b50 b54 b58 b51 b55 b59 b52 b56 b53 b57,7 7 7 6 6 6 5 5 4 4
+burst,topk,28,budget,1,1,45,44,b00 b04 b08 b01 b05 b09 b02 b06 b03 b07,15 15 15 14 14 14 13 13 12 12
+burst,topk,140,budget,1,1,42,161,b10 b14 b18 b11 b15 b19 b12 b16 b13 b17,29 29 29 28 28 28 27 27 26 26
+burst,topk,212,active,0,0,0,214,b20 b24 b28 b21 b25 b29 b22 b26 b23 b27,3 3 3 2 2 2 1 1 0 0
+burst,topk,348,budget,1,1,36,361,b30 b34 b38 b31 b35 b39 b32 b36 b33 b37,41 41 41 40 40 40 39 39 38 38
+burst,topk,469,last_safe_check,1,1,69,480,b40 b44 b48 b41 b45 b49 b42 b46 b43 b47,64 64 64 63 63 63 62 62 61 61
+burst,topk,565,last_safe_check,1,1,0,586,b50 b54 b58 b51 b55 b59 b52 b56 b53 b57,62 62 62 61 61 61 60 60 59 59
+near_deadline,immediate,4,immediate,1,1,,8,other00,0
+near_deadline,immediate,5,immediate,1,1,,8,n00,0
+near_deadline,immediate,12,last_safe_check,1,1,,21,n01,0
+near_deadline,immediate,24,immediate,1,1,,28,n02,0
+near_deadline,immediate,51,immediate,1,1,,55,other01,0
+near_deadline,immediate,53,immediate,1,1,,55,n03,0
+near_deadline,immediate,56,last_safe_check,1,1,,76,n04,0
+near_deadline,immediate,69,last_safe_check,1,1,,76,n05,0
+near_deadline,immediate,84,immediate,1,1,,85,other02,0
+near_deadline,immediate,88,immediate,1,1,,93,n06,0
+near_deadline,immediate,114,last_safe_check,1,1,,129,n07,0
+near_deadline,immediate,125,active,0,0,,129,n08,0
+near_deadline,immediate,126,active,0,0,,129,other03,0
+near_deadline,immediate,150,immediate,1,1,,161,other04,0
+near_deadline,immediate,152,last_safe_check,1,1,,161,n09,0
+near_deadline,immediate,164,immediate,1,1,,170,n10,0
+near_deadline,immediate,181,immediate,1,1,,191,other05,0
+near_deadline,immediate,187,immediate,1,1,,191,n11,0
+near_deadline,count3,8,last_safe_check,1,1,,21,other00 n00,4 3
+near_deadline,count3,12,last_safe_check,1,1,,21,n01,0
+near_deadline,count3,28,last_safe_check,1,1,,44,n02,4
+near_deadline,count3,55,last_safe_check,1,1,,76,other01 n03,4 2
+near_deadline,count3,56,last_safe_check,1,1,,76,n04,0
+near_deadline,count3,69,last_safe_check,1,1,,76,n05,0
+near_deadline,count3,93,last_safe_check,1,1,,106,other02 n06,9 5
+near_deadline,count3,114,last_safe_check,1,1,,129,n07,0
+near_deadline,count3,125,active,0,0,,129,n08,0
+near_deadline,count3,126,active,0,0,,129,other03,0
+near_deadline,count3,152,last_safe_check,1,1,,161,other04 n09,2 0
+near_deadline,count3,170,last_safe_check,1,1,,178,n10,6
+near_deadline,count3,191,last_safe_check,1,1,,198,other05 n11,10 4
+near_deadline,additive,8,last_safe_check,1,1,7,21,other00 n00,4 3
+near_deadline,additive,12,last_safe_check,1,1,0,21,n01,0
+near_deadline,additive,28,last_safe_check,1,1,4,44,n02,4
+near_deadline,additive,55,last_safe_check,1,1,6,76,other01 n03,4 2
+near_deadline,additive,56,last_safe_check,1,1,0,76,n04,0
+near_deadline,additive,69,last_safe_check,1,1,0,76,n05,0
+near_deadline,additive,93,last_safe_check,1,1,14,106,other02 n06,9 5
+near_deadline,additive,114,last_safe_check,1,1,0,129,n07,0
+near_deadline,additive,125,active,0,0,0,129,n08,0
+near_deadline,additive,126,active,0,0,0,129,other03,0
+near_deadline,additive,152,last_safe_check,1,1,2,161,other04 n09,2 0
+near_deadline,additive,170,last_safe_check,1,1,6,178,n10,6
+near_deadline,additive,191,last_safe_check,1,1,14,198,other05 n11,10 4
+near_deadline,topk,8,last_safe_check,1,1,7,21,other00 n00,4 3
+near_deadline,topk,12,last_safe_check,1,1,0,21,n01,0
+near_deadline,topk,28,last_safe_check,1,1,4,44,n02,4
+near_deadline,topk,55,last_safe_check,1,1,1,76,other01 n03,4 2
+near_deadline,topk,56,last_safe_check,1,1,0,76,n04,0
+near_deadline,topk,69,last_safe_check,1,1,0,76,n05,0
+near_deadline,topk,93,last_safe_check,1,1,6,106,other02 n06,9 5
+near_deadline,topk,114,last_safe_check,1,1,0,129,n07,0
+near_deadline,topk,125,active,0,0,0,129,n08,0
+near_deadline,topk,126,active,0,0,0,129,other03,0
+near_deadline,topk,152,last_safe_check,1,1,0,161,other04 n09,2 0
+near_deadline,topk,170,last_safe_check,1,1,2,178,n10,6
+near_deadline,topk,191,last_safe_check,1,1,5,198,other05 n11,10 4
+adversarial_gaps,immediate,0,immediate,1,1,,50,g00,0
+adversarial_gaps,immediate,1,immediate,1,1,,50,g01,0
+adversarial_gaps,immediate,2,immediate,1,1,,50,g02,0
+adversarial_gaps,immediate,54,immediate,1,1,,72,g03,0
+adversarial_gaps,immediate,55,immediate,1,1,,72,g04,0
+adversarial_gaps,immediate,59,immediate,1,1,,72,g05,0
+adversarial_gaps,immediate,111,immediate,1,1,,125,g06,0
+adversarial_gaps,immediate,112,immediate,1,1,,125,g07,0
+adversarial_gaps,immediate,115,immediate,1,1,,125,g08,0
+adversarial_gaps,immediate,177,immediate,1,1,,190,g09,0
+adversarial_gaps,immediate,181,immediate,1,1,,190,g10,0
+adversarial_gaps,immediate,182,immediate,1,1,,190,g11,0
+adversarial_gaps,immediate,242,immediate,1,1,,290,g12,0
+adversarial_gaps,immediate,246,immediate,1,1,,290,g13,0
+adversarial_gaps,immediate,286,immediate,1,1,,290,g14,0
+adversarial_gaps,immediate,291,immediate,1,1,,320,g15,0
+adversarial_gaps,immediate,331,immediate,1,1,,370,g16,0
+adversarial_gaps,immediate,336,immediate,1,1,,370,g17,0
+adversarial_gaps,count3,2,count,1,1,,50,g00 g01 g02,2 1 0
+adversarial_gaps,count3,59,count,1,1,,72,g03 g04 g05,5 4 0
+adversarial_gaps,count3,115,count,1,1,,125,g06 g07 g08,4 3 0
+adversarial_gaps,count3,182,count,1,1,,190,g09 g10 g11,5 1 0
+adversarial_gaps,count3,286,count,1,1,,290,g12 g13 g14,44 40 0
+adversarial_gaps,count3,320,last_safe_check,1,1,,370,g15,29
+adversarial_gaps,count3,370,last_safe_check,1,1,,430,g16 g17,39 34
+adversarial_gaps,additive,50,last_safe_check,1,1,147,72,g00 g01 g02,50 49 48
+adversarial_gaps,additive,72,budget,1,1,48,88,g03 g04 g05,18 17 13
+adversarial_gaps,additive,125,budget,1,1,37,142,g06 g07 g08,14 13 10
+adversarial_gaps,additive,215,budget,1,1,105,240,g09 g10 g11,38 34 33
+adversarial_gaps,additive,286,budget,1,1,84,290,g12 g13 g14,44 40 0
+adversarial_gaps,additive,320,last_safe_check,1,1,29,370,g15,29
+adversarial_gaps,additive,370,last_safe_check,1,1,73,430,g16 g17,39 34
+adversarial_gaps,topk,50,last_safe_check,1,1,147,72,g00 g01 g02,50 49 48
+adversarial_gaps,topk,108,last_safe_check,1,1,10,125,g03 g04 g05,54 53 49
+adversarial_gaps,topk,165,last_safe_check,1,1,4,190,g06 g07 g08,54 53 50
+adversarial_gaps,topk,240,last_safe_check,1,1,19,290,g09 g10 g11,63 59 58
+adversarial_gaps,topk,290,last_safe_check,1,1,0,320,g12 g13 g14,48 44 4
+adversarial_gaps,topk,320,last_safe_check,1,1,0,370,g15,29
+adversarial_gaps,topk,370,last_safe_check,1,1,0,430,g16 g17,39 34

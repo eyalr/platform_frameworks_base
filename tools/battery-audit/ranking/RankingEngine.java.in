@@ -1,0 +1,91 @@
+static class ENGINE_NAME {
+    static class Notification {
+        boolean summary;
+        String sortKey;
+
+        boolean isGroupSummary() { return summary; }
+        String getSortKey() { return sortKey; }
+    }
+
+    static class NotificationRecord {
+        final int id;
+        int priority;
+        final String group;
+        final Notification notification = new Notification();
+        int rank;
+        int criticality;
+        // INSERT_FIELDS
+
+        NotificationRecord(Entry entry) {
+            id = entry.id();
+            priority = entry.priority();
+            group = entry.group();
+            criticality = entry.criticality();
+            notification.summary = entry.summary();
+            notification.sortKey = entry.appKey();
+        }
+
+        String getGroupKey() { return group; }
+        Notification getNotification() { return notification; }
+        int getCriticality() { return criticality; }
+        int getAuthoritativeRank() { return rank; }
+        void setAuthoritativeRank(int value) { rank = value; }
+
+        // INSERT_ACCESSORS
+    }
+
+    // INSERT_COMPARATOR
+
+    static class RankingHelper {
+        final Comparator<NotificationRecord> mPreliminaryComparator =
+                Comparator.comparingInt(record -> record.priority);
+        final GlobalSortKeyComparator mFinalComparator = new GlobalSortKeyComparator();
+        final Map<String, NotificationRecord> mProxyByGroupTmp = new HashMap<>();
+
+        // INSERT_SORT
+        // INSERT_INDEX
+        // INSERT_FORMAT
+    }
+
+    static class Case implements Engine {
+        final ArrayList<NotificationRecord> initial = new ArrayList<>();
+        final ArrayList<NotificationRecord> working;
+        final RankingHelper helper = new RankingHelper();
+        final NotificationRecord probe;
+
+        Case(Entry[] entries) {
+            for (Entry entry : entries) initial.add(new NotificationRecord(entry));
+            working = new ArrayList<>(initial);
+            probe = new NotificationRecord(new Entry(entries.length, 0, "", false, null, 0));
+        }
+
+        private NotificationRecord record(int id) {
+            return id == initial.size() ? probe : initial.get(id);
+        }
+
+        public void sort() {
+            for (int i = 0; i < initial.size(); i++) working.set(i, initial.get(i));
+            helper.sort(working);
+        }
+
+        public void rerank(int index, int iteration) {
+            initial.get(index).priority = -iteration;
+            helper.sort(working);
+        }
+
+        public int id(int index) { return working.get(index).id; }
+        public String key(int id) { return record(id).getGlobalSortKey(); }
+        public void explicit(int id, String key) { record(id).setGlobalSortKey(key); }
+        public int compare(int left, int right) {
+            return helper.mFinalComparator.compare(record(left), record(right));
+        }
+        public int lookup(int id) { return helper.indexOf(working, record(id)); }
+        public void mutate(int id) {
+            NotificationRecord record = record(id);
+            record.criticality++;
+            record.rank = -1;
+            record.notification.summary = !record.notification.summary;
+            record.notification.sortKey = "changed";
+        }
+    }
+}

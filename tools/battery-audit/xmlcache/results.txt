@@ -1,0 +1,22 @@
+PASS: original and patched method behavior checks
+workload,requests,FIFO_actual,LRU_model,CLOCK_model,SIEVE_actual,MRU_model,SIEVE_two_touch_model,Belady_model,random_second_chance_median,random_second_chance_min,random_second_chance_max
+fit_four,4000,4,4,4,4,4,4,4,4.0,4,4
+stride_five,5000,5000,5000,5000,5000,1253,1669,1253,2158.5,2117,2199
+hot_pair_and_unique_scan,600,334,202,202,202,595,202,202,254.0,232,276
+shifting_overlap,2400,1802,1502,1403,1600,2378,950,702,1150.0,1090,1192
+random_with_flushes,20000,13371,13367,13347,13389,13462,13321,8569,13370.0,13248,13475
+adverse_to_sieve,6400,2404,4001,4400,3804,2004,3203,1604,3055.0,2990,3111
+framework_message_burst.tsv,44,43,43,43,43,37,31,32,41.0,36,44
+framework_mixed_notifications.tsv,63,57,57,57,56,50,43,39,51.0,47,55
+launcher_cold_home.tsv,7,7,7,7,7,7,7,7,7.0,7,7
+launcher_home_drawer_recreation.tsv,28,28,28,28,28,24,24,24,28.0,26,28
+systemui_startup_and_shade.tsv,30,24,24,24,24,29,27,22,25.0,23,28
+PASS: stock and patched opens match independent FIFO and SIEVE decisions on every access
+host_hot_hit_thread_cpu_ns,median,min,max
+stock,27.17,24.19,38.95
+sieve,23.35,18.28,39.17
+
+Independent timing repeat (same host and timing method)
+host_hot_hit_thread_cpu_ns,median,min,max
+stock,23.66,21.33,39.04
+sieve,26.19,19.06,57.21

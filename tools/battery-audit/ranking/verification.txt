@@ -1,0 +1,2 @@
+PASS pinned original and patched blobs and git apply --check
+PASS sort order, exact diagnostics, comparator signs, arbitrary and missing keys, binary search, snapshots, group proxies, and rank wrap
