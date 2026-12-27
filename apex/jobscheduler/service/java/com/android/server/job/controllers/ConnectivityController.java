@@ -180,6 +180,12 @@ public final class ConnectivityController extends RestrictingController implemen
     @Nullable
     private Network mSystemDefaultNetwork;
 
+    // The metadata instance identifies the network observed on activity notification receipt.
+    // A non-null entry also owns the single queued (or dequeued but unprocessed) message.
+    @GuardedBy("mLock")
+    @Nullable
+    private CachedNetworkMetadata mPendingActiveNetwork;
+
     private final SparseArray<UidDefaultNetworkCallback> mCurrentDefaultNetworkCallbacks =
             new SparseArray<>();
     private final Comparator<UidStats> mUidStatsComparator = new Comparator<UidStats>() {
@@ -1646,6 +1652,12 @@ public final class ConnectivityController extends RestrictingController implemen
     @GuardedBy("mLock")
     @VisibleForTesting
     boolean isNetworkInStateForJobRunLocked(@NonNull Network network) {
+        return isNetworkInStateForJobRunLocked(network, /* activeSignalMetadata= */ null);
+    }
+
+    @GuardedBy("mLock")
+    private boolean isNetworkInStateForJobRunLocked(@NonNull Network network,
+            @Nullable CachedNetworkMetadata activeSignalMetadata) {
         if (!Flags.batchConnectivityJobsPerNetwork()) {
             // Active network batching isn't enabled. We don't care about the network state.
             return true;
@@ -1657,14 +1669,20 @@ public final class ConnectivityController extends RestrictingController implemen
         }
 
         final long nowElapsed = sElapsedRealtimeClock.millis();
-        if (cachedNetworkMetadata.defaultNetworkActivationLastConfirmedTimeElapsed
-                + mCcConfig.NETWORK_ACTIVATION_EXPIRATION_MS > nowElapsed) {
+        // A replacement default must be active in its own right. The starvation fallback
+        // is not evidence of activity on that network.
+        final boolean allowMaxWait = activeSignalMetadata == null
+                || activeSignalMetadata == cachedNetworkMetadata;
+        final long lastConfirmed = cachedNetworkMetadata
+                .defaultNetworkActivationLastConfirmedTimeElapsed;
+        if ((allowMaxWait || lastConfirmed > 0)
+                && lastConfirmed + mCcConfig.NETWORK_ACTIVATION_EXPIRATION_MS > nowElapsed) {
             // Network is still presumed to be active.
             return true;
         }
 
-        final boolean inactiveForTooLong =
-                cachedNetworkMetadata.capabilitiesFirstAcquiredTimeElapsed
+        final boolean inactiveForTooLong = allowMaxWait
+                && cachedNetworkMetadata.capabilitiesFirstAcquiredTimeElapsed
                         < nowElapsed - mCcConfig.NETWORK_ACTIVATION_MAX_WAIT_TIME_MS
                 && cachedNetworkMetadata.defaultNetworkActivationLastConfirmedTimeElapsed
                         < nowElapsed - mCcConfig.NETWORK_ACTIVATION_MAX_WAIT_TIME_MS;
@@ -1691,11 +1709,13 @@ public final class ConnectivityController extends RestrictingController implemen
                         Slog.i(TAG, "Substituting system default network "
                                 + mSystemDefaultNetwork + " for VPN " + network);
                     }
-                    return isNetworkInStateForJobRunLocked(mSystemDefaultNetwork);
+                    return isNetworkInStateForJobRunLocked(mSystemDefaultNetwork,
+                            activeSignalMetadata);
                 }
 
                 for (int i = underlyingNetworks.size() - 1; i >= 0; --i) {
-                    if (isNetworkInStateForJobRunLocked(underlyingNetworks.get(i))) {
+                    if (isNetworkInStateForJobRunLocked(underlyingNetworks.get(i),
+                            activeSignalMetadata)) {
                         return true;
                     }
                 }
@@ -1703,8 +1723,9 @@ public final class ConnectivityController extends RestrictingController implemen
             return inactiveForTooLong;
         }
 
-        if (cachedNetworkMetadata.defaultNetworkActivationLastCheckTimeElapsed
-                + mCcConfig.NETWORK_ACTIVATION_EXPIRATION_MS < nowElapsed) {
+        final long lastCheck = cachedNetworkMetadata.defaultNetworkActivationLastCheckTimeElapsed;
+        if (lastCheck + mCcConfig.NETWORK_ACTIVATION_EXPIRATION_MS < nowElapsed
+                || (!allowMaxWait && lastCheck == 0 && lastConfirmed == 0)) {
             // We haven't checked the state recently enough. Let's check if the network is active.
             // However, if we checked after the last confirmed active time and it wasn't active,
             // then the network is still not active (we would be told when it becomes active
@@ -1753,7 +1774,10 @@ public final class ConnectivityController extends RestrictingController implemen
             cachedNetworkMetadata.defaultNetworkActivationLastConfirmedTimeElapsed =
                     cachedNetworkMetadata.defaultNetworkActivationLastCheckTimeElapsed =
                             sElapsedRealtimeClock.millis();
-            mHandler.sendEmptyMessage(MSG_PROCESS_ACTIVE_NETWORK);
+            if (mPendingActiveNetwork != null
+                    || mHandler.sendEmptyMessage(MSG_PROCESS_ACTIVE_NETWORK)) {
+                mPendingActiveNetwork = cachedNetworkMetadata;
+            }
         }
     }
 
@@ -1999,15 +2023,15 @@ public final class ConnectivityController extends RestrictingController implemen
                         break;
 
                     case MSG_PROCESS_ACTIVE_NETWORK:
-                        removeMessages(MSG_PROCESS_ACTIVE_NETWORK);
                         synchronized (mLock) {
-                            if (mSystemDefaultNetwork == null) {
+                            final CachedNetworkMetadata activeMetadata = mPendingActiveNetwork;
+                            mPendingActiveNetwork = null;
+                            final Network activeNetwork = mSystemDefaultNetwork;
+                            if (activeMetadata == null || activeNetwork == null
+                                    || !Flags.batchConnectivityJobsPerNetwork()) {
                                 break;
                             }
-                            if (!Flags.batchConnectivityJobsPerNetwork()) {
-                                break;
-                            }
-                            if (!isNetworkInStateForJobRunLocked(mSystemDefaultNetwork)) {
+                            if (!isNetworkInStateForJobRunLocked(activeNetwork, activeMetadata)) {
                                 break;
                             }
 
@@ -2017,7 +2041,7 @@ public final class ConnectivityController extends RestrictingController implemen
                                 final ArraySet<JobStatus> jobs = mTrackedJobs.valueAt(u);
                                 for (int j = jobs.size() - 1; j >= 0; --j) {
                                     final JobStatus js = jobs.valueAt(j);
-                                    if (!mSystemDefaultNetwork.equals(js.network)) {
+                                    if (!activeNetwork.equals(js.network)) {
                                         final NetworkCapabilities capabilities =
                                                 getNetworkCapabilities(js.network);
                                         if (capabilities == null
@@ -2038,7 +2062,7 @@ public final class ConnectivityController extends RestrictingController implemen
                                             final boolean isSystemDefaultInUnderlying =
                                                     underlyingNetworks != null
                                                             && underlyingNetworks.contains(
-                                                                    mSystemDefaultNetwork);
+                                                                    activeNetwork);
                                             includeInProcessing.put(js.network,
                                                     isSystemDefaultInUnderlying);
                                             if (!isSystemDefaultInUnderlying) {

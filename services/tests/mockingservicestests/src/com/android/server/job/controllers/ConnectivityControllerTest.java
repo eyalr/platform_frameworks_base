@@ -1907,6 +1907,58 @@ public class ConnectivityControllerTest {
     }
 
     @Test
+    public void testNetworkActivityDoesNotReleaseColdReplacementDefault() {
+        mSetFlagsRule.enableFlags(FLAG_BATCH_CONNECTIVITY_JOBS_PER_NETWORK);
+        final ArgumentCaptor<NetworkCallback> allNetworks =
+                ArgumentCaptor.forClass(NetworkCallback.class);
+        final ArgumentCaptor<NetworkCallback> defaultNetwork =
+                ArgumentCaptor.forClass(NetworkCallback.class);
+        final ArgumentCaptor<OnNetworkActiveListener> activity =
+                ArgumentCaptor.forClass(OnNetworkActiveListener.class);
+        doNothing().when(mConnManager).registerNetworkCallback(any(), allNetworks.capture());
+        doNothing().when(mConnManager).registerSystemDefaultNetworkCallback(
+                defaultNetwork.capture(), any());
+        doNothing().when(mConnManager).addDefaultNetworkActiveListener(activity.capture());
+
+        final ConnectivityController controller = new ConnectivityController(mService,
+                mFlexibilityController);
+        controller.startTrackingLocked();
+        final Network wifi = mock(Network.class);
+        final Network cellular = mock(Network.class);
+        allNetworks.getValue().onCapabilitiesChanged(wifi,
+                createCapabilitiesBuilder().addTransportType(TRANSPORT_WIFI).build());
+        allNetworks.getValue().onCapabilitiesChanged(cellular,
+                createCapabilitiesBuilder().addTransportType(TRANSPORT_CELLULAR).build());
+        final JobStatus job = spy(createJobStatus(createJob()
+                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)));
+        doReturn(true).when(job).isReady();
+        controller.maybeStartTrackingJobLocked(job, null);
+        waitForNonDelayedMessagesProcessed();
+
+        advanceElapsedClock(controller.getCcConfig().NETWORK_ACTIVATION_MAX_WAIT_TIME_MS + 1);
+        synchronized (controller.mLock) {
+            job.network = cellular;
+            defaultNetwork.getValue().onAvailable(wifi);
+            assertTrue(controller.isNetworkInStateForJobRunLocked(cellular));
+            activity.getValue().onNetworkActive();
+            // The handler cannot handle the Wi-Fi signal before this switch.
+            defaultNetwork.getValue().onAvailable(cellular);
+        }
+        waitForNonDelayedMessagesProcessed();
+        verify(mService, never()).onRunJobNow(job);
+
+        synchronized (controller.mLock) {
+            defaultNetwork.getValue().onAvailable(wifi);
+            activity.getValue().onNetworkActive();
+            defaultNetwork.getValue().onAvailable(cellular);
+            activity.getValue().onNetworkActive();
+            activity.getValue().onNetworkActive();
+        }
+        waitForNonDelayedMessagesProcessed();
+        verify(mService, times(1)).onRunJobNow(job);
+    }
+
+    @Test
     public void testIsNetworkInStateForJobRunLocked_Network() {
         // Advance 2 hours to prevent negative clock difference when MAX_WAIT_TIME is larger
         // than start time
