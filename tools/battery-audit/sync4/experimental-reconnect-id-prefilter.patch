@@ -1,0 +1,83 @@
+diff --git a/services/core/java/com/android/server/content/SyncManager.java b/services/core/java/com/android/server/content/SyncManager.java
+index 9d7bf684064d0bf4d156af68bc9b940c99c74a41..a72afb5b204bea49be30511a69fc95880e5387e2 100644
+--- a/services/core/java/com/android/server/content/SyncManager.java
++++ b/services/core/java/com/android/server/content/SyncManager.java
+@@ -386,9 +386,23 @@ public class SyncManager {
+                 }
+             };
+ 
+-    private void clearAllBackoffs(String why) {
++    @VisibleForTesting
++    void clearAllBackoffs(String why) {
+         mSyncStorageEngine.clearAllBackoffsLocked();
+-        rescheduleSyncs(EndPoint.USER_ALL_PROVIDER_ALL_ACCOUNTS_ALL, why);
++        rescheduleSyncs(EndPoint.USER_ALL_PROVIDER_ALL_ACCOUNTS_ALL, why, getBoundSyncJobIdMaskH());
++    }
++
++    private long getBoundSyncJobIdMaskH() {
++        // A collision only requires another exact match check. This avoids searching the
++        // active list for most queued jobs without allocating a set on reconnect.
++        long mask = 0;
++        for (int i = 0, size = mActiveSyncContexts.size(); i < size; i++) {
++            final ActiveSyncContext context = mActiveSyncContexts.get(i);
++            if (context.mSyncAdapter != null && context.mSyncOperation != null) {
++                mask |= 1L << (context.mSyncOperation.jobId & 63);
++            }
++        }
++        return mask;
+     }
+ 
+     private boolean readDataConnectionState() {
+@@ -1515,7 +1529,8 @@ public class SyncManager {
+         mSyncHandler.sendMessageDelayed(monitorMessage, SYNC_MONITOR_WINDOW_LENGTH_MILLIS);
+     }
+ 
+-    private void postScheduleSyncMessage(SyncOperation syncOperation, long minDelayMillis) {
++    @VisibleForTesting
++    void postScheduleSyncMessage(SyncOperation syncOperation, long minDelayMillis) {
+         ScheduleSyncMessagePayload payload =
+                 new ScheduleSyncMessagePayload(syncOperation, minDelayMillis);
+         mSyncHandler.obtainMessage(mSyncHandler.MESSAGE_SCHEDULE_SYNC, payload).sendToTarget();
+@@ -1630,12 +1645,18 @@ public class SyncManager {
+      * to current backoff and delayUntil values of this EndPoint.
+      */
+     private void rescheduleSyncs(EndPoint target, String why) {
++        rescheduleSyncs(target, why, 0 /* boundSyncJobIdMask */);
++    }
++
++    private void rescheduleSyncs(EndPoint target, String why, long boundSyncJobIdMask) {
+         mLogger.log("rescheduleSyncs() ep=", target, " why=", why);
+ 
+         List<SyncOperation> ops = getAllPendingSyncs();
+         int count = 0;
+         for (SyncOperation op: ops) {
+-            if (!op.isPeriodic && op.target.matchesSpec(target)) {
++            if (!op.isPeriodic && op.target.matchesSpec(target)
++                    && ((boundSyncJobIdMask & (1L << (op.jobId & 63))) == 0
++                            || !hasRunningSyncAdapterH(op))) {
+                 count++;
+                 cancelJob(op, why);
+                 postScheduleSyncMessage(op, 0 /* min delay */);
+@@ -1646,6 +1667,22 @@ public class SyncManager {
+         }
+     }
+ 
++    private boolean hasRunningSyncAdapterH(SyncOperation op) {
++        // The JobScheduler namespace query includes jobs already running. A reconnect
++        // relaxes the delay for future attempts and need not stop an adapter already
++        // executing this job. Real JobScheduler stops still reach the normal handler.
++        final ActiveSyncContext context = mSyncHandler.findActiveSyncContextH(op.jobId);
++        if (context == null || context.mSyncAdapter == null) {
++            return false;
++        }
++        final SyncOperation active = context.mSyncOperation;
++        return active.expectedRuntime == op.expectedRuntime
++                && active.sourcePeriodicId == op.sourcePeriodicId
++                && active.owningUid == op.owningUid
++                && Objects.equals(active.owningPackage, op.owningPackage)
++                && active.key.equals(op.key);
++    }
++
+     private void setDelayUntilTime(EndPoint target, long delayUntilSeconds) {
+         final long delayUntil = delayUntilSeconds * 1000;
+         final long absoluteNow = System.currentTimeMillis();

@@ -1,0 +1,74 @@
+static volatile int sink;
+
+static void benchRun(Engine engine, String workload, int iterations) {
+    int ticks = switch (workload) {
+        case "normal", "moving" -> 20;
+        case "short-hold" -> 1;
+        case "held", "jitter" -> 60;
+        default -> throw new AssertionError(workload);
+    };
+    for (int run = 0; run < iterations; run++) {
+        engine.resetBurst();
+        long start = AnimationUtils.now;
+        for (int frame = 0; frame < ticks; frame++) {
+            if (workload.equals("normal")) engine.move(1, false);
+            else if (workload.equals("moving")) engine.move(-1, false);
+            else if (frame == 0) engine.move(-40, false);
+            else if (workload.equals("jitter") && frame % 4 == 0) {
+                engine.move(frame % 8 == 0 ? -1 : 1, false);
+            }
+            AnimationUtils.now = start + (frame + 1) * 1000 / 60;
+            engine.frame();
+        }
+        if (!workload.equals("normal")) {
+            engine.release();
+            for (int frame = ticks; frame < ticks + 36; frame++) {
+                AnimationUtils.now = start + (frame + 1) * 1000 / 60;
+                engine.frame();
+            }
+        }
+    }
+    sink = engine.frames();
+}
+
+static double[] benchSample(ThreadMXBean bean, Engine engine,
+        String workload, int iterations) {
+    long thread = Thread.currentThread().threadId();
+    long bytes = bean.getThreadAllocatedBytes(thread);
+    long cpu = bean.getCurrentThreadCpuTime();
+    benchRun(engine, workload, iterations);
+    return new double[] {(bean.getCurrentThreadCpuTime() - cpu) / (double) iterations,
+            (bean.getThreadAllocatedBytes(thread) - bytes) / (double) iterations};
+}
+
+static double median(double[][] rows, int column) {
+    return Arrays.stream(rows).mapToDouble(row -> row[column]).sorted().toArray()[rows.length / 2];
+}
+
+static void benchmark(String variant, String only) {
+    var bean = (ThreadMXBean) ManagementFactory.getThreadMXBean();
+    bean.setThreadAllocatedMemoryEnabled(true);
+    bean.setThreadCpuTimeEnabled(true);
+    ValueAnimator.scale(1f);
+    final boolean interpreted = ManagementFactory.getRuntimeMXBean().getInputArguments().contains("-Xint");
+    for (String workload : List.of("normal", "moving", "short-hold", "held", "jitter")) {
+        if (!only.isEmpty() && !Arrays.asList(only.split(",")).contains(workload)) continue;
+        final int iterations = interpreted ? 2_000 : switch (workload) {
+            case "normal" -> 40_000;
+            case "moving" -> 5_000;
+            case "short-hold" -> 10_000;
+            default -> 5_000;
+        };
+        Engine engine = view(variant, true, false);
+        benchRun(engine, workload, iterations * 3);
+        double[][] samples = new double[7][];
+        for (int i = 0; i < samples.length; i++) {
+            samples[i] = benchSample(bean, engine, workload, iterations);
+            System.out.printf(Locale.ROOT, "sample,%s,%s,%d,%.2f,%.2f%n",
+                    variant, workload, i, samples[i][0], samples[i][1]);
+        }
+        System.out.printf(Locale.ROOT, "median,%s,%s,%.2f,%.2f%n", variant, workload,
+                median(samples, 0), median(samples, 1));
+        engine.deactivate();
+    }
+}

@@ -1,6 +1,6 @@
 # Content sync on connectivity recovery
 
-The [source branch](https://github.com/eyalr/platform_frameworks_base/tree/experiment/android17-sync-reconnect) remains experimental. It prevents an avoidable adapter stop in the replay. The net energy effect depends on the rate of reconnects while a transfer remains bound, whether the old transfer would have retried, and how much radio activity those retries would add.
+This directory records the first [isolated implementation](https://github.com/eyalr/platform_frameworks_base/commit/9d4c9b81db11e95cce522afa7274a2bad051068a). The [updated tests and measurements](../sync4/README.md) cover the implementation now on the performance branch. The net energy effect depends on the rate of reconnects while a transfer remains bound, whether the old transfer would have retried, and how much radio activity those retries would add.
 
 The primary patch keeps a bound sync adapter running if the reconnect sweep finds its own job in the SyncManager JobScheduler namespace. A single invocation can avoid canceling one active transfer per matching job. The scope is the framework's ContentResolver sync adapters.
 

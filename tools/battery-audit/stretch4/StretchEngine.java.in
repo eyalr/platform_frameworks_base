@@ -1,0 +1,141 @@
+static class ENGINE_NAME {
+    // INSERT_EDGE_EFFECT
+
+    static class ScrollView extends FrameLayout implements Engine {
+        EdgeEffect mEdgeGlowTop;
+        final EdgeEffect mEdgeGlowBottom;
+        final RecordingCanvas recording = new RecordingCanvas(node);
+        final Scroller mScroller = new Scroller();
+        final int[] mScrollOffset = new int[2];
+        static final int SCROLL_STATE_NONE = 0, INVALID_POINTER = -1;
+        int mActivePointerId;
+        int mScrollX, mScrollY, mLastMotionY, mNestedYOffset;
+        int mPaddingLeft, mPaddingRight, mPaddingTop, mPaddingBottom, mOverscrollDistance;
+        StrictMode.Span mScrollStrictSpan, mFlingStrictSpan;
+        boolean mIsBeingDragged = true;
+        boolean nested, flingHappened;
+        // INSERT_FIELDS
+
+        ScrollView(boolean stretch, boolean bottom) {
+            Compatibility.stretch = stretch;
+            Context context = new Context();
+            AttributeSet attrs = null;
+            // INSERT_CONSTRUCTION
+            mScrollY = bottom ? getScrollRange() : 0;
+        }
+        int getScrollRange() { return 1000; }
+        void endDragTrace() {}
+        void recycleVelocityTracker() {}
+        void stopNestedScroll() {}
+        void setScrollState(int state) {}
+        boolean dispatchNestedPreFling(int x, int y) { return false; }
+        boolean dispatchNestedFling(int x, int y, boolean canFling) { return false; }
+        void fling(int velocity) { flingHappened = true; postInvalidateOnAnimation(); }
+        boolean dispatchNestedScroll(int x, int scroll, int x2, int unconsumed, int[] offset) {
+            return nested;
+        }
+        void overScrollBy(int x, int delta, int scrollX, int current, int maxX, int range,
+                int overscrollX, int overscrollY, boolean touch) {
+            mScrollY = Math.clamp(current + delta, 0, range);
+            if (mScrollY != current) postInvalidateOnAnimation();
+        }
+
+        public void move(int deltaY, boolean nestedConsumer) {
+            nested = nestedConsumer;
+            MotionEvent ev = new MotionEvent();
+            MotionEvent vtev = ev;
+            int activePointerIndex = 0;
+            boolean hitTopLimit = false, hitBottomLimit = false;
+            // INSERT_MOVE
+        }
+        public void wheel(int by) {
+            int newScrollY = mScrollY + by;
+            final int range = getScrollRange();
+            boolean canOverscroll = shouldDisplayEdgeEffects();
+            boolean hitLimit = false;
+            boolean absorbed = false;
+            // INSERT_WHEEL
+        }
+        void invalidate() { postInvalidateOnAnimation(); }
+        public void release() { endDrag(); }
+        public void interceptRelease() {
+            // INSERT_INTERCEPT_RELEASE
+        }
+        public void absorb(int velocity) { flingWithNestedDispatch(velocity); endDrag(); }
+        public void catchMotion() {
+            mIsBeingDragged = true;
+            MotionEvent ev = new MotionEvent();
+            // INSERT_CATCH
+        }
+        public void frame() {
+            if (pending) {
+                frames++;
+                pending = false;
+                node.clear();
+                draw(recording);
+            }
+        }
+        public void customEdge() {
+            mEdgeGlowTop = new EdgeEffect(new Context()) {
+                @Override public boolean draw(Canvas canvas) {
+                    super.draw(canvas);
+                    return true;
+                }
+            };
+        }
+        public void resetBurst() {
+            mScrollY = 0;
+            mIsBeingDragged = true;
+            pending = false;
+        }
+        public void visible(boolean visible) { onVisibilityAggregated(visible); }
+        public void softwareDraw() { draw(new Canvas()); }
+        public void deactivate() { onDetachedFromWindow(); }
+        public void mode(int mode) { setOverScrollMode(mode); }
+        public void resize(int height) { this.height = height; postInvalidateOnAnimation(); }
+        public Snapshot snapshot() {
+            return new Snapshot(node.y, node.glow, mEdgeGlowTop.mDistance, mEdgeGlowTop.mVelocity,
+                    mEdgeGlowTop.mState, mEdgeGlowBottom.mDistance, mEdgeGlowBottom.mVelocity,
+                    mEdgeGlowBottom.mState);
+        }
+        public int frames() { return frames; }
+        public int requests() { return requests; }
+
+        public boolean publicEdgeDrawStillReportsHold() {
+            return mEdgeGlowTop.draw(new RecordingCanvas(new RenderNode()));
+        }
+        public void hideChild(boolean remove) {
+            if (remove) {
+                hasChild = false;
+                onViewRemoved(child);
+            } else {
+                child.visibility = GONE;
+                onChildVisibilityChanged(child, VISIBLE, GONE);
+            }
+            postInvalidateOnAnimation();
+        }
+        public void independentRedraw() { postInvalidateOnAnimation(); }
+        public RenderNode hardwareNode() { return node; }
+        public boolean drawEdgeInto(Engine foreignView) {
+            return mEdgeGlowTop.draw(new RecordingCanvas(foreignView.hardwareNode()));
+        }
+        public void drawViewInto(Engine foreignView) {
+            draw(new RecordingCanvas(foreignView.hardwareNode()));
+        }
+        // INSERT_SCROLL_METHODS
+        // INSERT_EDGE_POLICY
+    }
+
+    static class CustomScrollView extends ScrollView {
+        CustomScrollView() { super(true, false); }
+        @Override public void draw(Canvas canvas) { super.draw(canvas); }
+    }
+
+    static boolean externalDraw() {
+        Compatibility.stretch = true;
+        EdgeEffect effect = new EdgeEffect(new Context());
+        effect.setSize(100, 200);
+        effect.onPullDistance(.2f, .5f);
+        return effect.draw(new RecordingCanvas(new RenderNode())) && !effect.isFinished();
+    }
+}

@@ -1,0 +1,74 @@
+
+android17-release
+Checking patch core/java/android/view/View.java...
+error: while searching for:
+        return !(mAttachInfo == null || mAttachInfo.mThreadedRenderer == null);
+    }
+
+    /**
+     * Gets the RenderNode for the view, and updates its DisplayList (if needed and supported)
+     */
+
+error: patch failed: core/java/android/view/View.java:24669
+error: core/java/android/view/View.java: patch does not apply
+Checking patch core/java/android/widget/EdgeEffect.java...
+Hunk #1 succeeded at 298 (offset -2 lines).
+Checking patch core/java/android/widget/HorizontalScrollView.java...
+Hunk #1 succeeded at 25 (offset -1 lines).
+Hunk #2 succeeded at 186 (offset -2 lines).
+Hunk #3 succeeded at 203 (offset -2 lines).
+Hunk #4 succeeded at 634 (offset -2 lines).
+Hunk #5 succeeded at 672 (offset -2 lines).
+Hunk #6 succeeded at 903 (offset -2 lines).
+Hunk #7 succeeded at 1888 (offset -3 lines).
+Checking patch core/java/android/widget/ScrollStretchEdgeEffect.java...
+Checking patch core/java/android/widget/ScrollView.java...
+Hunk #1 succeeded at 28 (offset -1 lines).
+Hunk #2 succeeded at 101 (offset -2 lines).
+Hunk #3 succeeded at 263 (offset -20 lines).
+error: while searching for:
+            case MotionEvent.ACTION_DOWN: {
+                final int y = (int) ev.getY();
+                if (!inChild((int) ev.getX(), (int) y)) {
+                    mIsBeingDragged = false;
+                    endDragTrace();
+                    recycleVelocityTracker();
+
+error: patch failed: core/java/android/widget/ScrollView.java:760
+error: core/java/android/widget/ScrollView.java: patch does not apply
+
+android16-qpr2-release
+Checking patch core/java/android/view/View.java...
+error: while searching for:
+        return !(mAttachInfo == null || mAttachInfo.mThreadedRenderer == null);
+    }
+
+    /**
+     * Gets the RenderNode for the view, and updates its DisplayList (if needed and supported)
+     */
+
+error: patch failed: core/java/android/view/View.java:24669
+error: core/java/android/view/View.java: patch does not apply
+Checking patch core/java/android/widget/EdgeEffect.java...
+Hunk #1 succeeded at 298 (offset -2 lines).
+Checking patch core/java/android/widget/HorizontalScrollView.java...
+Hunk #1 succeeded at 25 (offset -1 lines).
+Hunk #2 succeeded at 186 (offset -2 lines).
+Hunk #3 succeeded at 203 (offset -2 lines).
+Hunk #4 succeeded at 634 (offset -2 lines).
+Hunk #5 succeeded at 672 (offset -2 lines).
+Hunk #6 succeeded at 903 (offset -2 lines).
+Hunk #7 succeeded at 1888 (offset -3 lines).
+Checking patch core/java/android/widget/ScrollStretchEdgeEffect.java...
+Checking patch core/java/android/widget/ScrollView.java...
+Hunk #1 succeeded at 26 (offset -3 lines).
+error: while searching for:
+     */
+    private static final float FLING_DESTRETCH_FACTOR = 4f;
+
+    // The view is currently not scrolling
+    private static final int SCROLL_STATE_NONE = 0;
+
+
+error: patch failed: core/java/android/widget/ScrollView.java:102
+error: core/java/android/widget/ScrollView.java: patch does not apply

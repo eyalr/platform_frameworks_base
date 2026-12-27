@@ -1,0 +1,284 @@
+android17-release
+View.java: a250d4945bfed7f0f0ec81b83441ffcb589a786a
+EdgeEffect.java: c110ab9560303925151a81aee018afc97a683d5e
+ScrollView.java: 25aa50c4361d9d109864eeb8c29c0544044d6951
+HorizontalScrollView.java: 0b99df323b0937f360936f4e313b67cd4a965ffb
+PASS generated full-index patch and preserved stock draw and onTouchEvent
+diff --git a/core/java/android/view/View.java b/core/java/android/view/View.java
+index a250d4945bfed7f0f0ec81b83441ffcb589a786a..743e110c1536439c7f200dd6be2efbc93bea1ede 100644
+diff --git a/core/java/android/widget/EdgeEffect.java b/core/java/android/widget/EdgeEffect.java
+index c110ab9560303925151a81aee018afc97a683d5e..208b520cae2d07b389aa22b225ada89b5e23c253 100644
+diff --git a/core/java/android/widget/HorizontalScrollView.java b/core/java/android/widget/HorizontalScrollView.java
+index 0b99df323b0937f360936f4e313b67cd4a965ffb..e50d2997810e02e6f8fedf4d677c7ec969f83a87 100644
+diff --git a/core/java/android/widget/ScrollStretchEdgeEffect.java b/core/java/android/widget/ScrollStretchEdgeEffect.java
+index 0000000000000000000000000000000000000000..81f3e3e298254a3e48e6b1fc9b06184f8937e5ee
+diff --git a/core/java/android/widget/ScrollView.java b/core/java/android/widget/ScrollView.java
+index 25aa50c4361d9d109864eeb8c29c0544044d6951..e844acb7ae04ce2e1670e7179f534c30ee2f1a8a 100644
+HorizontalScrollView replay
+candidate,hz,scenario,stock_recordings,candidate_recordings,stock_requests,candidate_requests
+new,60,held-top,60,2,61,2
+new,60,hold-then-release,71,13,71,13
+new,60,held-bottom,60,2,61,2
+new,60,hold-then-release,71,13,71,13
+new,60,normal-scroll,20,20,20,20
+new,60,moving-top,60,60,120,120
+new,60,partial-ordinary,8,4,9,4
+new,60,exact-zero-ordinary,6,3,6,3
+new,60,absorb-catch-release,53,22,53,22
+new,60,mode-never,6,3,6,3
+new,60,duration-zero,6,3,6,3
+new,60,software-draw,6,3,6,3
+new,60,resize,8,3,10,3
+new,60,wheel-during-hold,17,14,18,14
+new,60,glow,66,66,66,66
+new,60,custom-scrollview,60,60,61,61
+new,60,custom-edge,60,60,61,61
+new,60,target-p,60,60,61,61
+new,60,hide-disable-show,4,3,4,3
+new,60,no-move-independent-0,60,2,61,2
+new,60,no-move-independent-30,60,31,91,32
+new,60,no-move-independent-60,60,60,121,62
+new,60,no-move-modeled-fade-300,60,17,76,17
+new,60,no-move-modeled-fade-750,60,17,76,17
+new,60,zero-move-independent-every-tick,60,60,121,62
+new,60,intercept-release-then-end-drag,18,16,18,16
+new,60,held-then-jitter,47,29,51,29
+new,60,hide-child-during-hold,8,6,10,8
+new,60,remove-child-during-hold,8,6,10,8
+new,120,held-top,120,2,121,2
+new,120,hold-then-release,141,23,141,23
+new,120,held-bottom,120,2,121,2
+new,120,hold-then-release,141,23,141,23
+new,120,normal-scroll,40,40,40,40
+new,120,moving-top,120,120,240,240
+new,120,partial-ordinary,8,4,9,4
+new,120,exact-zero-ordinary,6,3,6,3
+new,120,absorb-catch-release,98,37,98,37
+new,120,mode-never,6,3,6,3
+new,120,duration-zero,6,3,6,3
+new,120,software-draw,6,3,6,3
+new,120,resize,8,3,10,3
+new,120,wheel-during-hold,27,24,28,24
+new,120,glow,132,132,132,132
+new,120,custom-scrollview,120,120,121,121
+new,120,custom-edge,120,120,121,121
+new,120,target-p,120,120,121,121
+new,120,hide-disable-show,4,3,4,3
+new,120,no-move-independent-0,120,2,121,2
+new,120,no-move-independent-30,120,31,151,32
+new,120,no-move-independent-120,120,120,241,122
+new,120,no-move-modeled-fade-300,120,32,151,32
+new,120,no-move-modeled-fade-750,120,32,151,32
+new,120,zero-move-independent-every-tick,120,120,241,122
+new,120,intercept-release-then-end-drag,28,26,28,26
+new,120,held-then-jitter,57,39,61,39
+new,120,hide-child-during-hold,8,6,10,8
+new,120,remove-child-during-hold,8,6,10,8
+PASS port matches stock on every-tick vector/spring state and control recordings
+ScrollView replay
+candidate,hz,scenario,stock_recordings,candidate_recordings,stock_requests,candidate_requests
+new,60,held-top,60,2,61,2
+new,60,hold-then-release,71,13,71,13
+new,60,held-bottom,60,2,61,2
+new,60,hold-then-release,71,13,71,13
+new,60,normal-scroll,20,20,20,20
+new,60,moving-top,60,60,120,120
+new,60,partial-ordinary,8,4,9,4
+new,60,exact-zero-ordinary,6,3,6,3
+new,60,partial-nested,8,4,9,4
+new,60,exact-zero-nested,6,3,6,3
+new,60,absorb-catch-release,53,22,53,22
+new,60,mode-never,6,3,6,3
+new,60,duration-zero,6,3,6,3
+new,60,software-draw,6,3,6,3
+new,60,resize,8,3,10,3
+new,60,wheel-during-hold,17,14,18,14
+new,60,glow,66,66,66,66
+new,60,custom-scrollview,60,60,61,61
+new,60,custom-edge,60,60,61,61
+new,60,target-p,60,60,61,61
+new,60,hide-disable-show,4,3,4,3
+new,60,no-move-independent-0,60,2,61,2
+new,60,no-move-independent-30,60,31,91,32
+new,60,no-move-independent-60,60,60,121,62
+new,60,no-move-modeled-fade-300,60,17,76,17
+new,60,no-move-modeled-fade-750,60,17,76,17
+new,60,zero-move-independent-every-tick,60,60,121,62
+new,60,intercept-release-then-end-drag,18,16,18,16
+new,60,held-then-jitter,47,29,51,29
+new,60,hide-child-during-hold,8,6,10,8
+new,60,remove-child-during-hold,8,6,10,8
+new,120,held-top,120,2,121,2
+new,120,hold-then-release,141,23,141,23
+new,120,held-bottom,120,2,121,2
+new,120,hold-then-release,141,23,141,23
+new,120,normal-scroll,40,40,40,40
+new,120,moving-top,120,120,240,240
+new,120,partial-ordinary,8,4,9,4
+new,120,exact-zero-ordinary,6,3,6,3
+new,120,partial-nested,8,4,9,4
+new,120,exact-zero-nested,6,3,6,3
+new,120,absorb-catch-release,98,37,98,37
+new,120,mode-never,6,3,6,3
+new,120,duration-zero,6,3,6,3
+new,120,software-draw,6,3,6,3
+new,120,resize,8,3,10,3
+new,120,wheel-during-hold,27,24,28,24
+new,120,glow,132,132,132,132
+new,120,custom-scrollview,120,120,121,121
+new,120,custom-edge,120,120,121,121
+new,120,target-p,120,120,121,121
+new,120,hide-disable-show,4,3,4,3
+new,120,no-move-independent-0,120,2,121,2
+new,120,no-move-independent-30,120,31,151,32
+new,120,no-move-independent-120,120,120,241,122
+new,120,no-move-modeled-fade-300,120,32,151,32
+new,120,no-move-modeled-fade-750,120,32,151,32
+new,120,zero-move-independent-every-tick,120,120,241,122
+new,120,intercept-release-then-end-drag,28,26,28,26
+new,120,held-then-jitter,57,39,61,39
+new,120,hide-child-during-hold,8,6,10,8
+new,120,remove-child-during-hold,8,6,10,8
+PASS port matches stock on every-tick vector/spring state and control recordings
+android16-qpr2-release
+View.java: 959a4f39d7532f06b8a22f3f731cdb592e5b360f
+EdgeEffect.java: c110ab9560303925151a81aee018afc97a683d5e
+ScrollView.java: 184933fb8288bb081e863a5883702ee49fe7d46c
+HorizontalScrollView.java: 0b99df323b0937f360936f4e313b67cd4a965ffb
+PASS generated full-index patch and preserved stock draw and onTouchEvent
+diff --git a/core/java/android/view/View.java b/core/java/android/view/View.java
+index 959a4f39d7532f06b8a22f3f731cdb592e5b360f..2ef2cdb71e2e0a9d51ccd577dd2a2418e751e95a 100644
+diff --git a/core/java/android/widget/EdgeEffect.java b/core/java/android/widget/EdgeEffect.java
+index c110ab9560303925151a81aee018afc97a683d5e..208b520cae2d07b389aa22b225ada89b5e23c253 100644
+diff --git a/core/java/android/widget/HorizontalScrollView.java b/core/java/android/widget/HorizontalScrollView.java
+index 0b99df323b0937f360936f4e313b67cd4a965ffb..e50d2997810e02e6f8fedf4d677c7ec969f83a87 100644
+diff --git a/core/java/android/widget/ScrollStretchEdgeEffect.java b/core/java/android/widget/ScrollStretchEdgeEffect.java
+index 0000000000000000000000000000000000000000..81f3e3e298254a3e48e6b1fc9b06184f8937e5ee
+diff --git a/core/java/android/widget/ScrollView.java b/core/java/android/widget/ScrollView.java
+index 184933fb8288bb081e863a5883702ee49fe7d46c..22c0518bb3a3f42ec1e8cfe16ede5f4771ca8c5f 100644
+HorizontalScrollView replay
+candidate,hz,scenario,stock_recordings,candidate_recordings,stock_requests,candidate_requests
+new,60,held-top,60,2,61,2
+new,60,hold-then-release,71,13,71,13
+new,60,held-bottom,60,2,61,2
+new,60,hold-then-release,71,13,71,13
+new,60,normal-scroll,20,20,20,20
+new,60,moving-top,60,60,120,120
+new,60,partial-ordinary,8,4,9,4
+new,60,exact-zero-ordinary,6,3,6,3
+new,60,absorb-catch-release,53,22,53,22
+new,60,mode-never,6,3,6,3
+new,60,duration-zero,6,3,6,3
+new,60,software-draw,6,3,6,3
+new,60,resize,8,3,10,3
+new,60,wheel-during-hold,17,14,18,14
+new,60,glow,66,66,66,66
+new,60,custom-scrollview,60,60,61,61
+new,60,custom-edge,60,60,61,61
+new,60,target-p,60,60,61,61
+new,60,hide-disable-show,4,3,4,3
+new,60,no-move-independent-0,60,2,61,2
+new,60,no-move-independent-30,60,31,91,32
+new,60,no-move-independent-60,60,60,121,62
+new,60,no-move-modeled-fade-300,60,17,76,17
+new,60,no-move-modeled-fade-750,60,17,76,17
+new,60,zero-move-independent-every-tick,60,60,121,62
+new,60,intercept-release-then-end-drag,18,16,18,16
+new,60,held-then-jitter,47,29,51,29
+new,60,hide-child-during-hold,8,6,10,8
+new,60,remove-child-during-hold,8,6,10,8
+new,120,held-top,120,2,121,2
+new,120,hold-then-release,141,23,141,23
+new,120,held-bottom,120,2,121,2
+new,120,hold-then-release,141,23,141,23
+new,120,normal-scroll,40,40,40,40
+new,120,moving-top,120,120,240,240
+new,120,partial-ordinary,8,4,9,4
+new,120,exact-zero-ordinary,6,3,6,3
+new,120,absorb-catch-release,98,37,98,37
+new,120,mode-never,6,3,6,3
+new,120,duration-zero,6,3,6,3
+new,120,software-draw,6,3,6,3
+new,120,resize,8,3,10,3
+new,120,wheel-during-hold,27,24,28,24
+new,120,glow,132,132,132,132
+new,120,custom-scrollview,120,120,121,121
+new,120,custom-edge,120,120,121,121
+new,120,target-p,120,120,121,121
+new,120,hide-disable-show,4,3,4,3
+new,120,no-move-independent-0,120,2,121,2
+new,120,no-move-independent-30,120,31,151,32
+new,120,no-move-independent-120,120,120,241,122
+new,120,no-move-modeled-fade-300,120,32,151,32
+new,120,no-move-modeled-fade-750,120,32,151,32
+new,120,zero-move-independent-every-tick,120,120,241,122
+new,120,intercept-release-then-end-drag,28,26,28,26
+new,120,held-then-jitter,57,39,61,39
+new,120,hide-child-during-hold,8,6,10,8
+new,120,remove-child-during-hold,8,6,10,8
+PASS port matches stock on every-tick vector/spring state and control recordings
+ScrollView replay
+candidate,hz,scenario,stock_recordings,candidate_recordings,stock_requests,candidate_requests
+new,60,held-top,60,2,61,2
+new,60,hold-then-release,71,13,71,13
+new,60,held-bottom,60,2,61,2
+new,60,hold-then-release,71,13,71,13
+new,60,normal-scroll,20,20,20,20
+new,60,moving-top,60,60,120,120
+new,60,partial-ordinary,8,4,9,4
+new,60,exact-zero-ordinary,6,3,6,3
+new,60,partial-nested,8,4,9,4
+new,60,exact-zero-nested,6,3,6,3
+new,60,absorb-catch-release,53,22,53,22
+new,60,mode-never,6,3,6,3
+new,60,duration-zero,6,3,6,3
+new,60,software-draw,6,3,6,3
+new,60,resize,8,3,10,3
+new,60,wheel-during-hold,17,14,18,14
+new,60,glow,66,66,66,66
+new,60,custom-scrollview,60,60,61,61
+new,60,custom-edge,60,60,61,61
+new,60,target-p,60,60,61,61
+new,60,hide-disable-show,4,3,4,3
+new,60,no-move-independent-0,60,2,61,2
+new,60,no-move-independent-30,60,31,91,32
+new,60,no-move-independent-60,60,60,121,62
+new,60,no-move-modeled-fade-300,60,17,76,17
+new,60,no-move-modeled-fade-750,60,17,76,17
+new,60,zero-move-independent-every-tick,60,60,121,62
+new,60,intercept-release-then-end-drag,18,16,18,16
+new,60,held-then-jitter,47,29,51,29
+new,60,hide-child-during-hold,8,6,10,8
+new,60,remove-child-during-hold,8,6,10,8
+new,120,held-top,120,2,121,2
+new,120,hold-then-release,141,23,141,23
+new,120,held-bottom,120,2,121,2
+new,120,hold-then-release,141,23,141,23
+new,120,normal-scroll,40,40,40,40
+new,120,moving-top,120,120,240,240
+new,120,partial-ordinary,8,4,9,4
+new,120,exact-zero-ordinary,6,3,6,3
+new,120,partial-nested,8,4,9,4
+new,120,exact-zero-nested,6,3,6,3
+new,120,absorb-catch-release,98,37,98,37
+new,120,mode-never,6,3,6,3
+new,120,duration-zero,6,3,6,3
+new,120,software-draw,6,3,6,3
+new,120,resize,8,3,10,3
+new,120,wheel-during-hold,27,24,28,24
+new,120,glow,132,132,132,132
+new,120,custom-scrollview,120,120,121,121
+new,120,custom-edge,120,120,121,121
+new,120,target-p,120,120,121,121
+new,120,hide-disable-show,4,3,4,3
+new,120,no-move-independent-0,120,2,121,2
+new,120,no-move-independent-30,120,31,151,32
+new,120,no-move-independent-120,120,120,241,122
+new,120,no-move-modeled-fade-300,120,32,151,32
+new,120,no-move-modeled-fade-750,120,32,151,32
+new,120,zero-move-independent-every-tick,120,120,241,122
+new,120,intercept-release-then-end-drag,28,26,28,26
+new,120,held-then-jitter,57,39,61,39
+new,120,hide-child-during-hold,8,6,10,8
+new,120,remove-child-during-hold,8,6,10,8
+PASS port matches stock on every-tick vector/spring state and control recordings
