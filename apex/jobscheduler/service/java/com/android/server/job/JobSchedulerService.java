@@ -1158,28 +1158,32 @@ public class JobSchedulerService extends com.android.server.SystemService
                     DeviceConfig.NAMESPACE_JOB_SCHEDULER,
                     KEY_CONN_TRANSPORT_BATCH_THRESHOLD,
                     null);
-            final KeyValueListParser parser = new KeyValueListParser(',');
             CONN_TRANSPORT_BATCH_THRESHOLD.clear();
-            try {
-                parser.setString(batchThresholdConfigString);
-
-                for (int t = parser.size() - 1; t >= 0; --t) {
-                    final String transportString = parser.keyAt(t);
-                    try {
-                        final int transport = Integer.parseInt(transportString);
-                                // The threshold should be in the range
-                                // [0, DEFAULT_CONCURRENCY_LIMIT / 3].
-                        CONN_TRANSPORT_BATCH_THRESHOLD.put(transport, Math.max(0,
-                                Math.min(JobConcurrencyManager.DEFAULT_CONCURRENCY_LIMIT / 3,
-                                        parser.getInt(transportString, 1))));
-                    } catch (NumberFormatException e) {
-                        Slog.e(TAG, "Bad transport string", e);
-                    }
-                }
-            } catch (IllegalArgumentException e) {
-                Slog.wtf(TAG, "Bad string for " + KEY_CONN_TRANSPORT_BATCH_THRESHOLD, e);
-                // Use the defaults.
+            if (batchThresholdConfigString == null) {
                 copyTransportBatchThresholdDefaults();
+            } else {
+                final KeyValueListParser parser = new KeyValueListParser(',');
+                try {
+                    parser.setString(batchThresholdConfigString);
+
+                    for (int t = parser.size() - 1; t >= 0; --t) {
+                        final String transportString = parser.keyAt(t);
+                        try {
+                            final int transport = Integer.parseInt(transportString);
+                                    // The threshold should be in the range
+                                    // [0, DEFAULT_CONCURRENCY_LIMIT / 3].
+                            CONN_TRANSPORT_BATCH_THRESHOLD.put(transport, Math.max(0,
+                                    Math.min(JobConcurrencyManager.DEFAULT_CONCURRENCY_LIMIT / 3,
+                                            parser.getInt(transportString, 1))));
+                        } catch (NumberFormatException e) {
+                            Slog.e(TAG, "Bad transport string", e);
+                        }
+                    }
+                } catch (IllegalArgumentException e) {
+                    Slog.wtf(TAG, "Bad string for " + KEY_CONN_TRANSPORT_BATCH_THRESHOLD, e);
+                    // Use the defaults.
+                    copyTransportBatchThresholdDefaults();
+                }
             }
             CONN_MAX_CONNECTIVITY_JOB_BATCH_DELAY_MS = Math.max(0, Math.min(24 * HOUR_IN_MILLIS,
                     DeviceConfig.getLong(
