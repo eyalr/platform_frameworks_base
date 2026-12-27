@@ -3004,6 +3004,15 @@ public class Editor {
     }
 
     void makeBlink() {
+        if (mBlinkInterval == ViewConfiguration.NO_BLINK_TEXT_CURSOR_BLINK_INTERVAL_MS) {
+            suspendBlink();
+            // A cursor that was in its hidden phase may need one redraw to become solid.
+            if (shouldBlink() && mTextView.getLayout() != null) {
+                mTextView.invalidateCursorPath();
+            }
+            return;
+        }
+
         if (shouldBlink()) {
             mShowCursor = SystemClock.uptimeMillis();
             if (mBlink == null) mBlink = new Blink();
@@ -3036,6 +3045,11 @@ public class Editor {
                 return;
             }
 
+            if (mBlinkInterval == ViewConfiguration.NO_BLINK_TEXT_CURSOR_BLINK_INTERVAL_MS) {
+                makeBlink();
+                return;
+            }
+
             mTextView.removeCallbacks(this);
 
             if (shouldBlink()) {
@@ -3043,7 +3057,11 @@ public class Editor {
                     mTextView.invalidateCursorPath();
                 }
 
-                mTextView.postDelayed(this, mBlinkInterval);
+                if (mBlinkInterval != ViewConfiguration.NO_BLINK_TEXT_CURSOR_BLINK_INTERVAL_MS) {
+                    mTextView.postDelayed(this, mBlinkInterval);
+                } else {
+                    mCancelled = true;
+                }
             }
         }
 
