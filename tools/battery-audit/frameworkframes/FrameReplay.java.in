@@ -1,0 +1,215 @@
+import java.lang.management.ManagementFactory;
+import java.util.*;
+import java.util.concurrent.atomic.*;
+
+public class FrameReplay {
+    static final int PERIOD = 16, MSG_DO_SCHEDULE_CALLBACK = 2, MSG_DO_SCHEDULE_VSYNC = 1;
+    static final boolean USE_VSYNC = true, DEBUG_FRAMES = false;
+    static final String TAG = "replay";
+    static final int sFrameDelay = PERIOD;
+    static final Object FRAME_CALLBACK_TOKEN = new Object(), VSYNC_CALLBACK_TOKEN = new Object();
+    static final String[] CALLBACK_TRACE_TITLES = {"input","animation","insets","traversal","commit"};
+    static int now;
+    static boolean foreign;
+    static final Looper MAIN = new Looper();
+    static class Looper { static Looper myLooper() { return foreign ? null : MAIN; } }
+    static class TimeUtils { static final long NANOS_PER_MS = 1_000_000; }
+    static class SystemClock {
+        static long uptimeMillis() { return now; }
+        static long uptimeNanos() { return now * TimeUtils.NANOS_PER_MS; }
+    }
+    static class Trace {
+        static final long TRACE_TAG_VIEW = 1;
+        static int candidate, empty;
+        static boolean enabled;
+        static boolean isTagEnabled(long tag) { return enabled; }
+        static void instant(long tag, String text) {
+            if (text.equals("Choreographer later-phase VSYNC request")) candidate++;
+            if (text.equals("Choreographer later-phase follow-up empty at entry")) empty++;
+        }
+        static void traceBegin(long tag, String text) {}
+        static void traceEnd(long tag) {}
+        static void traceCounter(long tag, String name, int value) {}
+    }
+    static class Log {
+        static void d(String tag, String msg) {}
+        static void w(String tag, String msg, Exception e) {}
+    }
+    static class Build { static class VERSION_CODES { static final int R = 30; } }
+    @interface UnsupportedAppUsage { int maxTargetSdk() default 0; int trackingBug() default 0; }
+    @interface RavenwoodIgnore {}
+    @interface Hide {}
+    interface FrameCallback { void doFrame(long t); }
+    interface VsyncCallback { void onVsync(FrameData data); }
+    static class FrameData {
+        long time;
+        void setInCallback(boolean value) {}
+        long getFrameTimeNanos() { return time; }
+    }
+    static class Message { int arg1; void setAsynchronous(boolean value) {} }
+    record Due(int time, int phase) {}
+    static class Handler {
+        final Sim s;
+        Handler(Sim s) { this.s = s; }
+        Message obtainMessage(int what) { return new Message(); }
+        Message obtainMessage(int what, Object action) { return new Message(); }
+        void sendMessageAtTime(Message msg, long when) { s.delayed.add(new Due((int) when,msg.arg1)); }
+        void sendMessageAtFrontOfQueue(Message msg) { s.foreignRequest = true; }
+        void removeMessages(int what, Object action) {}
+    }
+    /* CLOCK */
+
+    static class Sim {
+        final boolean TRACE_LATER_PHASE_VSYNC, hypothetical, clock;
+        final Object mLock = new Object();
+        final Looper mLooper = MAIN;
+        final FrameData mFrameData = new FrameData();
+        final Handler mHandler = new Handler(this);
+        final AnimationTime mAnimationTime = new AnimationTime();
+        final CallbackQueue[] mCallbackQueues = new CallbackQueue[5];
+        final List<Due> delayed = new ArrayList<>();
+        final List<String> work = new ArrayList<>();
+        boolean mFrameScheduled, mCallbacksRunning, mTraceLaterPhaseVsyncPending, foreignRequest;
+        boolean capture = true;
+        long mLastFrameTimeNanos;
+        int mTraceCallbackPhase = -1, phase = -1, next = -1, requests, emptyFrames;
+        CallbackRecord mCallbackPool;
+
+        Sim(String variant, boolean clock) {
+            this.clock = clock;
+            this.hypothetical = variant.equals("omit");
+            TRACE_LATER_PHASE_VSYNC = variant.equals("shadow");
+            Arrays.setAll(mCallbackQueues, i -> new CallbackQueue());
+        }
+        boolean noMoreResync() { return clock; }
+        void scheduleVsyncLocked() {
+            next = (now / PERIOD + 1) * PERIOD;
+            requests++;
+            mAnimationTime.onVsyncScheduled();
+        }
+        void postFrameMessage(Handler handler, long time) { throw new AssertionError(); }
+        boolean omitLater(int target, long delay) {
+            return hypothetical && !foreign && mCallbacksRunning && phase >= 0 &&
+                    target > phase && delay == 0 && !mFrameScheduled;
+        }
+        void post(int type, Runnable callback, long delay) {
+            if (TRACE_LATER_PHASE_VSYNC || hypothetical)
+                postCallbackDelayedInternal(type,callback,null,delay);
+            else stockPost(type,callback,null,delay);
+        }
+        void frame() {
+            now = Math.max(now,next);
+            next = -1;
+            if (TRACE_LATER_PHASE_VSYNC) traceLaterPhaseVsyncAtFrameStartLocked();
+            mFrameScheduled = false;
+            mLastFrameTimeNanos = (now - now % PERIOD) * TimeUtils.NANOS_PER_MS;
+            mFrameData.time = mLastFrameTimeNanos;
+            if (clock) mAnimationTime.tick(mFrameData.time, PERIOD * TimeUtils.NANOS_PER_MS);
+            int prior = work.size();
+            try {
+                for (phase=0; phase<5; phase++) doCallbacks(phase);
+            } finally {
+                phase = -1;
+                if (clock) mAnimationTime.onCallbacksCompleted();
+                if (capture && prior == work.size()) emptyFrames++;
+            }
+        }
+        void drain() {
+            while (next >= 0 || foreignRequest || !delayed.isEmpty()) {
+                if (foreignRequest) { foreignRequest=false; if (mFrameScheduled) scheduleVsyncLocked(); }
+                Due d = delayed.stream().min(Comparator.comparingInt(Due::time)).orElse(null);
+                if (d != null && (next < 0 || d.time <= next)) {
+                    now = Math.max(now,d.time);
+                    delayed.remove(d);
+                    doScheduleCallback(d.phase);
+                } else if (next >= 0) {
+                    try { frame(); } catch (IllegalStateException deliberate) {}
+                }
+            }
+        }
+        long stamp() {
+            return clock ? mAnimationTime.getCurrentNanosOrNowOutsideOfAnimations() : mLastFrameTimeNanos;
+        }
+        void mark(String name) { if (capture) work.add(name + "@" + mFrameData.time / 1_000_000); }
+        /* METHODS */
+    }
+
+    record Result(int requests, int empty, List<String> work, long stamp, int candidates, int emptyEntry) {}
+
+    static Result run(boolean clock, String scenario, String variant) {
+        now=0;
+        Trace.candidate=Trace.empty=0;
+        Trace.enabled = variant.equals("shadow");
+        Sim s=new Sim(variant,clock);
+        Runnable later=() -> s.mark("later");
+        s.post(0, () -> {
+            s.mark("input");
+            switch (scenario) {
+                case "equal" -> s.post(0, later, 0);
+                case "delay" -> s.post(2, later, 11);
+                case "foreign" -> { foreign=true; s.post(2,later,0); foreign=false; }
+                case "remove" -> { s.post(2,later,0); s.removeCallbacksInternal(2,later,null); }
+                case "abort" -> { s.post(2,later,0); throw new IllegalStateException(); }
+                case "lateEarlier" -> {
+                    s.post(2,later,0); now+=19;
+                    s.post(0,() -> s.mark("early"),0);
+                }
+                default -> s.post(2,later,0);
+            }
+        },0);
+        if (scenario.equals("overlap")) s.post(1, () -> s.post(1,() -> s.mark("next"),0),0);
+        long interFrame = -1;
+        if (scenario.equals("clock")) { s.frame(); now+=5; interFrame=s.stamp(); }
+        s.drain();
+        return new Result(s.requests,s.emptyFrames,s.work,interFrame < 0 ? s.stamp() : interFrame,
+                          Trace.candidate,Trace.empty);
+    }
+
+    static double sample(String variant, int iterations) {
+        now=0;
+        Sim s=new Sim(variant,false);
+        s.capture=false;
+        Trace.enabled=s.TRACE_LATER_PHASE_VSYNC;
+        Runnable later=() -> {};
+        Runnable input=() -> s.post(2,later,0);
+        var clock=ManagementFactory.getThreadMXBean();
+        long start=clock.getCurrentThreadCpuTime();
+        for (int i=0;i<iterations;i++) {
+            s.post(0,input,0);
+            while(s.next>=0) s.frame();
+        }
+        return (clock.getCurrentThreadCpuTime()-start)/(double)iterations;
+    }
+
+    public static void main(String[] args) {
+        System.out.println("clock,scenario,stock_requests,shadow_requests,omit_requests,stock_empty,"
+                +"stock_callbacks,omit_callbacks,stock_clock_ns,omit_clock_ns,candidates,empty_entry");
+        for (boolean clock : new boolean[]{false,true}) {
+            for (String scene : List.of("isolated","overlap","equal","delay","foreign","remove",
+                                        "abort","lateEarlier","clock")) {
+                Result a=run(clock,scene,"stock"), b=run(clock,scene,"shadow"), c=run(clock,scene,"omit");
+                if (a.requests!=b.requests || a.empty!=b.empty || a.stamp!=b.stamp || !a.work.equals(b.work))
+                    throw new AssertionError("observable shadow change: "+scene);
+                boolean differs = scene.equals("abort") || scene.equals("lateEarlier");
+                if (differs == a.work.equals(c.work)) throw new AssertionError("work: "+scene);
+                if (scene.equals("isolated") && (b.candidates!=1 || b.emptyEntry!=1))
+                    throw new AssertionError("missing shadow events");
+                System.out.printf(Locale.ROOT,"%s,%s,%d,%d,%d,%d,%s,%s,%d,%d,%d,%d%n",
+                    clock?"resync-clock":"legacy",scene,a.requests,b.requests,c.requests,a.empty,
+                    String.join(" ",a.work),String.join(" ",c.work),a.stamp,c.stamp,b.candidates,b.emptyEntry);
+            }
+        }
+        System.out.println("variant,median_host_thread_cpu_ns_per_isolated_chain");
+        String[] variants={"stock","shadow","omit"};
+        for(String v:variants) sample(v,20000);
+        double[][] samples=new double[3][7];
+        for (int i=0;i<7;i++) for(int j=0;j<3;j++) {
+            int k=(i+j)%3;
+            samples[k][i]=sample(variants[k],50000);
+        }
+        for (int k=0;k<3;k++) {
+            Arrays.sort(samples[k]);
+            System.out.printf(Locale.ROOT,"%s,%.2f%n",variants[k],samples[k][3]);
+        }
+    }
+}

@@ -1,0 +1,97 @@
+diff --git a/core/java/android/view/Choreographer.java b/core/java/android/view/Choreographer.java
+index 7e583c5814eb8aeb13739ca001432ad23b1031fe..4bdbb8049eb7af9ca635bfdffb9845d94b8f09b8 100644
+--- a/core/java/android/view/Choreographer.java
++++ b/core/java/android/view/Choreographer.java
+@@ -221,6 +221,10 @@ public final class Choreographer {
+     @UnsupportedAppUsage
+     private final CallbackQueue[] mCallbackQueues;
+ 
++    // Local diagnostic only. The stock scheduling path remains in force.
++    private static final boolean TRACE_LATER_PHASE_VSYNC = false;
++    private int mTraceCallbackPhase = -1;
++    private boolean mTraceLaterPhaseVsyncPending;
+     private boolean mFrameScheduled;
+     private boolean mCallbacksRunning;
+     @UnsupportedAppUsage
+@@ -655,6 +659,13 @@ public final class Choreographer {
+             mCallbackQueues[callbackType].addCallbackLocked(dueTime, action, token);
+ 
+             if (dueTime <= now) {
++                if (TRACE_LATER_PHASE_VSYNC && USE_VSYNC && !mFrameScheduled
++                        && delayMillis == 0 && mCallbacksRunning && mTraceCallbackPhase >= 0
++                        && callbackType > mTraceCallbackPhase && isRunningOnLooperThreadLocked()
++                        && Trace.isTagEnabled(Trace.TRACE_TAG_VIEW)) {
++                    mTraceLaterPhaseVsyncPending = true;
++                    Trace.instant(Trace.TRACE_TAG_VIEW, "Choreographer later-phase VSYNC request");
++                }
+                 scheduleFrameLocked(now);
+             } else {
+                 Message msg = mHandler.obtainMessage(MSG_DO_SCHEDULE_CALLBACK, action);
+@@ -1264,6 +1275,9 @@ public final class Choreographer {
+                         vsyncEventData.preferredFrameTimeline().vsyncId,
+                         vsyncEventData.preferredFrameTimeline().deadline, startNanos,
+                         vsyncEventData.frameInterval, frameTimeNanos, -1);
++                if (TRACE_LATER_PHASE_VSYNC) {
++                    traceLaterPhaseVsyncAtFrameStartLocked();
++                }
+                 mFrameScheduled = false;
+                 mLastFrameTimeNanos = frameTimeNanos;
+                 mLastFrameIntervalNanos = frameIntervalNanos;
+@@ -1370,6 +1384,9 @@ public final class Choreographer {
+                         timeline.mVsyncId, timeline.mDeadlineNanos, startNanos,
+                         vsyncEventData.frameInterval, mAnimationTime.elapsedSinceAnimationStart(),
+                         mAnimationTime.getAnimationCounter());
++                if (TRACE_LATER_PHASE_VSYNC) {
++                    traceLaterPhaseVsyncAtFrameStartLocked();
++                }
+                 mFrameScheduled = false;
+                 mLastFrameIntervalNanos = frameIntervalNanos;
+                 mLastVsyncEventData.copyFrom(vsyncEventData);
+@@ -1409,8 +1426,24 @@ public final class Choreographer {
+         }
+     }
+ 
++    private void traceLaterPhaseVsyncAtFrameStartLocked() {
++        if (!mTraceLaterPhaseVsyncPending) return;
++        mTraceLaterPhaseVsyncPending = false;
++        if (!Trace.isTagEnabled(Trace.TRACE_TAG_VIEW)) return;
++        final long now = SystemClock.uptimeMillis();
++        for (CallbackQueue queue : mCallbackQueues) {
++            if (queue.hasDueCallbacksLocked(now)) {
++                Trace.instant(Trace.TRACE_TAG_VIEW,
++                        "Choreographer later-phase follow-up work due at entry");
++                return;
++            }
++        }
++        Trace.instant(Trace.TRACE_TAG_VIEW, "Choreographer later-phase follow-up empty at entry");
++    }
++
+     void doCallbacks(int callbackType) {
+         CallbackRecord callbacks;
++        final int previousTracePhase;
+         synchronized (mLock) {
+             // We use "now" to determine when callbacks become due because it's possible
+             // for earlier processing phases in a frame to post callbacks that should run
+@@ -1421,6 +1454,12 @@ public final class Choreographer {
+             if (callbacks == null) {
+                 return;
+             }
++            if (TRACE_LATER_PHASE_VSYNC) {
++                previousTracePhase = mTraceCallbackPhase;
++                mTraceCallbackPhase = mCallbacksRunning ? -1 : callbackType;
++            } else {
++                previousTracePhase = -1;
++            }
+             mCallbacksRunning = true;
+         }
+         try {
+@@ -1436,6 +1475,9 @@ public final class Choreographer {
+         } finally {
+             synchronized (mLock) {
+                 mCallbacksRunning = false;
++                if (TRACE_LATER_PHASE_VSYNC) {
++                    mTraceCallbackPhase = previousTracePhase;
++                }
+                 do {
+                     final CallbackRecord next = callbacks.next;
+                     recycleCallbackLocked(callbacks);

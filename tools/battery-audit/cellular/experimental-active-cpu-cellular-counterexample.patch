@@ -1,0 +1,219 @@
+diff --git a/apex/jobscheduler/service/java/com/android/server/job/JobSchedulerService.java b/apex/jobscheduler/service/java/com/android/server/job/JobSchedulerService.java
+index fc00dfced7d5a710cd648819b4268cfddb9b37c9..75c4b5f25921ec9d7b193342384a02b583cbbec2 100644
+--- a/apex/jobscheduler/service/java/com/android/server/job/JobSchedulerService.java
++++ b/apex/jobscheduler/service/java/com/android/server/job/JobSchedulerService.java
+@@ -98,6 +98,7 @@ import android.os.Message;
+ import android.os.ParcelDuration;
+ import android.os.ParcelFileDescriptor;
+ import android.os.PermissionEnforcer;
++import android.os.PowerManager;
+ import android.os.Process;
+ import android.os.RemoteCallbackList;
+ import android.os.RemoteException;
+@@ -328,6 +329,10 @@ public class JobSchedulerService extends com.android.server.SystemService
+     static final int MSG_CHECK_MEDIA_EXEMPTION = 9;
+     static final int MSG_INFORM_OBSERVER_OF_ALL_USER_VISIBLE_JOBS = 10;
+     static final int MSG_INFORM_OBSERVERS_OF_USER_VISIBLE_JOB_CHANGE = 11;
++    static final int MSG_CHECK_JOB_AFTER_DEVICE_IDLE = 12;
++
++    // This only authorizes waiting on the job's already armed deadline alarm.
++    private static final long MAX_ACTIVE_CPU_CELLULAR_DEFERRAL_MS = 5_000;
+ 
+     /** List of controllers that will notify this service of updates to jobs. */
+     final List<StateController> mControllers;
+@@ -340,6 +345,7 @@ public class JobSchedulerService extends com.android.server.SystemService
+     private final StorageController mStorageController;
+     /** Needed to get estimated transfer time. */
+     private final ConnectivityController mConnectivityController;
++    private final TimeController mTimeController;
+     /** Need directly for sending uid state changes */
+     private final DeviceIdleJobsController mDeviceIdleJobsController;
+     /** Need direct access to this for testing. */
+@@ -2614,7 +2620,8 @@ public class JobSchedulerService extends com.android.server.SystemService
+                             mLocalDeviceIdleController.setJobsActive(true);
+                         }
+                     }
+-                    mHandler.obtainMessage(MSG_CHECK_JOB).sendToTarget();
++                    mHandler.sendEmptyMessage(Flags.batchConnectivityJobsPerNetwork()
++                            ? MSG_CHECK_JOB_AFTER_DEVICE_IDLE : MSG_CHECK_JOB);
+                 }
+             }
+         }
+@@ -2886,7 +2893,8 @@ public class JobSchedulerService extends com.android.server.SystemService
+         mConnectivityController =
+                 new ConnectivityController(this, mFlexibilityController);
+         mControllers.add(mConnectivityController);
+-        mControllers.add(new TimeController(this));
++        mTimeController = new TimeController(this);
++        mControllers.add(mTimeController);
+         final IdleController idleController = new IdleController(this, mFlexibilityController);
+         mControllers.add(idleController);
+         final BatteryController batteryController =
+@@ -3649,14 +3657,14 @@ public class JobSchedulerService extends com.android.server.SystemService
+                         }
+                     } break;
+                     case MSG_CHECK_JOB:
++                    case MSG_CHECK_JOB_AFTER_DEVICE_IDLE:
+                         if (DEBUG) {
+                             Slog.d(TAG, "MSG_CHECK_JOB");
+                         }
+                         if (mReportedActive) {
+-                            // if jobs are currently being run, queue all ready jobs for execution.
+-                            queueReadyJobsForExecutionLocked();
++                            queueReadyJobsForExecutionLocked(message.what == MSG_CHECK_JOB
++                                    && canDeferColdCellularOnActiveCheckLocked());
+                         } else {
+-                            // Check the list of jobs and run some of them if we feel inclined.
+                             maybeQueueReadyJobsForExecutionLocked();
+                         }
+                         break;
+@@ -3818,10 +3826,18 @@ public class JobSchedulerService extends com.android.server.SystemService
+      */
+     @GuardedBy("mLock")
+     private void queueReadyJobsForExecutionLocked() {
+-        // This method will check and capture all ready jobs, so we don't need to keep any messages
+-        // in the queue.
+-        mHandler.removeMessages(MSG_CHECK_JOB_GREEDY);
+-        mHandler.removeMessages(MSG_CHECK_INDIVIDUAL_JOB);
++        queueReadyJobsForExecutionLocked(false);
++    }
++
++    @GuardedBy("mLock")
++    private void queueReadyJobsForExecutionLocked(boolean mayDeferColdCellular) {
++        // A filtered pass doesn't replace any explicit release, including a deadline,
++        // network-active notification, or Doze exit already queued on this Handler.
++        if (!mayDeferColdCellular) {
++            mHandler.removeMessages(MSG_CHECK_JOB_GREEDY);
++            mHandler.removeMessages(MSG_CHECK_INDIVIDUAL_JOB);
++            mHandler.removeMessages(MSG_CHECK_JOB_AFTER_DEVICE_IDLE);
++        }
+         // MSG_CHECK_JOB is a weaker form of _GREEDY. Since we're checking and queueing all ready
+         // jobs, we don't need to keep any MSG_CHECK_JOB messages in the queue.
+         mHandler.removeMessages(MSG_CHECK_JOB);
+@@ -3836,7 +3852,7 @@ public class JobSchedulerService extends com.android.server.SystemService
+         clearPendingJobQueue();
+         stopNonReadyActiveJobsLocked();
+         mJobs.forEachJob(mReadyQueueFunctor);
+-        mReadyQueueFunctor.postProcessLocked();
++        mReadyQueueFunctor.postProcessLocked(mayDeferColdCellular);
+ 
+         if (DEBUG) {
+             final int queuedJobs = mPendingJobQueue.size();
+@@ -3848,6 +3864,70 @@ public class JobSchedulerService extends com.android.server.SystemService
+         }
+     }
+ 
++    @GuardedBy("mLock")
++    private boolean canDeferColdCellularOnActiveCheckLocked() {
++        final long windowMs = Math.min(MAX_ACTIVE_CPU_CELLULAR_DEFERRAL_MS,
++                mConstants.CONN_MAX_CONNECTIVITY_JOB_BATCH_DELAY_MS);
++        if (!Flags.batchConnectivityJobsPerNetwork() || mPendingJobQueue.size() != 0
++                || mConstants.CONN_TRANSPORT_BATCH_THRESHOLD.get(
++                        NetworkCapabilities.TRANSPORT_CELLULAR) <= 1
++                || !mTimeController.hasUpcomingDeadlineAlarmLocked(windowMs)) {
++            return false;
++        }
++        final ArraySet<JobStatus> running = mConcurrencyManager.getRunningJobsLocked();
++        if (running.isEmpty()) {
++            return false;
++        }
++        for (int i = running.size() - 1; i >= 0; --i) {
++            final JobStatus job = running.valueAt(i);
++            if (job.hasConnectivityConstraint() || job.network != null) {
++                return false;
++            }
++        }
++        return true;
++    }
++
++    @GuardedBy("mLock")
++    private JobStatus findColdCellularJobToDeferLocked(ArraySet<JobStatus> readyJobs) {
++        JobStatus candidate = null;
++        for (int i = readyJobs.size() - 1; i >= 0; --i) {
++            final JobStatus job = readyJobs.valueAt(i);
++            if (job.hasConnectivityConstraint() || job.network != null) {
++                if (candidate != null) {
++                    // A second ready network job can change the value of piggybacking.
++                    return null;
++                }
++                candidate = job;
++            }
++        }
++        if (candidate == null || candidate.network == null || !candidate.hasConnectivityConstraint()
++                || candidate.overrideState != JobStatus.OVERRIDE_NONE
++                || candidate.getJob().isPeriodic() || candidate.getJob().isPrefetch()
++                || candidate.isRequestedExpeditedJob() || candidate.getJob().isUserInitiated()
++                || candidate.shouldTreatAsExpeditedJob() || candidate.shouldTreatAsUserInitiatedJob()
++                || candidate.getNumPreviousAttempts() != 0 || candidate.canRunInDoze()
++                || evaluateJobBiasLocked(candidate) >= JobInfo.BIAS_BOUND_FOREGROUND_SERVICE
++                || candidate.getEffectiveStandbyBucket() <= ACTIVE_INDEX
++                || candidate.getEffectiveStandbyBucket() > RARE_INDEX
++                || !mTimeController.isNextDeadlineAlarmForJobLocked(candidate)) {
++            return null;
++        }
++        final NetworkCapabilities capabilities =
++                mConnectivityController.getNetworkCapabilities(candidate.network);
++        if (capabilities == null
++                || !capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
++                || capabilities.getTransportTypes().length != 1) {
++            return null;
++        }
++        final PowerManager power = getContext().getSystemService(PowerManager.class);
++        if (power == null || !power.isInteractive() || power.isDeviceIdleMode()
++                || power.isLightDeviceIdleMode()
++                || mConnectivityController.isNetworkInStateForJobRunLocked(candidate)) {
++            return null;
++        }
++        return candidate;
++    }
++
+     final class ReadyJobQueueFunctor implements Consumer<JobStatus> {
+         final ArraySet<JobStatus> newReadyJobs = new ArraySet<>();
+ 
+@@ -3862,7 +3942,17 @@ public class JobSchedulerService extends com.android.server.SystemService
+         }
+ 
+         @GuardedBy("mLock")
+-        private void postProcessLocked() {
++        private void postProcessLocked(boolean mayDeferColdCellular) {
++            if (mayDeferColdCellular) {
++                final JobStatus deferred = findColdCellularJobToDeferLocked(newReadyJobs);
++                if (deferred != null) {
++                    newReadyJobs.remove(deferred);
++                    if (DEBUG) {
++                        Slog.d(TAG, "Waiting for active network or already armed deadline: "
++                                + deferred.toShortString());
++                    }
++                }
++            }
+             noteJobsPending(newReadyJobs);
+             mPendingJobQueue.addAll(newReadyJobs);
+ 
+diff --git a/apex/jobscheduler/service/java/com/android/server/job/controllers/TimeController.java b/apex/jobscheduler/service/java/com/android/server/job/controllers/TimeController.java
+index 782e15ab2c4de2c97b2f8dfb9ce53135a43864de..99c825ff2491229f0177043c82f15d56134b1549 100644
+--- a/apex/jobscheduler/service/java/com/android/server/job/controllers/TimeController.java
++++ b/apex/jobscheduler/service/java/com/android/server/job/controllers/TimeController.java
+@@ -161,6 +161,23 @@ public final class TimeController extends StateController {
+         return sElapsedRealtimeClock.millis() >= mNextJobExpiredElapsedMillis;
+     }
+ 
++    /** Returns whether the existing deadline alarm falls inside a positive elapsed-time window. */
++    public boolean hasUpcomingDeadlineAlarmLocked(long windowMs) {
++        final long now = sElapsedRealtimeClock.millis();
++        return mNextJobExpiredElapsedMillis != Long.MAX_VALUE
++                && mNextJobExpiredElapsedMillis > now
++                && mNextJobExpiredElapsedMillis - now <= windowMs;
++    }
++
++    /** Returns whether this tracked job's own deadline matches the currently armed alarm. */
++    public boolean isNextDeadlineAlarmForJobLocked(JobStatus job) {
++        return job.hasDeadlineConstraint()
++                && !job.isConstraintSatisfied(JobStatus.CONSTRAINT_DEADLINE)
++                && job.getLatestRunTimeElapsed() == mNextJobExpiredElapsedMillis
++                && mNextJobExpiredElapsedMillis > sElapsedRealtimeClock.millis()
++                && mTrackedJobs.contains(job);
++    }
++
+     @Override
+     public void evaluateStateLocked(JobStatus job) {
+         final long nowElapsedMillis = sElapsedRealtimeClock.millis();

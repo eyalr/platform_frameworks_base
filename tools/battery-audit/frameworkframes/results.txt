@@ -1,0 +1,23 @@
+clock,scenario,stock_requests,shadow_requests,omit_requests,stock_empty,stock_callbacks,omit_callbacks,stock_clock_ns,omit_clock_ns,candidates,empty_entry
+legacy,isolated,2,2,1,1,input@16 later@16,input@16 later@16,32000000,16000000,1,1
+legacy,overlap,2,2,2,0,input@16 later@16 next@32,input@16 later@16 next@32,32000000,32000000,1,0
+legacy,equal,2,2,2,0,input@16 later@32,input@16 later@32,32000000,32000000,0,0
+legacy,delay,2,2,2,0,input@16 later@32,input@16 later@32,32000000,32000000,0,0
+legacy,foreign,2,2,2,1,input@16 later@16,input@16 later@16,32000000,32000000,0,0
+legacy,remove,2,2,1,1,input@16,input@16,32000000,16000000,1,1
+legacy,abort,2,2,1,0,input@16 later@32,input@16,32000000,16000000,1,0
+legacy,lateEarlier,2,2,2,0,input@16 later@16 early@32,input@16 later@16 early@48,32000000,48000000,1,0
+legacy,clock,2,2,1,1,input@16 later@16,input@16 later@16,16000000,16000000,1,1
+resync-clock,isolated,2,2,1,1,input@16 later@16,input@16 later@16,32000000,16000000,1,1
+resync-clock,overlap,2,2,2,0,input@16 later@16 next@32,input@16 later@16 next@32,32000000,32000000,1,0
+resync-clock,equal,2,2,2,0,input@16 later@32,input@16 later@32,32000000,32000000,0,0
+resync-clock,delay,2,2,2,0,input@16 later@32,input@16 later@32,32000000,32000000,0,0
+resync-clock,foreign,2,2,2,1,input@16 later@16,input@16 later@16,32000000,32000000,0,0
+resync-clock,remove,2,2,1,1,input@16,input@16,32000000,16000000,1,1
+resync-clock,abort,2,2,1,0,input@16 later@32,input@16,32000000,16000000,1,0
+resync-clock,lateEarlier,2,2,2,0,input@16 later@16 early@32,input@16 later@16 early@48,35000000,48000000,1,0
+resync-clock,clock,2,2,1,1,input@16 later@16,input@16 later@16,16000000,21000000,1,1
+variant,median_host_thread_cpu_ns_per_isolated_chain
+stock,168.62
+shadow,170.55
+omit,113.41
