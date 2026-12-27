@@ -1,4 +1,6 @@
-# Experimental ScrollView held-stretch redraws
+# Original ScrollView held-stretch experiment
+
+This directory reproduces the first experiment at `67211ed`, including its ordinary scrolling cost. The [revised implementation and three-way comparison](../stretch3/README.md) supersede it.
 
 [Isolated source commit](https://github.com/eyalr/platform_frameworks_base/commit/67211ed2233c45230090e7ac9ca0fa1e7de7f16d) · [Device checks](../device-validation.md)
 

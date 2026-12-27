@@ -1,0 +1,403 @@
+import java.lang.management.ManagementFactory;
+import com.sun.management.ThreadMXBean;
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
+import java.util.*;
+
+class StretchFixture {
+    // INSERT_MODELS
+    // INSERT_STOCK
+    // INSERT_OLD
+    // INSERT_PATCHED
+    // INSERT_REPEAT
+
+    record Snapshot(float vector, int glow, float topDistance, float topVelocity, int topState,
+                    float bottomDistance, float bottomVelocity, int bottomState) {}
+
+    interface Engine {
+        void move(int delta, boolean nested);
+        void release();
+        void interceptRelease();
+        void wheel(int by);
+        void absorb(int velocity);
+        void catchMotion();
+        void frame();
+        void softwareDraw();
+        void customEdge();
+        void resetBurst();
+        void visible(boolean visible);
+        void deactivate();
+        void mode(int mode);
+        void resize(int height);
+        Snapshot snapshot();
+        int frames();
+        int requests();
+        boolean publicEdgeDrawStillReportsHold();
+        void independentRedraw();
+        RenderNode hardwareNode();
+        boolean drawEdgeInto(Engine foreignView);
+        void drawViewInto(Engine foreignView);
+    }
+
+    static void equal(Object expect, Object actual, String label) {
+        if (!Objects.equals(expect, actual)) {
+            throw new AssertionError(label + ": expected " + expect + ", actual " + actual);
+        }
+    }
+
+    static String candidate;
+
+    static Engine view(String key, boolean stretch, boolean bottom) {
+        return switch (key) {
+            case "stock" -> new Stock.ScrollView(stretch, bottom);
+            case "repeat" -> new Repeat.ScrollView(stretch, bottom);
+            case "old" -> new Old.ScrollView(stretch, bottom);
+            case "new" -> new Patched.ScrollView(stretch, bottom);
+            default -> throw new AssertionError(key);
+        };
+    }
+
+    static class Pair {
+        final Engine stock;
+        final Engine next;
+        final int hz;
+        int tick;
+
+        Pair(int hz, boolean stretch, boolean bottom) {
+            this(hz, view("stock", stretch, bottom), view(candidate, stretch, bottom));
+        }
+
+        Pair(int hz, Engine stock, Engine next) {
+            this.hz = hz;
+            AnimationUtils.now = 1000;
+            ValueAnimator.scale(1f);
+            this.stock = stock;
+            this.next = next;
+        }
+
+        void apply(java.util.function.Consumer<Engine> event) {
+            event.accept(stock);
+            event.accept(next);
+        }
+
+        void tick(int count) {
+            for (int i = 0; i < count; i++) {
+                AnimationUtils.now = 1000 + (++tick * 1000L / hz);
+                stock.frame();
+                next.frame();
+                equal(stock.snapshot(), next.snapshot(), "visible vector/spring at " + hz + " Hz tick " + tick);
+            }
+        }
+
+        void line(String label) {
+            System.out.printf(Locale.ROOT, "%s,%d,%s,%d,%d,%d,%d%n", candidate, hz, label,
+                    stock.frames(), next.frames(), stock.requests(), next.requests());
+        }
+
+        void close() {
+            stock.deactivate();
+            next.deactivate();
+            equal(0, ValueAnimator.listeners.size(), "duration observer detached");
+        }
+    }
+
+    static void hold(int hz, boolean bottom) {
+        Pair pair = new Pair(hz, true, bottom);
+        pair.apply(v -> v.move(bottom ? 40 : -40, false));
+        for (int frame = 0; frame < hz; frame++) {
+            pair.apply(v -> v.move(0, false));
+            pair.tick(1);
+        }
+        equal(hz, pair.stock.frames(), "stock held recordings");
+        equal(2, pair.next.frames(), "patched held recordings including confirmation");
+        if (pair.next.snapshot().vector == 0f) throw new AssertionError("held stretch vanished");
+        pair.line(bottom ? "held-bottom" : "held-top");
+        int original = pair.stock.frames();
+        int patched = pair.next.frames();
+        pair.apply(Engine::release);
+        pair.tick(hz);
+        equal(pair.stock.frames() - original, pair.next.frames() - patched, "release recordings");
+        equal(0f, pair.next.snapshot().vector, "final clearing frame");
+        pair.line("hold-then-release");
+        pair.close();
+    }
+
+    static void moving(int hz) {
+        Pair normal = new Pair(hz, true, false);
+        for (int i = 0; i < hz / 3; i++) {
+            normal.apply(v -> v.move(1, false));
+            normal.tick(1);
+        }
+        equal(normal.stock.requests(), normal.next.requests(), "non-overscroll invalidations");
+        normal.line("normal-scroll");
+        normal.close();
+
+        Pair pull = new Pair(hz, true, false);
+        for (int i = 0; i < hz; i++) {
+            pull.apply(v -> v.move(-1, false));
+            pull.tick(1);
+        }
+        equal(hz, pull.stock.frames(), "stock moving recordings");
+        equal(hz, pull.next.frames(), "patched moving recordings");
+        equal(pull.stock.requests(), pull.next.requests(), "moving pull invalidations");
+        equal(0, ValueAnimator.listeners.size(), "moving pull does not register an observer");
+        pull.line("moving-top");
+        pull.close();
+    }
+
+    static void reversal(int hz, boolean nested, boolean exact) {
+        Pair pair = new Pair(hz, true, false);
+        pair.apply(v -> v.move(-40, false));
+        pair.tick(5);
+        pair.apply(v -> v.move(exact ? 40 : 10, nested));
+        pair.tick(3);
+        if (exact) {
+            equal(0f, pair.next.snapshot().vector, "exact zero clears cached vector");
+            equal(0, ValueAnimator.listeners.size(), "exact zero releases scale observer");
+        }
+        else if (pair.next.snapshot().vector == 0) throw new AssertionError("partial reverse lost tail");
+        pair.line((exact ? "exact-zero-" : "partial-") + (nested ? "nested" : "ordinary"));
+        pair.close();
+    }
+
+    static void transitions(int hz) {
+        Pair spring = new Pair(hz, true, false);
+        spring.apply(v -> v.move(-40, false));
+        spring.tick(5);
+        spring.apply(v -> v.absorb(-1200));
+        spring.tick(3);
+        spring.apply(Engine::catchMotion);
+        spring.tick(hz / 2);
+        spring.apply(Engine::release);
+        spring.tick(hz);
+        equal(0f, spring.next.snapshot().vector, "spring/catch/cancel clears stretch");
+        spring.line("absorb-catch-release");
+        spring.close();
+
+        for (String change : List.of("mode-never", "duration-zero", "software-draw", "resize")) {
+            Pair pair = new Pair(hz, true, false);
+            pair.apply(v -> v.move(-40, false));
+            pair.tick(5);
+            switch (change) {
+                case "mode-never" -> pair.apply(v -> v.mode(2));
+                case "duration-zero" -> ValueAnimator.scale(0);
+                case "software-draw" -> pair.apply(Engine::softwareDraw);
+                case "resize" -> pair.apply(v -> v.resize(130));
+                default -> throw new AssertionError(change);
+            }
+            pair.tick(3);
+            if (!change.equals("resize")) equal(0f, pair.next.snapshot().vector, "stale vector cleared");
+            pair.line(change);
+            pair.close();
+        }
+
+        Pair wheel = new Pair(hz, true, false);
+        wheel.apply(v -> v.move(-40, false));
+        wheel.tick(5);
+        wheel.apply(v -> v.wheel(-10));
+        wheel.tick(hz);
+        equal(0f, wheel.next.snapshot().vector, "wheel during hold schedules and clears stretch");
+        wheel.line("wheel-during-hold");
+        wheel.close();
+
+        Pair glow = new Pair(hz, false, false);
+        glow.apply(v -> v.move(-40, false));
+        glow.tick(hz / 2);
+        glow.apply(Engine::release);
+        glow.tick(hz);
+        equal(glow.stock.frames(), glow.next.frames(), "glow retains redraws");
+        equal(glow.stock.requests(), glow.next.requests(), "glow invalidations");
+        equal(0, glow.next.snapshot().glow, "glow clears");
+        glow.line("glow");
+        glow.close();
+    }
+
+    static void compatibility(int hz) {
+        Pair views = new Pair(hz, new Stock.CustomScrollView(), candidate.equals("new")
+                ? new Patched.CustomScrollView() : new Old.CustomScrollView());
+        views.apply(v -> v.move(-40, false));
+        views.tick(hz);
+        equal(views.stock.frames(), views.next.frames(), "custom scroll view scheduling");
+        views.line("custom-scrollview");
+        views.close();
+
+        Pair edges = new Pair(hz, true, false);
+        edges.apply(Engine::customEdge);
+        edges.apply(v -> v.move(-40, false));
+        edges.tick(hz);
+        equal(edges.stock.frames(), edges.next.frames(), "custom edge scheduling");
+        edges.line("custom-edge");
+        edges.close();
+
+        Compatibility.targetSdk = 28;
+        Pair legacy = new Pair(hz, true, false);
+        Compatibility.targetSdk = 36;
+        legacy.apply(v -> v.move(-40, false));
+        legacy.tick(hz);
+        equal(legacy.stock.frames(), legacy.next.frames(), "legacy view continuous draws");
+        legacy.line("target-p");
+        legacy.close();
+
+        Pair visibility = new Pair(hz, true, false);
+        visibility.apply(v -> v.move(-40, false));
+        visibility.tick(3);
+        visibility.apply(v -> v.visible(false));
+        equal(0, ValueAnimator.listeners.size(), "hidden view no longer observes duration scale");
+        ValueAnimator.scale(0);
+        visibility.apply(v -> v.visible(true));
+        visibility.tick(3);
+        equal(0f, visibility.next.snapshot().vector, "visibility restoration clears disabled stretch");
+        visibility.line("hide-disable-show");
+        visibility.close();
+    }
+
+    // INSERT_BENCHMARK
+
+    static void independentRedraws(int hz, int rate) {
+        Pair pair = new Pair(hz, true, false);
+        pair.apply(v -> v.move(-40, false));
+        for (int frame = 0; frame < hz; frame++) {
+            if (rate != 0 && (frame * rate) % hz < rate) {
+                pair.apply(Engine::independentRedraw);
+            }
+            pair.tick(1);
+        }
+        equal(hz, pair.stock.frames(), "stock continuous hold");
+        equal(rate == 0 ? 2 : rate == hz ? hz : rate + 1,
+                pair.next.frames(), "overlapping independent redraws");
+        pair.line("no-move-independent-" + rate);
+        pair.close();
+    }
+
+    static void redrawDuringScrollbarFade(int hz, int delay) {
+        Pair pair = new Pair(hz, true, false);
+        pair.apply(v -> v.move(-40, false));
+        int independent = 0;
+        for (int frame = 0; frame < hz; frame++) {
+            int elapsed = (frame + 1) * 1000 / hz;
+            if (elapsed >= delay && elapsed < delay + 250) {
+                pair.apply(Engine::independentRedraw);
+                independent++;
+            }
+            pair.tick(1);
+        }
+        equal(independent + 2, pair.next.frames(), "250 ms independently scheduled bar fade");
+        pair.line("no-move-modeled-fade-" + delay);
+        pair.close();
+    }
+
+    static void zeroMoveWithIndependentRedraw(int hz) {
+        Pair pair = new Pair(hz, true, false);
+        pair.apply(v -> v.move(-40, false));
+        for (int frame = 0; frame < hz; frame++) {
+            pair.apply(v -> v.move(0, false));
+            pair.apply(Engine::independentRedraw);
+            pair.tick(1);
+        }
+        equal(hz, pair.next.frames(), "every zero move independently wakes a draw");
+        pair.line("zero-move-independent-every-tick");
+        pair.close();
+    }
+
+    static void interceptRelease(int hz) {
+        Pair pair = new Pair(hz, true, false);
+        pair.apply(v -> v.move(-40, false));
+        pair.tick(4);
+        pair.apply(Engine::interceptRelease);
+        int baseline = pair.stock.frames();
+        int patched = pair.next.frames();
+        pair.tick(3);
+        equal(pair.stock.frames() - baseline, pair.next.frames() - patched,
+                "intercept release re-arms continued stock pulls until endDrag");
+        pair.apply(Engine::release);
+        pair.tick(hz);
+        equal(0f, pair.next.snapshot().vector, "intercept release then endDrag clears");
+        pair.line("intercept-release-then-end-drag");
+        pair.close();
+    }
+
+    static void jitter(int hz) {
+        Pair pair = new Pair(hz, true, false);
+        int registrations = ValueAnimator.registrations;
+        pair.apply(v -> v.move(-40, false));
+        pair.tick(4);
+        for (int i = 0; i < 8; i++) {
+            int delta = i % 2 == 0 ? 1 : -1;
+            pair.apply(v -> v.move(delta, false));
+            pair.tick(4);
+        }
+        if (candidate.equals("new")) {
+            equal(1, ValueAnimator.registrations - registrations, "jitter retains one observer");
+        }
+        pair.apply(Engine::release);
+        pair.tick(hz);
+        pair.line("held-then-jitter");
+        pair.close();
+    }
+
+    static void foreignRecording() {
+        Pair source = new Pair(120, true, false);
+        Pair other = new Pair(120, true, false);
+        source.apply(v -> v.move(-40, false));
+        other.apply(v -> v.move(-10, false));
+        source.tick(4);
+        other.tick(4);
+        equal(true, source.stock.drawEdgeInto(other.stock), "stock edge into another ScrollView's node");
+        equal(true, source.next.drawEdgeInto(other.next), "candidate edge into another ScrollView's node");
+        equal(other.stock.snapshot(), other.next.snapshot(), "foreign canvas stretch composition");
+        int beforeStock = source.stock.requests();
+        int beforeNext = source.next.requests();
+        source.stock.drawViewInto(other.stock);
+        source.next.drawViewInto(other.next);
+        if (candidate.equals("new")) {
+            equal(source.stock.requests() - beforeStock, source.next.requests() - beforeNext,
+                    "foreign whole-view recording retains public scheduling demand");
+        }
+        other.apply(Engine::independentRedraw);
+        other.tick(1);
+        source.apply(Engine::deactivate);
+        other.apply(Engine::deactivate);
+        equal(0, ValueAnimator.listeners.size(), "foreign recording listeners detached");
+    }
+
+    public static void main(String[] args) {
+        if (args.length != 0) {
+            benchmark(args[0], "");
+            return;
+        }
+        equal(true, Stock.externalDraw(), "public stock draw reports hold");
+        equal(true, Old.externalDraw(), "public old draw reports hold");
+        equal(true, Patched.externalDraw(), "public new draw reports hold");
+        System.out.println("candidate,hz,scenario,stock_recordings,candidate_recordings,stock_requests,candidate_requests");
+        for (String variant : List.of("old", "new")) {
+            candidate = variant;
+            for (int hz : new int[] {60, 120}) {
+                hold(hz, false);
+                hold(hz, true);
+                moving(hz);
+                for (boolean nested : new boolean[] {false, true}) {
+                    reversal(hz, nested, false);
+                    reversal(hz, nested, true);
+                }
+                transitions(hz);
+                compatibility(hz);
+                independentRedraws(hz, 0);
+                independentRedraws(hz, 30);
+                independentRedraws(hz, hz);
+                redrawDuringScrollbarFade(hz, 300);
+                redrawDuringScrollbarFade(hz, 750);
+                zeroMoveWithIndependentRedraw(hz);
+                interceptRelease(hz);
+                jitter(hz);
+            }
+            Pair direct = new Pair(60, true, false);
+            direct.apply(v -> v.move(-40, false));
+            direct.tick(4);
+            equal(true, direct.stock.publicEdgeDrawStillReportsHold(), "stock public draw");
+            equal(true, direct.next.publicEdgeDrawStillReportsHold(), "candidate public draw");
+            direct.close();
+            foreignRecording();
+        }
+        System.out.println("PASS both candidates match stock on every-tick vector/spring state and control recordings");
+    }
+}
