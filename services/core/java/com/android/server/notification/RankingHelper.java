@@ -132,40 +132,12 @@ public class RankingHelper {
                     mProxyByGroupTmp.put(groupKey, record);
                 }
             }
-            // assign global sort key:
-            //   is_recently_intrusive:group_rank:is_group_summary:group_sort_key:rank
             for (int i = 0; i < N; i++) {
                 final NotificationRecord record = notificationList.get(i);
-                NotificationRecord groupProxy = mProxyByGroupTmp.get(record.getGroupKey());
-                String groupSortKey = record.getNotification().getSortKey();
-
-                // We need to make sure the developer provided group sort key (gsk) is handled
-                // correctly:
-                //   gsk="" < gsk=non-null-string < gsk=null
-                //
-                // We enforce this by using different prefixes for these three cases.
-                String groupSortKeyPortion;
-                if (groupSortKey == null) {
-                    groupSortKeyPortion = "nsk";
-                } else if (groupSortKey.equals("")) {
-                    groupSortKeyPortion = "esk";
-                } else {
-                    groupSortKeyPortion = "gsk=" + groupSortKey;
-                }
-
-                // 60 is the size of the sorting key when {@code groupeSortKey is empty}
-                StringBuilder sb = new StringBuilder(60);
-                sb.append("crtcl=0x");
-                appendLowHexDigits(sb, record.getCriticality());
-                sb.append(":intrsv=2:grnk=0x");
-                appendLowHexDigits(sb, groupProxy.getAuthoritativeRank());
-                sb.append(":gsmry=");
-                sb.append(record.getNotification().isGroupSummary() ? '0' : '1');
-                sb.append(":");
-                sb.append(groupSortKeyPortion);
-                sb.append(":rnk=0x");
-                appendLowHexDigits(sb, record.getAuthoritativeRank());
-                record.setGlobalSortKey(sb.toString());
+                final NotificationRecord groupProxy = mProxyByGroupTmp.get(record.getGroupKey());
+                record.setGlobalSortKey(record.getCriticality(), groupProxy.getAuthoritativeRank(),
+                        record.getNotification().isGroupSummary(),
+                        record.getNotification().getSortKey(), record.getAuthoritativeRank());
             }
             mProxyByGroupTmp.clear();
         }
@@ -198,35 +170,5 @@ public class RankingHelper {
             proto.write(RankingHelperProto.NOTIFICATION_SIGNAL_EXTRACTORS,
                     mSignalExtractors[i].getClass().getSimpleName());
         }
-    }
-
-    /**
-     * Appends four hexadecimal characters for the four LSB bytes of the int value to the given
-     * {@link StringBuilder}. The upper four MSB bytes are ignored.
-     *
-     * @param sb a StringBuilder to append to, non-null
-     * @param v an int value
-     */
-    private static void appendLowHexDigits(@NonNull StringBuilder sb, int v) {
-        sb.append(toLowHexDigit(v >> 12));
-        sb.append(toLowHexDigit(v >> 8));
-        sb.append(toLowHexDigit(v >> 4));
-        sb.append(toLowHexDigit(v));
-    }
-
-    /**
-     * Returns the hexadecimal character for the low 4 bits of the int value. The values in the
-     * range {@code 10-15} are returned as {@code "a-f"}, The values in the range {@code 0-9} are
-     * returned as {@code "0-9"}.
-     *
-     * @param v a value, only the low 4 bits {@code 0-3} of the value are used
-     * @return the hexadecimal character for the low 4 bits {@code 0-3} of the value
-     */
-    private static char toLowHexDigit(int v) {
-        v = 0xf & v;
-        if (v < 10) {
-            return (char) ('0' + v);
-        }
-        return (char) ('a' - 10 + v);
     }
 }

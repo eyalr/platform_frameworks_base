@@ -232,6 +232,11 @@ public final class NotificationRecord {
     private int mPackagePriority;
 
     private int mAuthoritativeRank;
+    static final long NO_GLOBAL_SORT_KEY_ORDER = -1;
+    private static final String GLOBAL_SORT_RANK_PREFIX = ":rnk=0x";
+    private static final String HEX_DIGITS = "0123456789abcdef";
+    private long mGlobalSortKeyOrder = NO_GLOBAL_SORT_KEY_ORDER;
+    // The nonempty app sort key for a generated key, or the entire explicit key.
     private String mGlobalSortKey;
     private int mPackageVisibility;
     private int mSystemImportance = IMPORTANCE_UNSPECIFIED;
@@ -722,7 +727,7 @@ public final class NotificationRecord {
         pw.println(prefix + "mCanceledAfterLifetimeExtension=" + mCanceledAfterLifetimeExtension);
         pw.println(prefix + "mIntercept=" + mIntercept);
         pw.println(prefix + "mHidden==" + mHidden);
-        pw.println(prefix + "mGlobalSortKey=" + mGlobalSortKey);
+        pw.println(prefix + "mGlobalSortKey=" + getGlobalSortKey());
         pw.println(prefix + "mRankingTimeMs=" + mRankingTimeMs);
         pw.println(prefix + "mCreationTimeMs=" + mCreationTimeMs);
         pw.println(prefix + "mVisibleSinceMs=" + mVisibleSinceMs);
@@ -1660,10 +1665,88 @@ public final class NotificationRecord {
 
     public void setGlobalSortKey(String globalSortKey) {
         mGlobalSortKey = globalSortKey;
+        mGlobalSortKeyOrder = NO_GLOBAL_SORT_KEY_ORDER;
+    }
+
+    void setGlobalSortKey(int criticality, int groupRank, boolean isGroupSummary,
+            @Nullable String groupSortKey, int rank) {
+        // The serialized key orders empty, nonempty, then null app keys (esk/gsk/nsk).
+        final int sortKeyType = groupSortKey == null ? 2 : (groupSortKey.isEmpty() ? 0 : 1);
+        // Pack the fixed fields in string order, preserving the low four hex digits.
+        mGlobalSortKeyOrder = ((long) (criticality & 0xffff) << 35)
+                | ((long) (groupRank & 0xffff) << 19)
+                | (isGroupSummary ? 0 : (1L << 18))
+                | ((long) sortKeyType << 16)
+                | (rank & 0xffff);
+        mGlobalSortKey = sortKeyType == 1 ? groupSortKey : null;
+    }
+
+    @Nullable String getGlobalSortKeyText() {
+        return mGlobalSortKey;
+    }
+
+    long getGlobalSortKeyOrder() {
+        return mGlobalSortKeyOrder;
     }
 
     public String getGlobalSortKey() {
-        return mGlobalSortKey;
+        final long order = mGlobalSortKeyOrder;
+        return order == NO_GLOBAL_SORT_KEY_ORDER ? mGlobalSortKey
+                : formatGlobalSortKey(order, mGlobalSortKey);
+    }
+
+    private static String formatGlobalSortKey(long order, @Nullable String groupSortKey) {
+        final StringBuilder key = new StringBuilder(
+                groupSortKey == null ? 56 : 57 + groupSortKey.length());
+        key.append("crtcl=0x");
+        appendLowHexDigits(key, (int) (order >>> 35));
+        key.append(":intrsv=2:grnk=0x");
+        appendLowHexDigits(key, (int) (order >>> 19));
+        key.append(":gsmry=").append((order & (1L << 18)) == 0 ? '0' : '1').append(':');
+        switch ((int) (order >>> 16) & 3) {
+            case 0:
+                key.append("esk");
+                break;
+            case 1:
+                key.append("gsk=").append(groupSortKey);
+                break;
+            default:
+                key.append("nsk");
+        }
+        key.append(GLOBAL_SORT_RANK_PREFIX);
+        appendLowHexDigits(key, (int) order);
+        return key.toString();
+    }
+
+    private static void appendLowHexDigits(StringBuilder key, int value) {
+        key.append(HEX_DIGITS.charAt((value >>> 12) & 0xf));
+        key.append(HEX_DIGITS.charAt((value >>> 8) & 0xf));
+        key.append(HEX_DIGITS.charAt((value >>> 4) & 0xf));
+        key.append(HEX_DIGITS.charAt(value & 0xf));
+    }
+
+    // Compare the shorter app key's rank suffix with the rest of the longer app key and
+    // its suffix. The app keys have already matched up to offset.
+    static int compareGlobalSortKeySuffix(long shorterOrder, String longerKey, int offset,
+            long longerOrder) {
+        final int remaining = longerKey.length() - offset;
+        final int suffixLength = GLOBAL_SORT_RANK_PREFIX.length() + 4;
+        for (int i = 0; i < suffixLength; i++) {
+            final char left = globalSortKeySuffixChar(shorterOrder, i);
+            final char right = i < remaining ? longerKey.charAt(offset + i)
+                    : globalSortKeySuffixChar(longerOrder, i - remaining);
+            if (left != right) {
+                return left - right;
+            }
+        }
+        // The shorter complete key is a prefix of the longer complete key.
+        return -1;
+    }
+
+    private static char globalSortKeySuffixChar(long order, int index) {
+        final int prefixLength = GLOBAL_SORT_RANK_PREFIX.length();
+        return index < prefixLength ? GLOBAL_SORT_RANK_PREFIX.charAt(index)
+                : HEX_DIGITS.charAt((int) (order >>> ((prefixLength + 3 - index) * 4)) & 0xf);
     }
 
     /** Check if any of the listeners have marked this notification as seen by the user. */

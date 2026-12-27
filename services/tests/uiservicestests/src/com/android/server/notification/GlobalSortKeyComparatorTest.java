@@ -16,6 +16,7 @@
 package com.android.server.notification;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
 
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -140,6 +141,45 @@ public class GlobalSortKeyComparatorTest extends UiServiceTestCase {
         Collections.sort(actual, new GlobalSortKeyComparator());
 
         assertEquals(expected, actual);
+    }
+
+    @Test
+    public void testGeneratedKeysPreserveSerializedOrder() {
+        final GlobalSortKeyComparator comparator = new GlobalSortKeyComparator();
+        final NotificationRecord empty = newRecord();
+        final NotificationRecord appKey = newRecord();
+        final NotificationRecord unspecified = newRecord();
+        final NotificationRecord explicit = newRecord();
+
+        empty.setGlobalSortKey(0x10001, -1, true, "", 0x20002);
+        appKey.setGlobalSortKey(1, 0xffff, true, "a:rnk=0x0000", 1);
+        unspecified.setGlobalSortKey(1, 0xffff, true, null, 0);
+        final String legacyEmpty = "crtcl=0x0001:intrsv=2:grnk=0xffff:gsmry=0:esk:rnk=0x0002";
+        assertEquals(legacyEmpty, empty.getGlobalSortKey());
+        explicit.setGlobalSortKey(legacyEmpty);
+        assertEquals(0, comparator.compare(empty, explicit));
+        assertEquals(-1, Integer.signum(comparator.compare(empty, appKey)));
+        assertEquals(-1, Integer.signum(comparator.compare(appKey, unspecified)));
+
+        // The first app key is a prefix of the second, but its rank suffix sorts after '!'.
+        explicit.setGlobalSortKey(1, 0xffff, true, "a", 3);
+        appKey.setGlobalSortKey(1, 0xffff, true, "a!", 4);
+        assertEquals(1, Integer.signum(comparator.compare(explicit, appKey)));
+        assertEquals(-1, Integer.signum(comparator.compare(appKey, explicit)));
+
+        explicit.setGlobalSortKey("arbitrary");
+        assertEquals(1, Integer.signum(comparator.compare(empty, explicit)));
+        unspecified.setGlobalSortKey(null);
+        assertNull(unspecified.getGlobalSortKey());
+        assertEquals(-1, comparator.compare(empty, unspecified));
+    }
+
+    private NotificationRecord newRecord() {
+        final Notification notification = new Notification.Builder(getContext(), TEST_CHANNEL_ID)
+                .build();
+        return new NotificationRecord(getContext(), new StatusBarNotification(
+                PKG, PKG, 1, "media", UID, UID, notification,
+                new UserHandle(UserHandle.myUserId()), "", 1499), getDefaultChannel());
     }
 
     private NotificationChannel getDefaultChannel() {

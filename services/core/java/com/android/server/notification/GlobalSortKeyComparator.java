@@ -27,14 +27,47 @@ public class GlobalSortKeyComparator implements Comparator<NotificationRecord> {
 
     @Override
     public int compare(NotificationRecord left, NotificationRecord right) {
-        if (left.getGlobalSortKey() == null) {
-            Slog.wtf(TAG, "Missing left global sort key: " + left);
-            return 1;
+        final long leftOrder = left.getGlobalSortKeyOrder();
+        final long rightOrder = right.getGlobalSortKeyOrder();
+        final long missing = NotificationRecord.NO_GLOBAL_SORT_KEY_ORDER;
+        if (leftOrder == missing || rightOrder == missing) {
+            final String leftKey = left.getGlobalSortKey();
+            if (leftKey == null) {
+                Slog.wtf(TAG, "Missing left global sort key: " + left);
+                return 1;
+            }
+            final String rightKey = right.getGlobalSortKey();
+            if (rightKey == null) {
+                Slog.wtf(TAG, "Missing right global sort key: " + right);
+                return -1;
+            }
+            return leftKey.compareTo(rightKey);
         }
-        if (right.getGlobalSortKey() == null) {
-            Slog.wtf(TAG, "Missing right global sort key: " + right);
-            return  -1;
+
+        // Compare the fixed fields through app-key type before considering app key text.
+        final int fixedOrder = Long.compare(leftOrder >>> 16, rightOrder >>> 16);
+        if (fixedOrder != 0) {
+            return fixedOrder;
         }
-        return left.getGlobalSortKey().compareTo(right.getGlobalSortKey());
+        final String leftAppKey = left.getGlobalSortKeyText();
+        final String rightAppKey = right.getGlobalSortKeyText();
+        if (leftAppKey != null) {
+            final int appOrder = leftAppKey.compareTo(rightAppKey);
+            if (appOrder < 0) {
+                if (rightAppKey.startsWith(leftAppKey)) {
+                    return NotificationRecord.compareGlobalSortKeySuffix(leftOrder, rightAppKey,
+                            leftAppKey.length(), rightOrder);
+                }
+                return appOrder;
+            }
+            if (appOrder > 0) {
+                if (leftAppKey.startsWith(rightAppKey)) {
+                    return -NotificationRecord.compareGlobalSortKeySuffix(rightOrder, leftAppKey,
+                            rightAppKey.length(), leftOrder);
+                }
+                return appOrder;
+            }
+        }
+        return Long.compare(leftOrder, rightOrder);
     }
 }
