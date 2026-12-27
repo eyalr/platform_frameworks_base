@@ -145,11 +145,8 @@ public class ResourcesImpl {
     private final ThreadLocal<LookupStack> mLookupStack =
             ThreadLocal.withInitial(() -> new LookupStack());
 
-    /** Size of the cyclical cache used to map XML files to blocks. */
+    /** Size of the cache used to map XML files to blocks. */
     private static final int XML_BLOCK_CACHE_SIZE = 4;
-
-    // Cyclical cache used for recently-accessed XML files.
-    private int mLastCachedXmlBlockIndex = -1;
 
     // The hash that allows to detect when the shared libraries applied to this object have changed,
     // and it is outdated and needs to be replaced.
@@ -158,6 +155,13 @@ public class ResourcesImpl {
     private final int[] mCachedXmlBlockCookies = new int[XML_BLOCK_CACHE_SIZE];
     private final String[] mCachedXmlBlockFiles = new String[XML_BLOCK_CACHE_SIZE];
     private final XmlBlock[] mCachedXmlBlocks = new XmlBlock[XML_BLOCK_CACHE_SIZE];
+
+    // SIEVE eviction state, guarded by mCachedXmlBlocks. The order array holds slot indices
+    // from oldest to newest. The hand refers to a position in that order, not a slot index.
+    private final int[] mCachedXmlBlockOrder = new int[XML_BLOCK_CACHE_SIZE];
+    private int mCachedXmlBlockCount;
+    private int mXmlBlockCacheHand;
+    private int mVisitedXmlBlocks;
 
     // The ResourcesKey that this ResourcesImpl was created for.
     // Guarded by ResourcesManager.mLock
@@ -778,6 +782,9 @@ public class ResourcesImpl {
                 }
             }
             Arrays.fill(cachedXmlBlocks, null);
+            mCachedXmlBlockCount = 0;
+            mXmlBlockCacheHand = 0;
+            mVisitedXmlBlocks = 0;
         }
     }
 
@@ -1505,17 +1512,19 @@ public class ResourcesImpl {
                     for (int i = 0; i < num; i++) {
                         if (cachedXmlBlockCookies[i] == assetCookie && cachedXmlBlockFiles[i] != null
                                 && cachedXmlBlockFiles[i].equals(file)) {
-                            return cachedXmlBlocks[i].newParser(id);
+                            final XmlResourceParser parser = cachedXmlBlocks[i].newParser(id);
+                            if (parser != null) {
+                                mVisitedXmlBlocks |= 1 << i;
+                            }
+                            return parser;
                         }
                     }
 
-                    // Not in the cache, create a new block and put it at
-                    // the next slot in the cache.
+                    // Open first so a failed open does not change the cache.
                     final XmlBlock block =
                             mAssets.openXmlBlockAsset(assetCookie, file, usesFeatureFlags);
                     if (block != null) {
-                        final int pos = (mLastCachedXmlBlockIndex + 1) % num;
-                        mLastCachedXmlBlockIndex = pos;
+                        final int pos = nextXmlBlockCacheSlot();
                         final XmlBlock oldBlock = cachedXmlBlocks[pos];
                         if (oldBlock != null) {
                             oldBlock.close();
@@ -1536,6 +1545,33 @@ public class ResourcesImpl {
 
         throw new NotFoundException("File " + file + " from xml type " + type + " resource ID #0x"
                 + Integer.toHexString(id));
+    }
+
+    // Called with mCachedXmlBlocks held and only after opening a block successfully.
+    private int nextXmlBlockCacheSlot() {
+        if (mCachedXmlBlockCount < XML_BLOCK_CACHE_SIZE) {
+            final int slot = mCachedXmlBlockCount++;
+            mCachedXmlBlockOrder[slot] = slot;
+            return slot;
+        }
+
+        // SIEVE leaves visited entries in insertion order while giving them a second chance.
+        int hand = mXmlBlockCacheHand;
+        int slot = mCachedXmlBlockOrder[hand];
+        while ((mVisitedXmlBlocks & (1 << slot)) != 0) {
+            mVisitedXmlBlocks &= ~(1 << slot);
+            hand = (hand + 1) % XML_BLOCK_CACHE_SIZE;
+            slot = mCachedXmlBlockOrder[hand];
+        }
+
+        // Remove the victim from the order and append its slot for the new, unvisited block.
+        // The next older-to-newer candidate shifts into the victim's position.
+        final int newest = XML_BLOCK_CACHE_SIZE - 1;
+        System.arraycopy(mCachedXmlBlockOrder, hand + 1, mCachedXmlBlockOrder, hand,
+                newest - hand);
+        mCachedXmlBlockOrder[newest] = slot;
+        mXmlBlockCacheHand = hand == newest ? 0 : hand;
+        return slot;
     }
 
     /**
