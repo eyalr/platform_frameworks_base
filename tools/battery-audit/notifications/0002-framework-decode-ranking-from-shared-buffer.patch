@@ -1,0 +1,15 @@
+diff --git a/core/java/android/service/notification/NotificationRankingUpdate.java b/core/java/android/service/notification/NotificationRankingUpdate.java
+index 44c8ea7ec6007e2af9a0648bede6f37e5805e43b..3379c00c2e989d937194475a634b1a8c33a8a60f 100644
+--- a/core/java/android/service/notification/NotificationRankingUpdate.java
++++ b/core/java/android/service/notification/NotificationRankingUpdate.java
+@@ -72,9 +72,7 @@ public class NotificationRankingUpdate implements Parcelable {
+             }
+             // We only need read-only access to the shared memory region.
+             buffer = mRankingMapFd.mapReadOnly();
+-            byte[] payload = new byte[buffer.remaining()];
+-            buffer.get(payload);
+-            mapParcel.unmarshall(payload, 0, payload.length);
++            mapParcel.unmarshall(buffer);
+             mapParcel.setDataPosition(0);
+ 
+             mRankingMap =

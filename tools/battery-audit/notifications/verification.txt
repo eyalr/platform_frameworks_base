@@ -1,0 +1,6 @@
+PASS exact blobs and git apply --check: 0001-launcher-skip-unused-ranking-work.patch
+PASS Launcher host workload: 7 identical dot updates, 2 full fetches on each version, 3 -> 0 keyed fetches
+PASS exact blobs and git apply --check: 0002-framework-decode-ranking-from-shared-buffer.patch
+PASS ranking decoder diff changes only the unmarshalling input path
+PASS exact blobs and git apply --check: 0003-systemui-look-up-ranking-key-directly.patch
+PASS SystemUI diff uses RankingMap's backing key lookup for membership

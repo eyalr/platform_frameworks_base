@@ -1,0 +1,184 @@
+import java.lang.management.ManagementFactory;
+import java.lang.management.ThreadMXBean;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Locale;
+import java.util.Random;
+
+public class AlarmHarness {
+    private static final class AlarmManager {
+        private static final int FLAG_STANDALONE = 1;
+    }
+
+    private record Alarm(int id, long when, long latest, boolean wakeup, int flags) {
+        long getWhenElapsed() { return when; }
+        long getMaxWhenElapsed() { return latest; }
+    }
+
+    private interface Store {
+        void add(Alarm alarm);
+        void addAll(ArrayList<Alarm> alarms);
+        ArrayList<Alarm> removePendingAlarms(long now);
+        List<Alarm> contents();
+    }
+
+    /* GENERATED_BEFORE */
+    /* GENERATED_AFTER */
+
+    private static final long NOW = 1000;
+    private static final int[] FUTURE_COUNTS = {0, 16, 128, 1024, 8192, 32768};
+    private static final ThreadMXBean CLOCK = ManagementFactory.getThreadMXBean();
+    private static volatile int sink;
+
+    private static Alarm alarm(int id, long time, long latest, boolean wakeup, boolean standalone) {
+        return new Alarm(id, time, latest, wakeup, standalone ? AlarmManager.FLAG_STANDALONE : 0);
+    }
+
+    private static void require(boolean condition, String context) {
+        if (!condition) throw new AssertionError(context);
+    }
+
+    private static List<Integer> ids(List<Alarm> alarms) {
+        return alarms.stream().map(Alarm::id).toList();
+    }
+
+    private static void handCheck(Store store) {
+        Alarm future1 = alarm(1, NOW + 1, NOW + 2, false, false);
+        Alarm future2 = alarm(2, NOW + 1, NOW + 3, true, true);
+        Alarm wake1 = alarm(3, NOW, NOW + 501, true, true);
+        Alarm ordinary = alarm(4, NOW, NOW + 100, false, false);
+        Alarm standalone = alarm(5, NOW, NOW + 40, false, true);
+        Alarm wake2 = alarm(6, NOW, NOW + 1000, true, true);
+        store.addAll(new ArrayList<>(List.of(future1, future2, wake1, ordinary, standalone, wake2)));
+        require(ids(store.removePendingAlarms(NOW)).equals(List.of(5)),
+                "send only the due non-wakeup standalone");
+        require(ids(store.contents()).equals(List.of(1, 2, 6, 4, 3)),
+                "remaining future order and deferred stable order");
+
+        require(ids(store.removePendingAlarms(NOW + 1)).equals(List.of(2, 6, 3)),
+                "inclusive wakeup deadline slop plus standalone filtering");
+        require(ids(store.contents()).equals(List.of(1, 4)),
+                "future and deferred ordinary alarms sorted");
+        require(ids(store.removePendingAlarms(NOW + 1)).equals(List.of(1, 4)),
+                "ordinary alarms subsequently delivered");
+        require(store.contents().isEmpty(), "all alarms accounted for");
+        require(store.removePendingAlarms(NOW + 1).isEmpty(), "empty store");
+    }
+
+    private static void verify() {
+        handCheck(new Before());
+        handCheck(new After());
+        Random random = new Random(372820);
+        final int trials = 3000;
+        final int callsPerTrial = 12;
+        for (int trial = 0; trial < trials; ++trial) {
+            Store before = new Before();
+            Store after = new After();
+            int id = 0;
+            for (int step = 0; step < callsPerTrial; ++step) {
+                long time = 50L * step;
+                ArrayList<Alarm> additions = new ArrayList<>();
+                int count = random.nextInt(19);
+                for (int i = 0; i < count; ++i) {
+                    long when = time + 25L * (random.nextInt(25) - 8);
+                    long latest = when + random.nextInt(1100);
+                    Alarm alarm = alarm(id++, when, latest, random.nextBoolean(),
+                            random.nextInt(4) == 0);
+                    if (random.nextBoolean()) {
+                        before.add(alarm);
+                        after.add(alarm);
+                    } else {
+                        additions.add(alarm);
+                    }
+                }
+                before.addAll(additions);
+                after.addAll(additions);
+                List<Alarm> expected = before.removePendingAlarms(time);
+                List<Alarm> actual = after.removePendingAlarms(time);
+                require(expected.equals(actual), "delivered order at trial " + trial);
+                require(before.contents().equals(after.contents()), "store order at trial " + trial);
+            }
+        }
+        System.err.printf("Passed targeted fixtures and %,d randomized differential deliveries.%n",
+                trials * callsPerTrial);
+    }
+
+    private enum Mode {
+        NO_DUE, ONE_DELIVERED, FOUR_DEFERRED
+    }
+
+    private static double sample(boolean patched, int futureCount, Mode mode, int operations) {
+        Store store = patched ? new After() : new Before();
+        ArrayList<Alarm> future = new ArrayList<>(futureCount + 4);
+        for (int i = futureCount; i > 0; --i) {
+            future.add(alarm(i, NOW + i, NOW + i + 200, false, false));
+        }
+        Alarm delivered = alarm(-1, NOW, NOW + 20, false, false);
+        if (mode == Mode.ONE_DELIVERED) future.add(delivered);
+        if (mode == Mode.FOUR_DEFERRED) {
+            for (int i = 0; i < 4; ++i) {
+                future.add(alarm(-i - 1, NOW - i / 2, NOW + 501, true, false));
+            }
+        }
+        store.addAll(future);
+        int count = 0;
+        long start = CLOCK.getCurrentThreadCpuTime();
+        for (int i = 0; i < operations; ++i) {
+            count += store.removePendingAlarms(NOW).size();
+            if (mode == Mode.ONE_DELIVERED) store.add(delivered);
+        }
+        double duration = CLOCK.getCurrentThreadCpuTime() - start;
+        sink = count + store.contents().size();
+        return duration / operations;
+    }
+
+    private static void benchmark() {
+        require(CLOCK.isCurrentThreadCpuTimeSupported(), "thread CPU timing unsupported");
+        CLOCK.setThreadCpuTimeEnabled(true);
+        for (int warmup = 0; warmup < 2; ++warmup) {
+            for (int size : FUTURE_COUNTS) {
+                int operations = Math.max(250, 40000 / Math.max(1, size));
+                for (Mode mode : Mode.values()) {
+                    sample(false, size, mode, operations);
+                    sample(true, size, mode, operations);
+                }
+            }
+        }
+        System.out.println("future_alarms,delivery_pattern,calls_per_sample,"
+                + "baseline_cpu_ns_per_call,patched_cpu_ns_per_call,speedup");
+        for (int size : FUTURE_COUNTS) {
+            int operations = Math.max(1500, Math.min(70000, 5000000 / Math.max(1, size)));
+            for (Mode mode : Mode.values()) {
+                // Warm both code paths for this size and batch shape before sampling.
+                sample(false, size, mode, operations);
+                sample(true, size, mode, operations);
+                double[] original = new double[7];
+                double[] patched = new double[7];
+                for (int i = 0; i < original.length; ++i) {
+                    if (i % 2 == 0) {
+                        original[i] = sample(false, size, mode, operations);
+                        patched[i] = sample(true, size, mode, operations);
+                    } else {
+                        patched[i] = sample(true, size, mode, operations);
+                        original[i] = sample(false, size, mode, operations);
+                    }
+                }
+                Arrays.sort(original);
+                Arrays.sort(patched);
+                double before = original[original.length / 2];
+                double after = patched[patched.length / 2];
+                System.out.printf(Locale.ROOT, "%d,%s,%d,%.2f,%.2f,%.2f%n",
+                        size, mode.name().toLowerCase(Locale.ROOT), operations,
+                        before, after, before / after);
+            }
+        }
+    }
+
+    public static void main(String[] args) {
+        verify();
+        if (args.length == 0) benchmark();
+    }
+}

@@ -1,0 +1,367 @@
+import java.util.*;
+
+class SchedulerChoices {
+    static final int EXEMPTED_INDEX = 0;
+    static final int ACTIVE_INDEX = 1;
+    static final int RESTRICTED_INDEX = 4;
+    static final int MSG_CHECK_JOB = 1;
+    static final boolean DEBUG = false;
+    static final String TAG = "host";
+    static final long NOW = 2_000_000;
+    static final Clock sSystemClock = new Clock();
+    static final Clock sElapsedRealtimeClock = new Clock();
+    static class Clock { long millis() { return NOW; } }
+    static class Slog {
+        static void d(String tag, String message) {}
+        static void e(String tag, String message) {}
+        static void e(String tag, String message, Exception error) {}
+        static void wtf(String tag, String message, Exception error) {}
+    }
+    static class Flags {
+        static boolean batchPerNetwork = true;
+        static boolean batchConnectivityJobsPerNetwork() { return batchPerNetwork; }
+    }
+    record Network(String name) {}
+    static final Network CELL = new Network("cellular");
+    static final Network OTHER_CELL = new Network("other cellular");
+
+    static class JobStatus {
+        static final int OVERRIDE_NONE = 0;
+        final String label;
+        final Network network;
+        final boolean needsNetwork;
+        boolean ready = true, expedited, userInitiated, prefetch, dozeExempt, running;
+        int overrideState, attempts, bucket = 2;
+        long deadline = Long.MAX_VALUE, firstForceBatched;
+        JobStatus(String label, Network network) { this(label, network, network != null); }
+        JobStatus(String label, Network network, boolean needsNetwork) {
+            this.label = label;
+            this.network = network;
+            this.needsNetwork = needsNetwork;
+        }
+        boolean hasConnectivityConstraint() { return needsNetwork; }
+        boolean hasDeadlineConstraint() { return deadline != Long.MAX_VALUE; }
+        long getLatestRunTimeElapsed() { return deadline; }
+        long getFirstForceBatchedTimeElapsed() { return firstForceBatched; }
+        void setFirstForceBatchedTimeElapsed(long elapsed) { firstForceBatched = elapsed; }
+        boolean canRunInDoze() { return dozeExempt; }
+        boolean shouldTreatAsExpeditedJob() { return expedited; }
+        boolean shouldTreatAsUserInitiatedJob() { return userInitiated; }
+        int getEffectiveStandbyBucket() { return bucket; }
+        JobStatus getJob() { return this; }
+        boolean isPrefetch() { return prefetch; }
+        int getNumPreviousAttempts() { return attempts; }
+    }
+
+    static class ArraySet<T> extends LinkedHashSet<T> {
+        T valueAt(int index) { return new ArrayList<>(this).get(index); }
+    }
+    static class ArrayMap<K, V> extends LinkedHashMap<K, V> {
+        K keyAt(int index) { return new ArrayList<>(keySet()).get(index); }
+        V valueAt(int index) { return get(keyAt(index)); }
+    }
+
+    final ArraySet<JobStatus> mPendingJobQueue = new ArraySet<>();
+    final ArraySet<JobStatus> running = new ArraySet<>();
+    final List<JobStatus> store = new ArrayList<>();
+    final List<JobStatus> runnableJobs = new ArrayList<>();
+    final ArraySet<JobStatus> mUnbatchedJobs = new ArraySet<>();
+    final ArrayMap<Network, ArraySet<JobStatus>> mBatches = new ArrayMap<>();
+    final ArrayMap<Network, Integer> mUnbatchedJobCount = new ArrayMap<>();
+    boolean mReportedActive, tryRunRequested, cold = true;
+    final boolean mReadyToRock = true;
+    final Handler mHandler = new Handler();
+    class Handler {
+        Handler obtainMessage(int message) {
+            if (message != MSG_CHECK_JOB) throw new AssertionError(message);
+            return this;
+        }
+        void sendToTarget() { checkJobs(); }
+    }
+    final DeviceIdleController mLocalDeviceIdleController = new DeviceIdleController();
+    static class DeviceIdleController { void setJobsActive(boolean active) {} }
+    final JobPackageTracker mJobPackageTracker = new JobPackageTracker();
+    static class JobPackageTracker { void notePending(JobStatus job) {} }
+    final ConcurrencyManager mConcurrencyManager = new ConcurrencyManager();
+    class ConcurrencyManager { ArraySet<JobStatus> getRunningJobsLocked() { return running; } }
+    final Constants mConstants = new Constants();
+    static class Constants {
+        final long PREFETCH_FORCE_BATCH_RELAX_THRESHOLD_MS = 3_600_000;
+        final int MIN_READY_NON_ACTIVE_JOBS_COUNT = 3;
+        final long MAX_NON_ACTIVE_JOB_BATCH_DELAY_MS = 31L * 60_000;
+        static final long MINUTE_IN_MILLIS = 60_000;
+        static final long HOUR_IN_MILLIS = 60 * MINUTE_IN_MILLIS;
+        // INSERT_KEYS
+        // INSERT_DEFAULTS
+        // INSERT_CONSTANT_FIELDS
+        boolean mIsWatch;
+        float CONN_CONGESTION_DELAY_FRAC;
+        float CONN_PREFETCH_RELAX_FRAC;
+        boolean CONN_USE_CELL_SIGNAL_STRENGTH;
+        long CONN_UPDATE_ALL_JOBS_MIN_INTERVAL_MS;
+        float CONN_LOW_SIGNAL_STRENGTH_RELAX_FRAC;
+
+        // INSERT_CONFIG_CONSTRUCTOR
+        // INSERT_CONFIG_METHODS
+    }
+    final PrefetchController mPrefetchController = new PrefetchController();
+    static class PrefetchController {
+        long getNextEstimatedLaunchTimeLocked(JobStatus job) { return Long.MAX_VALUE; }
+    }
+    final ConnectivityController mConnectivityController = new ConnectivityController();
+    class ConnectivityController {
+        boolean isNetworkInStateForJobRunLocked(JobStatus job) { return job.network != null && !cold; }
+        NetworkCapabilities getNetworkCapabilities(Network network) {
+            return network == CELL || network == OTHER_CELL ? new NetworkCapabilities() : null;
+        }
+    }
+    static class NetworkCapabilities {
+        static final int TRANSPORT_CELLULAR = 0;
+        int[] getTransportTypes() { return new int[] {TRANSPORT_CELLULAR}; }
+    }
+    static class JobConcurrencyManager {
+        static final int DEFAULT_CONCURRENCY_LIMIT = 16;
+    }
+    static class DeviceConfig {
+        static final String NAMESPACE_JOB_SCHEDULER = "jobscheduler";
+        static final Map<String, String> overrides = new HashMap<>();
+        static String getString(String namespace, String key, String fallback) {
+            return overrides.getOrDefault(key, fallback);
+        }
+        static float getFloat(String namespace, String key, float fallback) { return fallback; }
+        static boolean getBoolean(String namespace, String key, boolean fallback) { return fallback; }
+        static long getLong(String namespace, String key, long fallback) {
+            String value = overrides.get(key);
+            return value == null ? fallback : Long.parseLong(value);
+        }
+    }
+    static class KeyValueListParser {
+        final ArrayMap<String, String> mValues = new ArrayMap<>();
+        final TextUtils.StringSplitter mSplitter;
+        // INSERT_PARSER
+    }
+    static class TextUtils {
+        interface StringSplitter extends Iterable<String> { void setString(String source); }
+        static class SimpleStringSplitter implements StringSplitter {
+            final char delimiter;
+            String source;
+            SimpleStringSplitter(char delimiter) { this.delimiter = delimiter; }
+            public void setString(String source) { this.source = source; }
+            public Iterator<String> iterator() {
+                return Collections.list(new StringTokenizer(source, String.valueOf(delimiter)))
+                        .stream().map(Object::toString).iterator();
+            }
+        }
+    }
+    static class SparseIntArray {
+        int[] mKeys = {};
+        int[] mValues = {};
+        int mSize;
+        // INSERT_SPARSE_LOOKUP
+        void clear() { mSize = 0; }
+        int size() { return mSize; }
+        int keyAt(int index) { return mKeys[index]; }
+        int valueAt(int index) { return mValues[index]; }
+        void put(int key, int value) {
+            var ordered = new TreeMap<Integer, Integer>();
+            for (int i = 0; i < mSize; i++) ordered.put(mKeys[i], mValues[i]);
+            ordered.put(key, value);
+            mKeys = ordered.keySet().stream().mapToInt(Integer::intValue).toArray();
+            mValues = ordered.values().stream().mapToInt(Integer::intValue).toArray();
+            mSize = ordered.size();
+        }
+    }
+    static class ContainerHelpers {
+        static int binarySearch(int[] keys, int size, int key) {
+            return Arrays.binarySearch(keys, 0, size, key);
+        }
+    }
+
+    // INSERT_MAX_DELAY
+    boolean isReadyToBeExecutedLocked(JobStatus job) {
+        return isReady(job) && !job.running && !mPendingJobQueue.contains(job);
+    }
+    boolean isReady(JobStatus job) { return job.ready && (!job.needsNetwork || job.network != null); }
+    void maybeRunPendingJobsLocked() { tryRunRequested = true; }
+
+    void schedule(JobStatus jobStatus) {
+        store.add(jobStatus);
+        // INSERT_IMMEDIATE
+    }
+    void checkJobs() {
+        // INSERT_DISPATCH
+    }
+    void changeIdleState(boolean deviceIdle) {
+        // INSERT_DOZE
+    }
+    // INSERT_ACTIVE
+
+    void connectivityPropertyChanged(String key) {
+        switch (key) {
+            // INSERT_CONFIG_DISPATCH
+        }
+    }
+
+    void queueReadyJobsForExecutionLocked() {
+        mPendingJobQueue.clear();
+        store.stream().filter(this::isReadyToBeExecutedLocked).forEach(mPendingJobQueue::add);
+    }
+    void maybeQueueReadyJobsForExecutionLocked() {
+        mPendingJobQueue.clear();
+        mUnbatchedJobs.clear();
+        runnableJobs.clear();
+        mBatches.clear();
+        mUnbatchedJobCount.clear();
+        for (JobStatus job : store) {
+            if (!isReady(job)) continue;
+            final boolean isRunning = job.running;
+            // INSERT_CLASSIFY
+            // INSERT_ADD_BATCH
+        }
+        final ArraySet<JobStatus> jobsToRun = mUnbatchedJobs;
+        // INSERT_SELECT_NETWORKS
+        // INSERT_SELECT_CPU
+        jobsToRun.removeIf(job -> job.running);
+        mPendingJobQueue.addAll(jobsToRun);
+    }
+
+    void expected(String name, String... jobs) {
+        List<String> actual = mPendingJobQueue.stream().map(job -> job.label).sorted().toList();
+        if (!List.of(jobs).equals(actual)) throw new AssertionError(name + ": " + actual);
+        System.out.println("PASS " + name + " -> " + actual);
+    }
+    static SchedulerChoices with(JobStatus... jobs) {
+        var scheduler = new SchedulerChoices();
+        scheduler.store.addAll(List.of(jobs));
+        return scheduler;
+    }
+    static JobStatus networkJob(String label) { return new JobStatus(label, CELL); }
+
+    static void thresholdCase(SchedulerChoices scheduler, String label, boolean flag,
+            int threshold, boolean queuesJob) {
+        int actual = scheduler.mConstants.CONN_TRANSPORT_BATCH_THRESHOLD.get(
+                NetworkCapabilities.TRANSPORT_CELLULAR);
+        if (actual != threshold) throw new AssertionError(label + ": threshold=" + actual);
+        Flags.batchPerNetwork = flag;
+        scheduler.checkJobs();
+        String test = label + " (flag=" + flag + ", cellular threshold=" + actual + ")";
+        if (queuesJob) scheduler.expected(test, "network");
+        else scheduler.expected(test);
+    }
+
+    static void thresholdCases(boolean patched) {
+        var scheduler = with(networkJob("network"));
+        final String threshold = Constants.KEY_CONN_TRANSPORT_BATCH_THRESHOLD;
+        final String delay = Constants.KEY_CONN_MAX_CONNECTIVITY_JOB_BATCH_DELAY_MS;
+        thresholdCase(scheduler, "constructor default", true, 3, false);
+        DeviceConfig.overrides.put(delay, "1200000");
+        scheduler.connectivityPropertyChanged(delay);
+        thresholdCase(scheduler, "unrelated update with absent property", true,
+                patched ? 3 : 0, !patched);
+        if (scheduler.mConstants.CONN_MAX_CONNECTIVITY_JOB_BATCH_DELAY_MS != 1_200_000) {
+            throw new AssertionError("unrelated delay was not updated");
+        }
+        for (String config : List.of("", "1=4", "0=1", "0=2", "0=0", "0=99", "malformed")) {
+            DeviceConfig.overrides.put(threshold, config);
+            scheduler.connectivityPropertyChanged(threshold);
+            int expected = switch (config) {
+                case "0=1" -> 1;
+                case "0=2" -> 2;
+                case "0=99" -> 5;
+                case "malformed" -> 3;
+                default -> 0;
+            };
+            thresholdCase(scheduler, "explicit property [" + config + "]", true,
+                    expected, expected <= 1);
+            if (config.equals("1=4") && scheduler.mConstants.CONN_TRANSPORT_BATCH_THRESHOLD.get(1) != 4) {
+                throw new AssertionError("explicit non-cellular threshold lost");
+            }
+        }
+        DeviceConfig.overrides.put(threshold, "0=2");
+        scheduler.connectivityPropertyChanged(threshold);
+        DeviceConfig.overrides.remove(threshold);
+        scheduler.connectivityPropertyChanged(threshold);
+        thresholdCase(scheduler, "explicit property removed", true, patched ? 3 : 0, !patched);
+        thresholdCase(scheduler, "absent threshold under legacy batching", false,
+                patched ? 3 : 0, false);
+        DeviceConfig.overrides.clear();
+        Flags.batchPerNetwork = true;
+    }
+
+    public static void main(String[] args) {
+        thresholdCases(args[0].equals("patched"));
+        if (!args[0].equals("patched")) return;
+        var job = networkJob("network");
+        var scheduler = with(job);
+        scheduler.checkJobs();
+        scheduler.expected("cold cellular singleton via batching");
+
+        scheduler = with(networkJob("network"), networkJob("network2"),
+                new JobStatus("other", OTHER_CELL));
+        scheduler.checkJobs();
+        scheduler.expected("cold cellular jobs below each individual network threshold");
+        scheduler.store.add(networkJob("network3"));
+        scheduler.checkJobs();
+        scheduler.expected("three eligible jobs sharing one cellular network", "network", "network2", "network3");
+
+        scheduler = with(job);
+        scheduler.cold = false;
+        scheduler.checkJobs();
+        scheduler.expected("active cellular singleton via batching", "network");
+
+        for (String reason : List.of("expedited", "user-initiated", "deadline", "exempt bucket",
+                "retry", "maximum delay")) {
+            job = networkJob("network");
+            switch (reason) {
+                case "expedited" -> job.expedited = true;
+                case "user-initiated" -> job.userInitiated = true;
+                case "deadline" -> job.deadline = NOW;
+                case "exempt bucket" -> job.bucket = EXEMPTED_INDEX;
+                case "retry" -> job.attempts = 1;
+                case "maximum delay" -> job.firstForceBatched = NOW - 31 * 60_000;
+            }
+            scheduler = with(job);
+            scheduler.checkJobs();
+            scheduler.expected("cold cellular " + reason + " via batching", "network");
+        }
+
+        scheduler = with();
+        scheduler.schedule(networkJob("network"));
+        scheduler.expected("already-ready cold cellular singleton via direct schedule", "network");
+        if (!scheduler.tryRunRequested) throw new AssertionError("expected execution attempt");
+
+        scheduler = with();
+        scheduler.schedule(new JobStatus("missing network", null, true));
+        scheduler.expected("direct schedule without cached eligible UID network");
+
+        for (boolean runningCpu : List.of(false, true)) {
+            JobStatus cpu = new JobStatus("cpu", null);
+            cpu.running = runningCpu;
+            scheduler = with(cpu, networkJob("network"));
+            if (runningCpu) scheduler.running.add(cpu);
+            else scheduler.mPendingJobQueue.add(cpu);
+            scheduler.reportActiveLocked();
+            scheduler.checkJobs();
+            if (runningCpu) scheduler.expected("greedy check with running CPU-only job", "network");
+            else scheduler.expected("greedy check with pending CPU-only job", "cpu", "network");
+            scheduler.maybeQueueReadyJobsForExecutionLocked();
+            if (scheduler.mPendingJobQueue.stream().anyMatch(j -> j.network == CELL)) {
+                throw new AssertionError("CPU-only work counted toward a cellular batch");
+            }
+            System.out.println("PASS same CPU-only state through batching holds the cellular job");
+        }
+
+        JobStatus exemptCpu = new JobStatus("cpu", null);
+        exemptCpu.running = true;
+        exemptCpu.dozeExempt = true;
+        scheduler = with(exemptCpu, networkJob("network"));
+        scheduler.running.add(exemptCpu);
+        scheduler.reportActiveLocked();
+        scheduler.checkJobs();
+        scheduler.expected("Doze-exempt CPU-only job alone leaves the batching path active");
+
+        scheduler = with(networkJob("network"));
+        scheduler.changeIdleState(false);
+        scheduler.expected("Doze exit takes the greedy branch", "network");
+    }
+}

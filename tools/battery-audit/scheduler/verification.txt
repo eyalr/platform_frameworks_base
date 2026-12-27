@@ -1,0 +1,46 @@
+PASS exact pinned scheduler, parser and sparse-array source blobs
+PASS git apply --check and exact patched scheduler source blob
+
+baseline
+PASS constructor default (flag=true, cellular threshold=3) -> []
+PASS unrelated update with absent property (flag=true, cellular threshold=0) -> [network]
+PASS explicit property [] (flag=true, cellular threshold=0) -> [network]
+PASS explicit property [1=4] (flag=true, cellular threshold=0) -> [network]
+PASS explicit property [0=1] (flag=true, cellular threshold=1) -> [network]
+PASS explicit property [0=2] (flag=true, cellular threshold=2) -> []
+PASS explicit property [0=0] (flag=true, cellular threshold=0) -> [network]
+PASS explicit property [0=99] (flag=true, cellular threshold=5) -> []
+PASS explicit property [malformed] (flag=true, cellular threshold=3) -> []
+PASS explicit property removed (flag=true, cellular threshold=0) -> [network]
+PASS absent threshold under legacy batching (flag=false, cellular threshold=0) -> []
+
+patched
+PASS constructor default (flag=true, cellular threshold=3) -> []
+PASS unrelated update with absent property (flag=true, cellular threshold=3) -> []
+PASS explicit property [] (flag=true, cellular threshold=0) -> [network]
+PASS explicit property [1=4] (flag=true, cellular threshold=0) -> [network]
+PASS explicit property [0=1] (flag=true, cellular threshold=1) -> [network]
+PASS explicit property [0=2] (flag=true, cellular threshold=2) -> []
+PASS explicit property [0=0] (flag=true, cellular threshold=0) -> [network]
+PASS explicit property [0=99] (flag=true, cellular threshold=5) -> []
+PASS explicit property [malformed] (flag=true, cellular threshold=3) -> []
+PASS explicit property removed (flag=true, cellular threshold=3) -> []
+PASS absent threshold under legacy batching (flag=false, cellular threshold=3) -> []
+PASS cold cellular singleton via batching -> []
+PASS cold cellular jobs below each individual network threshold -> []
+PASS three eligible jobs sharing one cellular network -> [network, network2, network3]
+PASS active cellular singleton via batching -> [network]
+PASS cold cellular expedited via batching -> [network]
+PASS cold cellular user-initiated via batching -> [network]
+PASS cold cellular deadline via batching -> [network]
+PASS cold cellular exempt bucket via batching -> [network]
+PASS cold cellular retry via batching -> [network]
+PASS cold cellular maximum delay via batching -> [network]
+PASS already-ready cold cellular singleton via direct schedule -> [network]
+PASS direct schedule without cached eligible UID network -> []
+PASS greedy check with pending CPU-only job -> [cpu, network]
+PASS same CPU-only state through batching holds the cellular job
+PASS greedy check with running CPU-only job -> [network]
+PASS same CPU-only state through batching holds the cellular job
+PASS Doze-exempt CPU-only job alone leaves the batching path active -> []
+PASS Doze exit takes the greedy branch -> [network]

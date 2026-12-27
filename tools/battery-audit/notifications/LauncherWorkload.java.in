@@ -1,0 +1,227 @@
+import java.util.*;
+import java.util.function.*;
+import static java.util.Collections.emptyList;
+
+class LauncherWorkload {
+    @interface NonNull {}
+    @interface Nullable {}
+    @interface WorkerThread {}
+
+    record Message(int what, Object obj, Handler handler) {
+        void sendToTarget() { handler.pending.add(this); }
+    }
+
+    static class Handler {
+        final Queue<Message> pending = new ArrayDeque<>();
+        final Function<Message, Boolean> callback;
+
+        Handler(Object looper, Function<Message, Boolean> callback) {
+            this.callback = callback;
+            handlers.add(this);
+        }
+
+        Message obtainMessage(int what) { return obtainMessage(what, null); }
+        Message obtainMessage(int what, Object obj) { return new Message(what, obj, this); }
+
+        void drain() {
+            while (!pending.isEmpty()) {
+                if (!callback.apply(pending.remove())) throw new AssertionError("Unhandled message");
+            }
+        }
+    }
+
+    static final List<Handler> handlers = new ArrayList<>();
+    static final Object MAIN_EXECUTOR = new Object();
+
+    static final class Executor {
+        Object getLooper() { return null; }
+    }
+
+    static final Executor UI_HELPER_EXECUTOR = new Executor();
+    static final Object NOTIFICATION_BADGING_URI = new Object();
+    static class Log {
+        static void e(String tag, String message) {}
+        static void i(String tag, String message) {}
+    }
+
+    interface SafeCloseable {
+        void close();
+    }
+
+    static class SettingsCache {
+        static final SettingsCache INSTANCE = new SettingsCache();
+        SettingsCache get(Object context) { return this; }
+        SettingsCache getListenableRef(Object uri) { return this; }
+        SafeCloseable forEach(Object executor, Function<Boolean, Object> observer) {
+            return () -> {};
+        }
+    }
+
+    static class NotificationChannel {
+        static final String DEFAULT_CHANNEL_ID = "misc";
+        String getId() { return "social"; }
+    }
+
+    static class Notification {
+        static final int FLAG_GROUP_SUMMARY = 1;
+        static final int FLAG_ONGOING_EVENT = 2;
+        static final String EXTRA_TITLE = "title";
+        static final String EXTRA_TEXT = "text";
+        final int flags;
+        final Extras extras = new Extras();
+
+        Notification(int flags) { this.flags = flags; }
+    }
+
+    static class Extras {
+        CharSequence getCharSequence(String name) { return "Message"; }
+    }
+
+    static class TextUtils {
+        static boolean isEmpty(CharSequence value) { return value == null || value.isEmpty(); }
+    }
+
+    record StatusBarNotification(String key, String app, String group, Notification notification) {
+        String getKey() { return key; }
+        String getGroupKey() { return group; }
+        boolean isGroup() { return group != null; }
+        Notification getNotification() { return notification; }
+    }
+
+    static class Ranking {
+        boolean badgeAllowed;
+        boolean canShowBadge() { return badgeAllowed; }
+        NotificationChannel getChannel() { return new NotificationChannel(); }
+    }
+
+    record RankingMap(Map<String, Boolean> badgeSettings) {
+        String[] getOrderedKeys() { return badgeSettings.keySet().toArray(String[]::new); }
+        boolean getRanking(String key, Ranking ranking) {
+            if (!badgeSettings.containsKey(key)) return false;
+            ranking.badgeAllowed = badgeSettings.get(key);
+            return true;
+        }
+    }
+
+    static class NotificationListenerService {
+        RankingMap currentRanking;
+        final Map<String, StatusBarNotification> active = new LinkedHashMap<>();
+        final List<String> requests = new ArrayList<>();
+
+        StatusBarNotification[] getActiveNotifications(String[] keys) {
+            requests.add(keys == null ? "full" : "keyed");
+            if (keys == null) return active.values().toArray(StatusBarNotification[]::new);
+            return Arrays.stream(keys).map(active::get).filter(Objects::nonNull)
+                    .toArray(StatusBarNotification[]::new);
+        }
+
+        RankingMap getCurrentRanking() { return currentRanking; }
+        void requestUnbind() {}
+        public void onListenerConnected() {}
+        public void onListenerDisconnected() {}
+        public void onNotificationPosted(StatusBarNotification notification) {}
+        public void onNotificationRemoved(StatusBarNotification notification) {}
+        public void onNotificationRankingUpdate(RankingMap ranking) {}
+    }
+
+    record PackageUserKey(String app) {
+        static PackageUserKey fromNotification(StatusBarNotification n) {
+            return new PackageUserKey(n.app);
+        }
+    }
+
+    record NotificationKeyData(String key) {
+        static NotificationKeyData fromNotification(StatusBarNotification n) {
+            return new NotificationKeyData(n.key);
+        }
+    }
+
+    record DotInfo(Set<NotificationKeyData> keys) {
+        Set<NotificationKeyData> getNotificationKeys() { return keys; }
+        int getNotificationCount() { return keys.size(); }
+
+        static class Builder {
+            final Set<NotificationKeyData> keys;
+
+            Builder(DotInfo info) {
+                keys = info == null ? new HashSet<>() : new HashSet<>(info.keys);
+            }
+
+            boolean addOrUpdateNotificationKey(NotificationKeyData key) { return keys.add(key); }
+            boolean removeNotificationKey(NotificationKeyData key) { return keys.remove(key); }
+            DotInfo build() { return new DotInfo(Set.copyOf(keys)); }
+        }
+    }
+
+    static class LauncherComponentProvider {
+        static NotificationRepository get(Object context) { return new NotificationRepository(); }
+    }
+
+    static final List<String> dotUpdates = new ArrayList<>();
+
+    static class NotificationRepository {
+        NotificationRepository getNotificationRepository() { return this; }
+        void dispatchUpdate(Map<PackageUserKey, DotInfo> dots, Predicate<PackageUserKey> updated) {
+            Map<String, List<String>> values = new TreeMap<>();
+            for (var entry : dots.entrySet()) {
+                values.put(entry.getKey().app, entry.getValue().keys().stream()
+                        .map(NotificationKeyData::key).sorted().toList());
+            }
+            List<String> updatedApps = List.of("chat", "mail").stream()
+                    .filter(app -> updated.test(new PackageUserKey(app))).toList();
+            dotUpdates.add(values + " changed=" + updatedApps);
+        }
+    }
+
+    // NOTIFICATION_LISTENER_CLASS
+    // NOTIFICATION_GROUP_CLASS
+
+    static void post(NotificationListener listener, StatusBarNotification notification) {
+        listener.active.put(notification.key, notification);
+        listener.onNotificationPosted(notification);
+        drain();
+    }
+
+    static void drain() { handlers.forEach(Handler::drain); }
+
+    static void rank(NotificationListener listener, Map<String, Boolean> badgeSettings) {
+        listener.currentRanking = new RankingMap(badgeSettings);
+        listener.onNotificationRankingUpdate(listener.currentRanking);
+        drain();
+    }
+
+    public static void main(String[] args) {
+        var listener = new NotificationListener();
+        var email = new StatusBarNotification("email", "mail", null, new Notification(0));
+        var chat = new StatusBarNotification("chat", "chat", "first", new Notification(0));
+        var chatRegrouped = new StatusBarNotification("chat", "chat", "second", chat.notification);
+        var summary = new StatusBarNotification("summary", "chat", "second",
+                new Notification(Notification.FLAG_GROUP_SUMMARY));
+
+        listener.active.put(email.key, email);
+        listener.currentRanking = new RankingMap(Map.of("email", true, "chat", true, "summary", true));
+        listener.onListenerConnected();
+        drain();
+        post(listener, chat);
+        post(listener, summary);
+
+        listener.active.put(chat.key, chatRegrouped);
+        rank(listener, Map.of("email", true, "chat", true, "summary", true));
+        rank(listener, Map.of("email", true, "chat", false, "summary", true));
+        post(listener, chatRegrouped);
+        rank(listener, Map.of("email", true, "chat", true, "summary", true));
+        post(listener, chatRegrouped);
+
+        listener.active.remove(chat.key);
+        listener.onNotificationRemoved(chatRegrouped);
+        drain();
+        listener.onListenerDisconnected();
+        drain();
+        listener.onListenerConnected();
+        drain();
+
+        dotUpdates.forEach(System.out::println);
+        System.out.println("full=" + Collections.frequency(listener.requests, "full"));
+        System.out.println("keyed=" + Collections.frequency(listener.requests, "keyed"));
+    }
+}

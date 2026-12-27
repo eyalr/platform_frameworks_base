@@ -1,0 +1,17 @@
+--- a/apex/jobscheduler/service/java/com/android/server/alarm/LazyAlarmStore.java
++++ b/apex/jobscheduler/service/java/com/android/server/alarm/LazyAlarmStore.java
+@@ -195,8 +195,12 @@
+             pending.remove(i);
+             toSend.add(pendingAlarm);
+         }
+-        // Perhaps some alarms could not be sent right now. Adding them back for later.
+-        addAll(pending);
++        if (!pending.isEmpty()) {
++            // Deferred alarms are due, so they follow every alarm left in mAlarms.
++            // A stable sort preserves the order of deferred alarms with equal trigger times.
++            pending.sort(sDecreasingTimeOrder);
++            mAlarms.addAll(pending);
++        }
+         return toSend;
+     }
+ 
