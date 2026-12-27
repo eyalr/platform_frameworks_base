@@ -1,0 +1,520 @@
+diff --git a/core/java/android/view/View.java b/core/java/android/view/View.java
+index a250d4945bfed7f0f0ec81b83441ffcb589a786a..743e110c1536439c7f200dd6be2efbc93bea1ede 100644
+--- a/core/java/android/view/View.java
++++ b/core/java/android/view/View.java
+@@ -24297,6 +24297,14 @@ public class View implements Drawable.Callback, KeyEvent.Callback,
+         return !(mAttachInfo == null || mAttachInfo.mThreadedRenderer == null);
+     }
+ 
++    /**
++     * Returns whether this canvas records this view's own display list.
++     * @hide
++     */
++    protected final boolean isRecordingOwnDisplayList(@NonNull RecordingCanvas canvas) {
++        return canvas.mNode == mRenderNode;
++    }
++
+     /**
+      * Gets the RenderNode for the view, and updates its DisplayList (if needed and supported)
+      * @hide
+diff --git a/core/java/android/widget/EdgeEffect.java b/core/java/android/widget/EdgeEffect.java
+index c110ab9560303925151a81aee018afc97a683d5e..208b520cae2d07b389aa22b225ada89b5e23c253 100644
+--- a/core/java/android/widget/EdgeEffect.java
++++ b/core/java/android/widget/EdgeEffect.java
+@@ -298,6 +298,11 @@ public class EdgeEffect {
+         return mState == STATE_IDLE;
+     }
+ 
++    /** Returns whether this stretch is in a static pull state. */
++    final boolean isPullingStretch() {
++        return mState == STATE_PULL && getCurrentEdgeEffectBehavior() == TYPE_STRETCH;
++    }
++
+     /**
+      * Immediately finish the current animation.
+      * After this call {@link #isFinished()} will return true.
+diff --git a/core/java/android/widget/HorizontalScrollView.java b/core/java/android/widget/HorizontalScrollView.java
+index 0b99df323b0937f360936f4e313b67cd4a965ffb..e50d2997810e02e6f8fedf4d677c7ec969f83a87 100644
+--- a/core/java/android/widget/HorizontalScrollView.java
++++ b/core/java/android/widget/HorizontalScrollView.java
+@@ -25,6 +25,7 @@ import android.content.Context;
+ import android.content.res.Configuration;
+ import android.content.res.TypedArray;
+ import android.graphics.Canvas;
++import android.graphics.RecordingCanvas;
+ import android.graphics.Rect;
+ import android.os.Build;
+ import android.os.Bundle;
+@@ -185,6 +186,7 @@ public class HorizontalScrollView extends FrameLayout {
+     private static final int INVALID_POINTER = -1;
+ 
+     private SavedState mSavedState;
++    private boolean mRedrawStretchOnVisible;
+ 
+     public HorizontalScrollView(Context context) {
+         this(context, null);
+@@ -201,8 +203,12 @@ public class HorizontalScrollView extends FrameLayout {
+     public HorizontalScrollView(
+             Context context, AttributeSet attrs, int defStyleAttr, int defStyleRes) {
+         super(context, attrs, defStyleAttr, defStyleRes);
+-        mEdgeGlowLeft = new EdgeEffect(context, attrs);
+-        mEdgeGlowRight = new EdgeEffect(context, attrs);
++        final boolean canParkStretch = getClass() == HorizontalScrollView.class
++                && context.getApplicationInfo().targetSdkVersion > Build.VERSION_CODES.P;
++        mEdgeGlowLeft = canParkStretch ? new OwnedEdgeEffect(context, attrs)
++                : new EdgeEffect(context, attrs);
++        mEdgeGlowRight = canParkStretch ? new OwnedEdgeEffect(context, attrs)
++                : new EdgeEffect(context, attrs);
+         initScrollView();
+ 
+         final TypedArray a = context.obtainStyledAttributes(
+@@ -628,6 +634,9 @@ public class HorizontalScrollView extends FrameLayout {
+             case MotionEvent.ACTION_DOWN: {
+                 final int x = (int) ev.getX();
+                 if (!inChild((int) x, (int) ev.getY())) {
++                    if (mIsBeingDragged && stopHeldStretchObserving()) {
++                        postInvalidateOnAnimation();
++                    }
+                     mIsBeingDragged = false;
+                     recycleVelocityTracker();
+                     break;
+@@ -663,6 +672,9 @@ public class HorizontalScrollView extends FrameLayout {
+             case MotionEvent.ACTION_CANCEL:
+             case MotionEvent.ACTION_UP:
+                 /* Release the drag */
++                if (mIsBeingDragged && stopHeldStretchObserving()) {
++                    postInvalidateOnAnimation();
++                }
+                 mIsBeingDragged = false;
+                 mActivePointerId = INVALID_POINTER;
+                 if (mScroller.springBack(mScrollX, mScrollY, 0, getScrollRange(), 0, 0)) {
+@@ -891,19 +903,15 @@ public class HorizontalScrollView extends FrameLayout {
+ 
+                         if (newScrollX < 0) {
+                             if (canOverscroll) {
+-                                mEdgeGlowLeft.onPullDistance(-(float) newScrollX / getWidth(),
+-                                        0.5f);
+-                                mEdgeGlowLeft.onRelease();
+-                                invalidate();
++                                ScrollStretchEdgeEffect.pullAndRelease(this, mEdgeGlowLeft,
++                                        -(float) newScrollX / getWidth());
+                                 absorbed = true;
+                             }
+                             newScrollX = 0;
+                         } else if (newScrollX > range) {
+                             if (canOverscroll) {
+-                                mEdgeGlowRight.onPullDistance(
+-                                        (float) (newScrollX - range) / getWidth(), 0.5f);
+-                                mEdgeGlowRight.onRelease();
+-                                invalidate();
++                                ScrollStretchEdgeEffect.pullAndRelease(this, mEdgeGlowRight,
++                                        (float) (newScrollX - range) / getWidth());
+                                 absorbed = true;
+                             }
+                             newScrollX = range;
+@@ -1880,6 +1888,73 @@ public class HorizontalScrollView extends FrameLayout {
+         }
+     }
+ 
++    @Override
++    public void setOverScrollMode(int mode) {
++        super.setOverScrollMode(mode);
++        if (mode == OVER_SCROLL_NEVER && stopHeldStretchObserving()) {
++            postInvalidateOnAnimation();
++        }
++    }
++
++    @Override
++    public void onVisibilityAggregated(boolean isVisible) {
++        super.onVisibilityAggregated(isVisible);
++        if (!isVisible) {
++            mRedrawStretchOnVisible |= stopHeldStretchObserving();
++        } else if (mRedrawStretchOnVisible) {
++            mRedrawStretchOnVisible = false;
++            postInvalidateOnAnimation();
++        }
++    }
++
++    @Override
++    public void onViewRemoved(View child) {
++        super.onViewRemoved(child);
++        if (stopHeldStretchObserving()) {
++            postInvalidateOnAnimation();
++        }
++    }
++
++    @Override
++    protected void onChildVisibilityChanged(View child, int oldVisibility, int newVisibility) {
++        super.onChildVisibilityChanged(child, oldVisibility, newVisibility);
++        if (newVisibility != VISIBLE && stopHeldStretchObserving()) {
++            postInvalidateOnAnimation();
++        }
++    }
++
++    @Override
++    protected void onDetachedFromWindow() {
++        super.onDetachedFromWindow();
++        mRedrawStretchOnVisible |= stopHeldStretchObserving();
++    }
++
++    private boolean stopHeldStretchObserving() {
++        return ScrollStretchEdgeEffect.stopObserving(this, mEdgeGlowLeft, mEdgeGlowRight);
++    }
++
++    private final class OwnedEdgeEffect extends ScrollStretchEdgeEffect {
++        OwnedEdgeEffect(Context context, AttributeSet attrs) {
++            super(context, attrs);
++        }
++
++        @Override
++        View getOwner() {
++            return HorizontalScrollView.this;
++        }
++
++        @Override
++        boolean isDragging() {
++            return mIsBeingDragged && getChildCount() > 0
++                    && getChildAt(0).getVisibility() == VISIBLE;
++        }
++
++        @Override
++        boolean isRecordingOwner(RecordingCanvas canvas) {
++            return isRecordingOwnDisplayList(canvas);
++        }
++    }
++
+     private boolean shouldDisplayEdgeEffects() {
+         return getOverScrollMode() != OVER_SCROLL_NEVER;
+     }
+diff --git a/core/java/android/widget/ScrollStretchEdgeEffect.java b/core/java/android/widget/ScrollStretchEdgeEffect.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..81f3e3e298254a3e48e6b1fc9b06184f8937e5ee
+--- /dev/null
++++ b/core/java/android/widget/ScrollStretchEdgeEffect.java
+@@ -0,0 +1,158 @@
++/*
++ * Copyright (C) 2006 The Android Open Source Project
++ *
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *      http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++package android.widget;
++
++import android.animation.ValueAnimator;
++import android.content.Context;
++import android.graphics.Canvas;
++import android.graphics.RecordingCanvas;
++import android.util.AttributeSet;
++import android.view.View;
++
++/** EdgeEffect that can park an idle pull in its scroll view's retained display list. */
++abstract class ScrollStretchEdgeEffect extends EdgeEffect
++        implements ValueAnimator.DurationScaleChangeListener {
++    private boolean mPulledSinceDraw;
++    private boolean mWatchingScale;
++    private boolean mParked;
++
++    ScrollStretchEdgeEffect(Context context, AttributeSet attrs) {
++        super(context, attrs);
++    }
++
++    abstract View getOwner();
++    abstract boolean isDragging();
++    abstract boolean isRecordingOwner(RecordingCanvas canvas);
++
++    private static boolean stopObserving(View owner, EdgeEffect edge) {
++        return edge instanceof ScrollStretchEdgeEffect stretch && stretch.getOwner() == owner
++                && stretch.stopScaleObserver();
++    }
++
++    static boolean stopObserving(View owner, EdgeEffect first, EdgeEffect second) {
++        return stopObserving(owner, first) | stopObserving(owner, second);
++    }
++
++    static void pullAndRelease(View owner, EdgeEffect edge, float distance) {
++        // The wheel path already invalidates after the pull and release.
++        stopObserving(owner, edge);
++        edge.onPullDistance(distance, 0.5f);
++        edge.onRelease();
++        owner.invalidate();
++    }
++
++    @Override
++    public float onPullDistance(float deltaDistance, float displacement) {
++        final boolean catching = deltaDistance == 0 && !isPullingStretch();
++        final float consumed = super.onPullDistance(deltaDistance, displacement);
++        if (consumed != 0 || (catching && isPullingStretch())) {
++            mPulledSinceDraw = true;
++            if (deltaDistance < 0) {
++                // ScrollView may skip its normal edge invalidation when this pull
++                // consumes the entire delta or the remainder goes to a nested parent.
++                wakeParkedDraw();
++                if (mWatchingScale && isFinished()) {
++                    stopScaleObserver();
++                }
++            }
++        }
++        return consumed;
++    }
++
++    @Override
++    public void onRelease() {
++        super.onRelease();
++        resumeParkedDraw();
++    }
++
++    @Override
++    public void onAbsorb(int velocity) {
++        super.onAbsorb(velocity);
++        resumeParkedDraw();
++    }
++
++    @Override
++    public void finish() {
++        super.finish();
++        resumeParkedDraw();
++    }
++
++    @Override
++    public boolean draw(Canvas canvas) {
++        final boolean needsFrame = super.draw(canvas);
++        if (!(canvas instanceof RecordingCanvas recordingCanvas)
++                || !isRecordingOwner(recordingCanvas)) {
++            if (!needsFrame) {
++                resumeParkedDraw();
++            }
++            return needsFrame;
++        }
++
++        final boolean pulled = mPulledSinceDraw;
++        mPulledSinceDraw = false;
++        if (needsFrame && isDragging() && (!pulled || mWatchingScale)
++                && isPullingStretch()) {
++            if (pulled) {
++                // Keep the observer through touch jitter after a confirmed hold.
++                mParked = false;
++                return true;
++            }
++            if (!mWatchingScale) {
++                mWatchingScale = true;
++                ValueAnimator.registerDurationScaleChangeListener(this);
++                // A scale change may have raced with draw and observer registration.
++                if (!ValueAnimator.areAnimatorsEnabled()) {
++                    stopScaleObserver();
++                    return true;
++                }
++            }
++            mParked = true;
++            return false;
++        }
++        stopScaleObserver();
++        return needsFrame;
++    }
++
++    @Override
++    public void onChanged(float scale) {
++        if (scale == 0f) {
++            getOwner().postInvalidateOnAnimation();
++        }
++    }
++
++    private void wakeParkedDraw() {
++        if (mParked) {
++            mParked = false;
++            getOwner().postInvalidateOnAnimation();
++        }
++    }
++
++    private void resumeParkedDraw() {
++        wakeParkedDraw();
++        stopScaleObserver();
++    }
++
++    private boolean stopScaleObserver() {
++        mParked = false;
++        if (!mWatchingScale) {
++            return false;
++        }
++        ValueAnimator.unregisterDurationScaleChangeListener(this);
++        mWatchingScale = false;
++        return true;
++    }
++}
+diff --git a/core/java/android/widget/ScrollView.java b/core/java/android/widget/ScrollView.java
+index 25aa50c4361d9d109864eeb8c29c0544044d6951..e844acb7ae04ce2e1670e7179f534c30ee2f1a8a 100644
+--- a/core/java/android/widget/ScrollView.java
++++ b/core/java/android/widget/ScrollView.java
+@@ -28,6 +28,7 @@ import android.content.Context;
+ import android.content.res.Configuration;
+ import android.content.res.TypedArray;
+ import android.graphics.Canvas;
++import android.graphics.RecordingCanvas;
+ import android.graphics.Rect;
+ import android.os.Build;
+ import android.os.Build.VERSION_CODES;
+@@ -100,6 +101,8 @@ public class ScrollView extends FrameLayout {
+      */
+     private static final float FLING_DESTRETCH_FACTOR = 4f;
+ 
++    private boolean mRedrawStretchOnVisible;
++
+     // The view is currently not scrolling
+     private static final int SCROLL_STATE_NONE = 0;
+ 
+@@ -260,8 +263,14 @@ public class ScrollView extends FrameLayout {
+ 
+     public ScrollView(Context context, AttributeSet attrs, int defStyleAttr, int defStyleRes) {
+         super(context, attrs, defStyleAttr, defStyleRes);
+-        mEdgeGlowTop = new EdgeEffect(context, attrs);
+-        mEdgeGlowBottom = new EdgeEffect(context, attrs);
++        // Old apps can access the hidden edge fields. Preserve their original behavior,
++        // as well as draw scheduling for subclasses that may implement other effects.
++        final boolean canParkStretch = getClass() == ScrollView.class
++                && context.getApplicationInfo().targetSdkVersion > VERSION_CODES.P;
++        mEdgeGlowTop = canParkStretch ? new OwnedEdgeEffect(context, attrs)
++                : new EdgeEffect(context, attrs);
++        mEdgeGlowBottom = canParkStretch ? new OwnedEdgeEffect(context, attrs)
++                : new EdgeEffect(context, attrs);
+         initScrollView();
+ 
+         final TypedArray a = context.obtainStyledAttributes(
+@@ -739,6 +748,9 @@ public class ScrollView extends FrameLayout {
+             case MotionEvent.ACTION_DOWN: {
+                 final int y = (int) ev.getY();
+                 if (!inChild((int) ev.getX(), (int) y)) {
++                    if (mIsBeingDragged && stopHeldStretchObserving()) {
++                        postInvalidateOnAnimation();
++                    }
+                     mIsBeingDragged = false;
+                     recycleVelocityTracker();
+                     break;
+@@ -785,6 +797,9 @@ public class ScrollView extends FrameLayout {
+             case MotionEvent.ACTION_CANCEL:
+             case MotionEvent.ACTION_UP:
+                 /* Release the drag */
++                if (mIsBeingDragged && stopHeldStretchObserving()) {
++                    postInvalidateOnAnimation();
++                }
+                 mIsBeingDragged = false;
+                 mActivePointerId = INVALID_POINTER;
+                 recycleVelocityTracker();
+@@ -809,6 +824,14 @@ public class ScrollView extends FrameLayout {
+         return getOverScrollMode() != OVER_SCROLL_NEVER;
+     }
+ 
++    @Override
++    public void setOverScrollMode(int mode) {
++        super.setOverScrollMode(mode);
++        if (mode == OVER_SCROLL_NEVER && stopHeldStretchObserving()) {
++            postInvalidateOnAnimation();
++        }
++    }
++
+     @Override
+     public boolean onTouchEvent(MotionEvent ev) {
+         initVelocityTrackerIfNotExists();
+@@ -1053,19 +1076,16 @@ public class ScrollView extends FrameLayout {
+ 
+                     if (newScrollY < 0) {
+                         if (canOverscroll) {
+-                            mEdgeGlowTop.onPullDistance(-(float) newScrollY / getHeight(), 0.5f);
+-                            mEdgeGlowTop.onRelease();
+-                            invalidate();
++                            ScrollStretchEdgeEffect.pullAndRelease(this, mEdgeGlowTop,
++                                    -(float) newScrollY / getHeight());
+                             absorbed = true;
+                         }
+                         newScrollY = 0;
+                         hitLimit = true;
+                     } else if (newScrollY > range) {
+                         if (canOverscroll) {
+-                            mEdgeGlowBottom.onPullDistance(
+-                                    (float) (newScrollY - range) / getHeight(), 0.5f);
+-                            mEdgeGlowBottom.onRelease();
+-                            invalidate();
++                            ScrollStretchEdgeEffect.pullAndRelease(this, mEdgeGlowBottom,
++                                    (float) (newScrollY - range) / getHeight());
+                             absorbed = true;
+                         }
+                         newScrollY = range;
+@@ -1900,9 +1920,37 @@ public class ScrollView extends FrameLayout {
+         super.requestLayout();
+     }
+ 
++    @Override
++    public void onVisibilityAggregated(boolean isVisible) {
++        super.onVisibilityAggregated(isVisible);
++        if (!isVisible) {
++            mRedrawStretchOnVisible |= stopHeldStretchObserving();
++        } else if (mRedrawStretchOnVisible) {
++            mRedrawStretchOnVisible = false;
++            postInvalidateOnAnimation();
++        }
++    }
++
++    @Override
++    public void onViewRemoved(View child) {
++        super.onViewRemoved(child);
++        if (stopHeldStretchObserving()) {
++            postInvalidateOnAnimation();
++        }
++    }
++
++    @Override
++    protected void onChildVisibilityChanged(View child, int oldVisibility, int newVisibility) {
++        super.onChildVisibilityChanged(child, oldVisibility, newVisibility);
++        if (newVisibility != VISIBLE && stopHeldStretchObserving()) {
++            postInvalidateOnAnimation();
++        }
++    }
++
+     @Override
+     protected void onDetachedFromWindow() {
+         super.onDetachedFromWindow();
++        mRedrawStretchOnVisible |= stopHeldStretchObserving();
+ 
+         if (mScrollStrictSpan != null) {
+             mScrollStrictSpan.finish();
+@@ -2188,6 +2236,32 @@ public class ScrollView extends FrameLayout {
+         }
+     }
+ 
++    private boolean stopHeldStretchObserving() {
++        return ScrollStretchEdgeEffect.stopObserving(this, mEdgeGlowTop, mEdgeGlowBottom);
++    }
++
++    private final class OwnedEdgeEffect extends ScrollStretchEdgeEffect {
++        OwnedEdgeEffect(Context context, AttributeSet attrs) {
++            super(context, attrs);
++        }
++
++        @Override
++        View getOwner() {
++            return ScrollView.this;
++        }
++
++        @Override
++        boolean isDragging() {
++            return mIsBeingDragged && getChildCount() > 0
++                    && getChildAt(0).getVisibility() == VISIBLE;
++        }
++
++        @Override
++        boolean isRecordingOwner(RecordingCanvas canvas) {
++            return isRecordingOwnDisplayList(canvas);
++        }
++    }
++
+     private static int clamp(int n, int my, int child) {
+         if (my >= child || n < 0) {
+             /* my >= child is this case:

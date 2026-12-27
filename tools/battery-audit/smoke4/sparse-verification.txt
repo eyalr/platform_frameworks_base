@@ -1,0 +1,37 @@
+Local integration check used two synthetic Git repositories with exact staged source blobs and remapped commit IDs. No repositories were fetched.
+
+PASS published core/java/android/view/View.java 89cc773136c4f93cb12b66a3e8c65a1a68ea7cbc
+PASS published core/java/android/widget/EdgeEffect.java 939a72c19de7857aff8926a5e0cffd51dc1a34bb
+PASS published core/java/android/widget/HorizontalScrollView.java 70127882d272281f9b3e1a2f6b2ad83deb6978bc
+PASS published core/java/android/widget/ScrollStretchEdgeEffect.java 81f3e3e298254a3e48e6b1fc9b06184f8937e5ee
+PASS published core/java/android/widget/ScrollView.java 32000a9c71eafb09fa5078cad66ed8a45cc79811
+PASS published core/tests/coretests/src/android/widget/HeldStretchRecordingTest.java 25b279f74ea09396becc5353c4b15a4934cea820
+PASS pinned stock and perf patches apply and converge to identical blobs
+PASS complete stock draw and onTouchEvent retained on both axes
+PASS both candidates match stock on every-tick vector/spring state and control recordings
+PASS pinned stock and perf patches apply and converge to identical blobs
+PASS complete stock draw and onTouchEvent retained on both axes
+PASS both candidates match stock on every-tick vector/spring state and control recordings
+PASS published core/java/android/widget/Editor.java 2a89af909d89d1691bdd3b804acffa9e92c64c6b
+PASS published core/tests/coretests/src/android/widget/TextViewTest.java 2b874790a1ae097d560fc71ef253c8a2ffaf682d
+PASS published core/java/android/widget/AbsListView.java 62c2089a44b435462013f026e2aece9db8c0d188
+PASS published core/tests/coretests/src/android/widget/HeldListStretchRecordingTest.java 65d5c845499d461cb231507a8edb8c66840ca465
+PASS published src/com/android/launcher3/BubbleTextView.java 848aa3fcc30f6d79af3e5595de78fd3962035546
+PASS published src/com/android/launcher3/folder/FolderIcon.java bce2b333df7c0bbdfe0f3be5a8559e5e91faac16
+PASS original and patched Git blobs and git apply --check
+PASS bind, both no-op reversals, real reversal, visibility, subclass ownership, force-unhide, folder override, signed zero, cleanup, and 25,600 differential steps
+PASS published src/com/android/launcher3/views/RecyclerViewFastScroller.java 622271e8c8935e06312ca94044f95643c7c907ab
+PASS published tests/multivalentTests/src/com/android/launcher3/views/RecyclerViewFastScrollerTest.kt 4e0d156aca8e207bbfefc2ac27805ace075a0d2c
+PASS pinned patch, production test accessor only, no behavioral changes
+PASS directed quick release/real reversal/subclass checks and 51,200 differential steps.
+PASS published services/core/java/com/android/server/location/gnss/GnssLocationProvider.java 26ae7ac38aaa370d48429dbc0f59d5e9dd946de9
+PASS: 9 scenarios each for stock and patch, with wake-lock accounting
+PASS published apex/jobscheduler/service/java/com/android/server/job/controllers/ConnectivityController.java ef0ef4a702ea580be589412cf9fc1d9c3fdefce9
+PASS published services/tests/mockingservicestests/src/com/android/server/job/controllers/ConnectivityControllerTest.java d919a01a35897814569f56ab975abcdba71e12a7
+PASS published services/core/java/com/android/server/content/SyncManager.java 481e5b9606fc2d4b91c78d7cb72b90ac5b80d52d
+PASS published services/tests/servicestests/src/com/android/server/content/SyncManagerTest.java 7c2019b50baaeddd8fd546adff640ef6096c41ad
+# PASS behavioral comparisons
+PASS local sparse synthetic commit map for full host smoke
+PASS published core/java/android/view/View.java 89cc773136c4f93cb12b66a3e8c65a1a68ea7cbc
+PASS published core/java/android/widget/EdgeEffect.java 939a72c19de7857aff8926a5e0cffd51dc1a34bb
+PASS published source drift rejected
