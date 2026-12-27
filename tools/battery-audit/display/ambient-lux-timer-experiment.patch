@@ -1,0 +1,124 @@
+--- a/services/core/java/com/android/server/display/AutomaticBrightnessController.java
++++ b/services/core/java/com/android/server/display/AutomaticBrightnessController.java
+@@ -202,6 +202,9 @@
+ 
+     // True if mAmbientLux holds a valid value.
+     private boolean mAmbientLuxValid;
++    // Nominal sensor-clock deadlines for timer-only pruning of a held sample.
++    private long mDeferredAmbientLuxUpdateTime;
++    private long mDeferredAmbientLuxUpdatePeriod;
+ 
+     // The ambient light level threshold at which to brighten or darken the screen.
+     private float mAmbientBrighteningThreshold;
+@@ -392,6 +395,9 @@
+             mBrightnessMappingStrategyMap.valueAt(i).setLoggingEnabled(loggingEnabled);
+         }
+         mLoggingEnabled = loggingEnabled;
++        if (loggingEnabled) {
++            resumeDeferredAmbientLuxTimer();
++        }
+         return true;
+     }
+ 
+@@ -699,7 +705,13 @@
+     }
+ 
+     public long[] getLastSensorTimestamps() {
+-        return mAmbientLightRingBuffer.getAllTimestamps();
++        final long[] timestamps = mAmbientLightRingBuffer.getAllTimestamps();
++        if (mDeferredAmbientLuxUpdatePeriod > 0 && timestamps.length == 1) {
++            // Project the last nominal timer on the copy, leaving the filter history intact.
++            final long lastUpdate = lastDeferredAmbientLuxUpdate(mClock.getSensorEventScaleTime());
++            timestamps[0] = Math.max(timestamps[0], lastUpdate - mAmbientLightHorizonLong);
++        }
++        return timestamps;
+     }
+ 
+     private String configStateToString(int state) {
+@@ -737,6 +749,7 @@
+             mPreThresholdBrightness = PowerManager.BRIGHTNESS_INVALID_FLOAT;
+             mRecentLightSamples = 0;
+             mAmbientLightRingBuffer.clear();
++            mDeferredAmbientLuxUpdatePeriod = 0;
+             mCurrentLightSensorRate = -1;
+             mHandler.removeMessages(MSG_UPDATE_AMBIENT_LUX);
+             unregisterForegroundAppUpdater();
+@@ -748,6 +761,12 @@
+     private void handleLightSensorEvent(long time, float lux) {
+         Trace.traceCounter(Trace.TRACE_TAG_POWER, "ALS", (int) lux);
+         mHandler.removeMessages(MSG_UPDATE_AMBIENT_LUX);
++        if (mDeferredAmbientLuxUpdatePeriod > 0) {
++            // This may be a delayed reading: prune to the last nominal callback before
++            // processing its original sensor timestamp, as the recurring timer would have.
++            final long lastUpdate = lastDeferredAmbientLuxUpdate(mClock.getSensorEventScaleTime());
++            mAmbientLightRingBuffer.prune(lastUpdate - mAmbientLightHorizonLong);
++        }
+ 
+         if (mAmbientLightRingBuffer.size() == 0) {
+             // switch to using the steady-state sample rate after grabbing the initial light sample
+@@ -911,6 +930,7 @@
+     }
+ 
+     private void updateAmbientLux(long time) {
++        mDeferredAmbientLuxUpdatePeriod = 0;
+         // If the light sensor was just turned on then immediately update our initial
+         // estimate of the current ambient light level.
+         if (!mAmbientLuxValid) {
+@@ -978,6 +998,19 @@
+         // weighted ambient lux or not.
+         nextTransitionTime =
+                 nextTransitionTime > time ? nextTransitionTime : time + mNormalLightSensorRate;
++        // A single sample held at the long horizon has the same relative weight at each
++        // later timer update. Both estimates must be strictly inside hysteresis.
++        if (!mLoggingEnabled && nextBrightenTransition > time && nextDarkenTransition > time
++                && mAmbientLightHorizonShort <= mAmbientLightHorizonLong
++                && mAmbientLightRingBuffer.size() == 1
++                && mAmbientLightRingBuffer.getTime(0) == time - mAmbientLightHorizonLong
++                && isAmbientLuxWithinThresholds(mAmbientLightRingBuffer.getLux(0))
++                && isAmbientLuxWithinThresholds(mFastAmbientLux)
++                && isAmbientLuxWithinThresholds(mSlowAmbientLux)) {
++            mDeferredAmbientLuxUpdateTime = nextTransitionTime;
++            mDeferredAmbientLuxUpdatePeriod = nextTransitionTime - time;
++            return;
++        }
+         if (mLoggingEnabled) {
+             Slog.d(TAG, "updateAmbientLux: Scheduling ambient lux update for " +
+                     nextTransitionTime + TimeUtils.formatUptime(nextTransitionTime));
+@@ -988,6 +1021,29 @@
+         // accounting for the time when android was sleeping)
+         mHandler.sendEmptyMessageAtTime(MSG_UPDATE_AMBIENT_LUX,
+                 convertToUptime(nextTransitionTime));
++    }
++
++    private boolean isAmbientLuxWithinThresholds(float lux) {
++        return lux > mAmbientDarkeningThreshold && lux < mAmbientBrighteningThreshold;
++    }
++
++    private long lastDeferredAmbientLuxUpdate(long time) {
++        if (time < mDeferredAmbientLuxUpdateTime) {
++            return mDeferredAmbientLuxUpdateTime - mDeferredAmbientLuxUpdatePeriod;
++        }
++        // Use nominal deadlines. Actual handler dispatch may be late, including after suspend.
++        return time - (time - mDeferredAmbientLuxUpdateTime) % mDeferredAmbientLuxUpdatePeriod;
++    }
++
++    private void resumeDeferredAmbientLuxTimer() {
++        if (mDeferredAmbientLuxUpdatePeriod == 0) {
++            return;
++        }
++        final long lastUpdate = lastDeferredAmbientLuxUpdate(mClock.getSensorEventScaleTime());
++        mAmbientLightRingBuffer.prune(lastUpdate - mAmbientLightHorizonLong);
++        final long nextUpdate = lastUpdate + mDeferredAmbientLuxUpdatePeriod;
++        mDeferredAmbientLuxUpdatePeriod = 0;
++        mHandler.sendEmptyMessageAtTime(MSG_UPDATE_AMBIENT_LUX, convertToUptime(nextUpdate));
+     }
+ 
+     private long convertToUptime(long time) {
+@@ -1231,6 +1287,7 @@
+         if (mCurrentBrightnessMapper.getMode() == mode) {
+             return;
+         }
++        resumeDeferredAmbientLuxTimer();
+         Slog.i(TAG, "Switching to mode " + autoBrightnessModeToString(mode));
+         if (mode == AUTO_BRIGHTNESS_MODE_IDLE
+                 || mCurrentBrightnessMapper.getMode() == AUTO_BRIGHTNESS_MODE_IDLE) {

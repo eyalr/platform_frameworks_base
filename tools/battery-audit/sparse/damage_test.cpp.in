@@ -1,0 +1,225 @@
+#include "Frame.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <iostream>
+#include <random>
+#include <vector>
+
+#define ALOGW(...) do {} while (false)
+#define RECT_STRING ""
+#define SK_RECT_ARGS(...)
+
+struct SkIRect {
+    int fLeft, fTop, fRight, fBottom;
+};
+
+struct SkRect {
+    float fLeft = 0, fTop = 0, fRight = 0, fBottom = 0;
+
+    bool isEmpty() const { return !(fLeft < fRight && fTop < fBottom); }
+    bool isFinite() const {
+        return std::isfinite(fLeft) && std::isfinite(fTop) &&
+                std::isfinite(fRight) && std::isfinite(fBottom);
+    }
+
+    void setEmpty() { *this = {}; }
+    void setIWH(int w, int h) { *this = MakeIWH(w, h); }
+    static SkRect MakeIWH(int w, int h) { return {0, 0, float(w), float(h)}; }
+
+    bool intersect(const SkRect& other) {
+        const SkRect overlap{std::max(fLeft, other.fLeft), std::max(fTop, other.fTop),
+                             std::min(fRight, other.fRight), std::min(fBottom, other.fBottom)};
+        if (isEmpty() || other.isEmpty() || overlap.isEmpty()) return false;
+        *this = overlap;
+        return true;
+    }
+
+    void join(const SkRect& other) {
+        if (other.isEmpty()) return;
+        if (isEmpty()) {
+            *this = other;
+        } else {
+            fLeft = std::min(fLeft, other.fLeft);
+            fTop = std::min(fTop, other.fTop);
+            fRight = std::max(fRight, other.fRight);
+            fBottom = std::max(fBottom, other.fBottom);
+        }
+    }
+
+    SkIRect roundOut() const {
+        return {int(std::floor(fLeft)), int(std::floor(fTop)),
+                int(std::ceil(fRight)), int(std::ceil(fBottom))};
+    }
+};
+
+namespace android::uirenderer::renderthread {
+
+struct CanvasContext {
+    int mLastFrameWidth = 64;
+    int mLastFrameHeight = 64;
+    bool mHaveNewSurface = false;
+    struct Swap { SkRect damage; };
+    std::vector<Swap> mSwapHistory;
+    struct Profiler {
+        void unionDirty(SkRect*) {}
+    };
+    Profiler profiler() { return {}; }
+    SkRect computeDirtyRect(const Frame&, SkRect*);
+};
+
+@COMPUTE_DIRTY_RECT@
+
+void require(bool condition, const char* message) {
+    if (!condition) {
+        std::cerr << message << '\n';
+        std::exit(1);
+    }
+}
+
+struct Case {
+    int age;
+    SkRect current;
+    std::vector<CanvasContext::Swap> history;
+    bool newSurface = false;
+    bool resize = false;
+};
+
+std::uint64_t checksum = 0;
+
+void mix(SkRect rect) {
+    for (float side : {rect.fLeft, rect.fTop, rect.fRight, rect.fBottom}) {
+        checksum = checksum * 31337 + std::uint64_t(4 * side + 5000);
+    }
+}
+
+#if defined(HWUI_ENABLE_SPARSE_DAMAGE_TRACE) && HWUI_ENABLE_SPARSE_DAMAGE_TRACE
+using Status = SparseDamageTrace::Status;
+std::array<int, 4> statusCounts{};
+
+
+int64_t exactPixels(const std::vector<SkRect>& contribution) {
+    int count = 0;
+    for (int y = 0; y < 64; ++y) {
+        for (int x = 0; x < 64; ++x) {
+            for (const SkRect& rect : contribution) {
+                if (rect.isEmpty()) continue;
+                const SkIRect r = rect.roundOut();
+                if (x >= r.fLeft && x < r.fRight && y >= r.fTop && y < r.fBottom) {
+                    ++count;
+                    break;
+                }
+            }
+        }
+    }
+    return count;
+}
+#endif
+
+void execute(const Case& c, const char* name = nullptr, int expectedStatus = -1,
+             int64_t expectedCoverage = -1) {
+    CanvasContext context;
+    context.mHaveNewSurface = c.newSurface;
+    context.mLastFrameWidth = c.resize ? 63 : 64;
+    context.mSwapHistory = c.history;
+    Frame frame(64, 64, c.age);
+#if defined(HWUI_ENABLE_SPARSE_DAMAGE_TRACE) && HWUI_ENABLE_SPARSE_DAMAGE_TRACE
+    frame.sparseDamageTrace().enable();
+#endif
+    SkRect dirty = c.current;
+    const SkRect windowDirty = context.computeDirtyRect(frame, &dirty);
+    mix(windowDirty);
+    mix(dirty);
+
+#if defined(HWUI_ENABLE_SPARSE_DAMAGE_TRACE) && HWUI_ENABLE_SPARSE_DAMAGE_TRACE
+    SkRect visible = dirty;
+    require(visible.intersect(SkRect::MakeIWH(64, 64)), "dirty must intersect frame");
+    const SkIRect bounds = visible.roundOut();
+    auto estimate = frame.sparseDamageTrace().estimate(
+            {bounds.fLeft, bounds.fTop, bounds.fRight, bounds.fBottom});
+    ++statusCounts[static_cast<int>(estimate.status)];
+    if (expectedStatus >= 0) {
+        require(static_cast<int>(estimate.status) == expectedStatus, "unexpected scenario fallback");
+    }
+    if (expectedCoverage >= 0) {
+        require(estimate.bounded == expectedCoverage, "unexpected scenario coverage");
+    }
+    require(estimate.bounded <= estimate.baseline, "estimated region exceeds baseline");
+    if (estimate.status == Status::Measured) {
+        std::vector<SkRect> contribution{windowDirty};
+        for (int i = 1; i < c.age; ++i) {
+            contribution.push_back(c.history[c.history.size() - i].damage);
+        }
+        require(exactPixels(contribution) == estimate.bounded, "bounded covered pixels differ");
+        require(estimate.rectCount > 0 && estimate.rectCount <= 4, "invalid rectangle count");
+    } else {
+        require(estimate.bounded == estimate.baseline && estimate.rectCount == 0,
+                "fallback reports unsupported savings");
+    }
+    if (name) {
+        std::cout << name << ',' << c.age << ',' << estimate.baseline << ',' << estimate.bounded
+                  << ',' << estimate.rectCount << ',' << static_cast<int>(estimate.status) << '\n';
+    }
+#else
+    (void)name;
+    (void)expectedStatus;
+    (void)expectedCoverage;
+#endif
+}
+
+int mainImpl() {
+    constexpr SkRect a{1, 1, 4, 4};
+    constexpr SkRect b{50, 40, 58, 55};
+    constexpr SkRect c{21, 19, 25, 25};
+    constexpr SkRect d{15, 4, 18, 7};
+    constexpr SkRect e{10, 60, 15, 64};
+#if defined(HWUI_ENABLE_SPARSE_DAMAGE_TRACE) && HWUI_ENABLE_SPARSE_DAMAGE_TRACE
+    std::cout << "case,age,baseline_pixels,bounded_pixels,rectangles,status\n";
+#endif
+    execute({1, a, {}}, "single_current", 0, 9);
+    execute({2, a, {{a}, {b}}}, "distant_history_2", 0, 129);
+    execute({3, a, {{a}, {b}, {c}}}, "distant_history_3", 0, 153);
+    execute({0, a, {{b}, {c}}}, "invalid_age_zero", 1, 4096);
+    execute({3, a, {{b}}}, "insufficient_history", 1, 4096);
+    execute({2, a, {{a}, {b}}, true}, "new_surface", 1, 4096);
+    execute({2, a, {{a}, {b}}, false, true}, "viewport_resize", 1, 4096);
+    execute({1, {}, {}}, "empty_damage", 1, 4096);
+    execute({1, {-8, -8, -4, -4}, {}}, "offscreen_damage", 1, 4096);
+    const float sentinel = float(INT32_MAX);
+    execute({2, a, {{b}, {{0, 0, sentinel, sentinel}}}}, "failed_swap_history_sentinel", 3, 4096);
+    execute({5, a, {{a}, {b}, {c}, {d}, {e}}}, "capacity_overflow", 2, 3591);
+    execute({4, a, {{b}, {b}, {a}, {a}}}, "duplicate_history", 0, 129);
+    execute({2, {1.75, 1.25, 4.5, 4.25}, {{b}, {{3.5, 4.5, 10.75, 11.25}}}},
+            "overlap_with_rounding", 0, 78);
+
+    std::mt19937 rng(923899);
+    auto randomRect = [&]() {
+        const float x = float(rng() % 255) / 4;
+        const float y = float(rng() % 255) / 4;
+        return SkRect{x, y, std::min(x + float(rng() % 90) / 4, 64.0f),
+                      std::min(y + float(rng() % 90) / 4, 64.0f)};
+    };
+    for (int i = 0; i < 16000; ++i) {
+        Case random{int(rng() % 10), randomRect(), {}, rng() % 17 == 0, rng() % 71 == 0};
+        const int history = int(rng() % 9);
+        for (int j = 0; j < history; ++j) random.history.push_back({randomRect()});
+        execute(random);
+    }
+#if defined(HWUI_ENABLE_SPARSE_DAMAGE_TRACE) && HWUI_ENABLE_SPARSE_DAMAGE_TRACE
+    for (int count : statusCounts) require(count > 0, "untested estimate status");
+    std::cerr << "Estimate status counts:";
+    for (int count : statusCounts) std::cerr << ' ' << count;
+    std::cerr << '\n';
+#endif
+    std::cout << "cases,16013\nframe_bytes," << sizeof(Frame)
+              << "\nstock_checksum," << checksum << '\n';
+    return 0;
+}
+
+}  // namespace android::uirenderer::renderthread
+
+int main() {
+    return android::uirenderer::renderthread::mainImpl();
+}

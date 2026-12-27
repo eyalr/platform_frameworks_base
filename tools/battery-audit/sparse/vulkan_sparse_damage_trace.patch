@@ -1,0 +1,260 @@
+diff --git a/libs/hwui/renderthread/Frame.h b/libs/hwui/renderthread/Frame.h
+--- a/libs/hwui/renderthread/Frame.h
++++ b/libs/hwui/renderthread/Frame.h
+@@ -18,6 +18,10 @@
+ 
+ #include <stdint.h>
+ 
++#if defined(HWUI_ENABLE_SPARSE_DAMAGE_TRACE) && HWUI_ENABLE_SPARSE_DAMAGE_TRACE
++#include "SparseDamageTrace.h"
++#endif
++
+ struct SkRect;
+ typedef void* EGLSurface;
+ 
+@@ -37,6 +41,11 @@
+     // for what this means
+     int32_t bufferAge() const { return mBufferAge; }
+ 
++#if defined(HWUI_ENABLE_SPARSE_DAMAGE_TRACE) && HWUI_ENABLE_SPARSE_DAMAGE_TRACE
++    // Diagnostic metadata populated during damage calculation.
++    SparseDamageTrace& sparseDamageTrace() const { return mSparseDamageTrace; }
++#endif
++
+ private:
+     Frame() {}
+     friend class EglManager;
+@@ -44,6 +53,9 @@
+     int32_t mWidth;
+     int32_t mHeight;
+     int32_t mBufferAge;
++#if defined(HWUI_ENABLE_SPARSE_DAMAGE_TRACE) && HWUI_ENABLE_SPARSE_DAMAGE_TRACE
++    mutable SparseDamageTrace mSparseDamageTrace;
++#endif
+ 
+     EGLSurface mSurface;
+ 
+diff --git a/libs/hwui/renderthread/SparseDamageTrace.h b/libs/hwui/renderthread/SparseDamageTrace.h
+new file mode 100644
+--- /dev/null
++++ b/libs/hwui/renderthread/SparseDamageTrace.h
+@@ -0,0 +1,104 @@
++#pragma once
++
++#include <algorithm>
++#include <array>
++#include <cstdint>
++
++namespace android::uirenderer::renderthread {
++
++// Models only already-rounded damage on the window back buffer. This probe
++// has no renderer policy and is compiled out in normal builds.
++class SparseDamageTrace {
++public:
++    static constexpr int kCapacity = 4;
++    static constexpr int kMaxExtent = 32768;
++
++    enum class Status { Measured = 0, FullFallback = 1, CapacityFallback = 2, Invalid = 3 };
++
++    struct Rect {
++        int left;
++        int top;
++        int right;
++        int bottom;
++
++        bool empty() const { return left >= right || top >= bottom; }
++
++        bool contains(const Rect& other) const {
++            return left <= other.left && top <= other.top && right >= other.right &&
++                    bottom >= other.bottom;
++        }
++
++        int64_t area() const {
++            return empty() ? 0 : int64_t(right - left) * (bottom - top);
++        }
++    };
++
++    struct Estimate {
++        int64_t baseline;
++        int64_t bounded;
++        int rectCount;
++        Status status;
++    };
++
++    bool enabled() const { return mEnabled; }
++    void enable() { mEnabled = true; }
++    bool collecting() const { return mEnabled && mStatus == Status::Measured; }
++
++    void fallback(Status status) {
++        if (mEnabled) mStatus = status;
++    }
++
++    void add(Rect rect) {
++        if (!collecting() || rect.empty()) return;
++
++        for (int i = 0; i < mCount; ++i) {
++            if (mRects[i].contains(rect)) return;
++        }
++        int remaining = 0;
++        for (int i = 0; i < mCount; ++i) {
++            if (!rect.contains(mRects[i])) mRects[remaining++] = mRects[i];
++        }
++        if (remaining == kCapacity) {
++            fallback(Status::CapacityFallback);
++            return;
++        }
++        mRects[remaining++] = rect;
++        mCount = remaining;
++    }
++
++    Estimate estimate(Rect baseline) const {
++        const int64_t stockArea = baseline.area();
++        if (mStatus != Status::Measured) return {stockArea, stockArea, 0, mStatus};
++        if (!mCount) return {stockArea, stockArea, 0, Status::Invalid};
++        for (int i = 0; i < mCount; ++i) {
++            if (!baseline.contains(mRects[i])) return {stockArea, stockArea, 0, Status::Invalid};
++        }
++
++        // Inclusion-exclusion visits at most 15 nonempty subsets, with a
++        // 64-bit accumulator ample for four rectangles in kMaxExtent.
++        int64_t area = 0;
++        for (int subset = 1; subset < (1 << mCount); ++subset) {
++            Rect overlap = baseline;
++            int sign = -1;
++            for (int i = 0; i < mCount; ++i) {
++                if ((subset & (1 << i)) == 0) continue;
++                const Rect& rect = mRects[i];
++                overlap.left = std::max(overlap.left, rect.left);
++                overlap.top = std::max(overlap.top, rect.top);
++                overlap.right = std::min(overlap.right, rect.right);
++                overlap.bottom = std::min(overlap.bottom, rect.bottom);
++                sign = -sign;
++            }
++            area += sign * overlap.area();
++        }
++        return {stockArea, area, mCount, Status::Measured};
++    }
++
++private:
++    std::array<Rect, kCapacity> mRects{};
++    int mCount = 0;
++    Status mStatus = Status::Measured;
++    bool mEnabled = false;
++};
++
++}  // namespace android::uirenderer::renderthread
+diff --git a/libs/hwui/renderthread/CanvasContext.cpp b/libs/hwui/renderthread/CanvasContext.cpp
+--- a/libs/hwui/renderthread/CanvasContext.cpp
++++ b/libs/hwui/renderthread/CanvasContext.cpp
+@@ -1288,6 +1288,21 @@
+     return width != mLastFrameWidth || height != mLastFrameHeight;
+ }
+ 
++#if defined(HWUI_ENABLE_SPARSE_DAMAGE_TRACE) && HWUI_ENABLE_SPARSE_DAMAGE_TRACE
++static void traceDamageRect(const Frame& frame, const SkRect& damage) {
++    auto& trace = frame.sparseDamageTrace();
++    if (!trace.collecting()) return;
++    if (!damage.isFinite() || damage.fLeft < 0 || damage.fTop < 0 ||
++        damage.fRight > frame.width() || damage.fBottom > frame.height()) {
++        trace.fallback(SparseDamageTrace::Status::Invalid);
++        return;
++    }
++    if (damage.isEmpty()) return;
++    const SkIRect rounded = damage.roundOut();
++    trace.add({rounded.fLeft, rounded.fTop, rounded.fRight, rounded.fBottom});
++}
++#endif
++
+ SkRect CanvasContext::computeDirtyRect(const Frame& frame, SkRect* dirty) {
+     if (frame.width() != mLastFrameWidth || frame.height() != mLastFrameHeight) {
+         // can't rely on prior content of window if viewport size changes
+@@ -1308,6 +1323,9 @@
+ 
+     if (dirty->isEmpty()) {
+         dirty->setIWH(frame.width(), frame.height());
++#if defined(HWUI_ENABLE_SPARSE_DAMAGE_TRACE) && HWUI_ENABLE_SPARSE_DAMAGE_TRACE
++        frame.sparseDamageTrace().fallback(SparseDamageTrace::Status::FullFallback);
++#endif
+         return *dirty;
+     }
+ 
+@@ -1315,6 +1333,9 @@
+     // the area of the frame we need to repaint is potentially different, so
+     // stash the screen area for later
+     SkRect windowDirty(*dirty);
++#if defined(HWUI_ENABLE_SPARSE_DAMAGE_TRACE) && HWUI_ENABLE_SPARSE_DAMAGE_TRACE
++    traceDamageRect(frame, windowDirty);
++#endif
+ 
+     // If the buffer age is 0 we do a full-screen repaint (handled above)
+     // If the buffer age is 1 the buffer contents are the same as they were
+@@ -1325,13 +1346,20 @@
+             // We don't have enough history to handle this old of a buffer
+             // Just do a full-draw
+             dirty->setIWH(frame.width(), frame.height());
++#if defined(HWUI_ENABLE_SPARSE_DAMAGE_TRACE) && HWUI_ENABLE_SPARSE_DAMAGE_TRACE
++            frame.sparseDamageTrace().fallback(SparseDamageTrace::Status::FullFallback);
++#endif
+         } else {
+             // At this point we haven't yet added the latest frame
+             // to the damage history (happens below)
+             // So we need to damage
+             for (int i = mSwapHistory.size() - 1;
+                  i > ((int)mSwapHistory.size()) - frame.bufferAge(); i--) {
+-                dirty->join(mSwapHistory[i].damage);
++                const SkRect& historyDamage = mSwapHistory[i].damage;
++                dirty->join(historyDamage);
++#if defined(HWUI_ENABLE_SPARSE_DAMAGE_TRACE) && HWUI_ENABLE_SPARSE_DAMAGE_TRACE
++                traceDamageRect(frame, historyDamage);
++#endif
+             }
+         }
+     }
+diff --git a/libs/hwui/pipeline/skia/SkiaVulkanPipeline.cpp b/libs/hwui/pipeline/skia/SkiaVulkanPipeline.cpp
+--- a/libs/hwui/pipeline/skia/SkiaVulkanPipeline.cpp
++++ b/libs/hwui/pipeline/skia/SkiaVulkanPipeline.cpp
+@@ -68,7 +68,20 @@
+ 
+ Frame SkiaVulkanPipeline::getFrame() {
+     LOG_ALWAYS_FATAL_IF(mVkSurface == nullptr, "getFrame() called on a context with no surface!");
++#if defined(HWUI_ENABLE_SPARSE_DAMAGE_TRACE) && HWUI_ENABLE_SPARSE_DAMAGE_TRACE
++    Frame frame = vulkanManager().dequeueNextBuffer(mVkSurface);
++    if (ATRACE_ENABLED() && !mHardwareBuffer && frame.width() > 0 && frame.height() > 0 &&
++        frame.width() <= SparseDamageTrace::kMaxExtent &&
++        frame.height() <= SparseDamageTrace::kMaxExtent && !Properties::skpCaptureEnabled &&
++        !isCapturingSkp() && !Properties::debugOverdraw && !Properties::showDirtyRegions &&
++        Properties::getProfileType() == ProfileType::None &&
++        mVkSurface->getCurrentPreTransform().isIdentity()) {
++        frame.sparseDamageTrace().enable();
++    }
++    return frame;
++#else
+     return vulkanManager().dequeueNextBuffer(mVkSurface);
++#endif
+ }
+ 
+ IRenderPipeline::DrawResult SkiaVulkanPipeline::draw(
+@@ -91,6 +104,23 @@
+         return {false, -1, android::base::unique_fd{}};
+     }
+ 
++#if defined(HWUI_ENABLE_SPARSE_DAMAGE_TRACE) && HWUI_ENABLE_SPARSE_DAMAGE_TRACE
++    const SparseDamageTrace& sparse = frame.sparseDamageTrace();
++    if (sparse.enabled() && preTransform.isIdentity() && ATRACE_ENABLED()) {
++        SkRect visible = dirty;
++        if (visible.isFinite() && visible.intersect(SkRect::MakeIWH(frame.width(), frame.height()))) {
++            const SkIRect bounds = visible.roundOut();
++            const auto estimate = sparse.estimate({bounds.fLeft, bounds.fTop,
++                                                   bounds.fRight, bounds.fBottom});
++            ATRACE_FORMAT_INSTANT(
++                    "HWUI sparse damage age=%d base=%" PRId64 " bounded=%" PRId64
++                    " rects=%d status=%d",
++                    frame.bufferAge(), estimate.baseline, estimate.bounded, estimate.rectCount,
++                    static_cast<int>(estimate.status));
++        }
++    }
++#endif
++
+     // update the coordinates of the global light position based on surface rotation
+     SkPoint lightCenter = preTransform.mapPoint({lightGeometry.center.x, lightGeometry.center.y});
+     LightGeometry localGeometry = lightGeometry;

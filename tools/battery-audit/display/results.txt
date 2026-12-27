@@ -1,0 +1,18 @@
+scenario,stock_timer_callbacks,candidate_timer_callbacks,stock_display_updates,candidate_display_updates
+stable_30m_warmup_700ms,450,4,1,1
+tracker_timestamp_ms,stock=1886700,candidate_copy=1886700,candidate_internal=102700
+stable_then_idle_brighten_and_darken,459,11,2,2
+disable_and_reenable,464,13,3,3
+diagnostic_logging_rearms_timer,466,15,3,3
+zero_lux_at_threshold,10,10,1,1
+zero_debounce_then_brighten,60,60,3,3
+noisy_2000_events,3092,3084,960,960
+delayed_sensor_fast_lux,stock=134.123230,candidate=134.123230
+delayed_sensor_slow_lux,stock=134.123230,candidate=134.123230
+ideal_delayed_sensor,25,4,2,2
+ideal_out_of_order_sensor,26,4,2,2
+late_dispatch_fast_lux,stock=162.072418,candidate=134.123230
+late_dispatch_brightness_sequence_equal,true
+zero_debounce_late_dispatch_regression,59,59,42,42
+late_dispatch_brightness_counterexample,none_in_grid
+PASS: timer reductions measured; brightness and HBM callback sequences matched on asserted scenarios.
