@@ -82,6 +82,7 @@ import android.os.HandlerThread;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.Message;
+import android.os.PersistableBundle;
 import android.os.PowerManager;
 import android.os.Process;
 import android.os.RemoteCallback;
@@ -293,16 +294,25 @@ public class SyncManager {
     }
 
     private List<SyncOperation> getAllPendingSyncs() {
+        return getAllPendingSyncs(false /* excludePeriodic */, null /* matchingOperation */);
+    }
+
+    private List<SyncOperation> getAllPendingSyncs(boolean excludePeriodic,
+            @Nullable SyncOperation matchingOperation) {
         verifyJobScheduler();
         List<JobInfo> pendingJobs = mJobScheduler.getAllPendingJobs();
         final int numJobs = pendingJobs.size();
         final List<SyncOperation> pendingSyncs = new ArrayList<>(numJobs);
         for (int i = 0; i < numJobs; ++i) {
             final JobInfo job = pendingJobs.get(i);
-            SyncOperation op = SyncOperation.maybeCreateFromJobExtras(job.getExtras());
+            final PersistableBundle extras = job.getExtras();
+            final boolean filterPeriodic = excludePeriodic && job.isPeriodic();
+            final SyncOperation op = SyncOperation.maybeCreateFromJobExtras(
+                    extras, filterPeriodic, matchingOperation);
+            // A null result for a SyncManager job means it was intentionally filtered.
             if (op != null) {
                 pendingSyncs.add(op);
-            } else {
+            } else if (!SyncOperation.isSyncJob(extras)) {
                 Slog.wtf(TAG, "Non-sync job inside of SyncManager's namespace");
             }
         }
@@ -1639,7 +1649,8 @@ public class SyncManager {
     private void rescheduleSyncs(EndPoint target, String why, boolean preserveRunningAdapters) {
         mLogger.log("rescheduleSyncs() ep=", target, " why=", why);
 
-        List<SyncOperation> ops = getAllPendingSyncs();
+        List<SyncOperation> ops =
+                getAllPendingSyncs(true /* excludePeriodic */, null /* matchingOperation */);
         int count = 0;
         for (SyncOperation op: ops) {
             if (!op.isPeriodic && op.target.matchesSpec(target)
@@ -1776,7 +1787,8 @@ public class SyncManager {
             int duplicatesCount = 0;
             long now = SystemClock.elapsedRealtime();
             syncOperation.expectedRuntime = now + minDelay;
-            List<SyncOperation> pending = getAllPendingSyncs();
+            List<SyncOperation> pending =
+                    getAllPendingSyncs(true /* excludePeriodic */, syncOperation);
             SyncOperation syncToRun = syncOperation;
             for (SyncOperation op : pending) {
                 if (op.isPeriodic) {
@@ -1815,19 +1827,21 @@ public class SyncManager {
                 }
             }
 
-            // Cancel all other duplicate syncs.
-            for (SyncOperation op : pending) {
-                if (op.isPeriodic) {
-                    continue;
-                }
-                if (op.key.equals(syncOperation.key)) {
-                    if (op != syncToRun) {
-                        if (isLoggable) {
-                            Slog.v(TAG, "Cancelling duplicate sync " + op);
+            if (duplicatesCount != 0) {
+                // Cancel all other duplicate syncs.
+                for (SyncOperation op : pending) {
+                    if (op.isPeriodic) {
+                        continue;
+                    }
+                    if (op.key.equals(syncOperation.key)) {
+                        if (op != syncToRun) {
+                            if (isLoggable) {
+                                Slog.v(TAG, "Cancelling duplicate sync " + op);
+                            }
+                            inheritedSyncExemptionFlag =
+                                    Math.max(inheritedSyncExemptionFlag, op.syncExemptionFlag);
+                            cancelJob(op, "scheduleSyncOperationH-duplicate");
                         }
-                        inheritedSyncExemptionFlag =
-                                Math.max(inheritedSyncExemptionFlag, op.syncExemptionFlag);
-                        cancelJob(op, "scheduleSyncOperationH-duplicate");
                     }
                 }
             }

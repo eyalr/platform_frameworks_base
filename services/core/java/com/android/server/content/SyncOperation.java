@@ -20,6 +20,7 @@ import static android.text.TextUtils.trimToSize;
 
 import android.accounts.Account;
 import android.annotation.Hide;
+import android.annotation.Nullable;
 import android.app.job.JobInfo;
 import android.content.ContentResolver;
 import android.content.ContentResolver.SyncExemption;
@@ -29,6 +30,8 @@ import android.os.PersistableBundle;
 import android.os.SystemClock;
 import android.os.UserHandle;
 import android.util.Slog;
+
+import java.util.Objects;
 
 /**
  * Value type that represents a sync operation.
@@ -297,7 +300,18 @@ public class SyncOperation {
      * contain a valid sync operation.
      */
     static SyncOperation maybeCreateFromJobExtras(PersistableBundle jobExtras) {
-        if (jobExtras == null) {
+        return maybeCreateFromJobExtras(
+                jobExtras, false /* skipPeriodic */, null /* matchingOperation */);
+    }
+
+    // Distinguishes an intentionally filtered operation from a foreign job record.
+    static boolean isSyncJob(PersistableBundle jobExtras) {
+        return jobExtras != null && jobExtras.getBoolean("SyncManagerJob", false);
+    }
+
+    static SyncOperation maybeCreateFromJobExtras(PersistableBundle jobExtras,
+            boolean skipPeriodic, @Nullable SyncOperation matchingOperation) {
+        if (!isSyncJob(jobExtras)) {
             return null;
         }
         String accountName, accountType;
@@ -310,10 +324,6 @@ public class SyncOperation {
         boolean allowParallelSyncs, isPeriodic;
         long periodMillis, flexMillis;
         int syncExemptionFlag;
-
-        if (!jobExtras.getBoolean("SyncManagerJob", false)) {
-            return null;
-        }
 
         accountName = jobExtras.getString("accountName");
         accountType = jobExtras.getString("accountType");
@@ -348,15 +358,26 @@ public class SyncOperation {
         }
 
         Account account = new Account(accountName, accountType);
+        final int jobId = jobExtras.getInt("jobId");
+        final long expectedRuntime = jobExtras.getLong("expectedRuntime");
+        final int retries = jobExtras.getInt("retries");
+        final boolean downgraded = jobExtras.getBoolean("ejDowngradedToRegular");
+        if ((skipPeriodic && isPeriodic)
+                || (matchingOperation != null
+                        && !canMatchKey(matchingOperation, provider, account.name, userId))) {
+            // The payload has been read and account entries validated. The selected caller
+            // does not need an operation, its defensive extras copy, or its string key.
+            return null;
+        }
         SyncStorageEngine.EndPoint target =
                 new SyncStorageEngine.EndPoint(account, provider, userId);
         SyncOperation op = new SyncOperation(target, owningUid, owningPackage, reason, source,
                 extras, allowParallelSyncs, isPeriodic, initiatedBy, periodMillis, flexMillis,
                 syncExemptionFlag);
-        op.jobId = jobExtras.getInt("jobId");
-        op.expectedRuntime = jobExtras.getLong("expectedRuntime");
-        op.retries = jobExtras.getInt("retries");
-        op.scheduleEjAsRegularJob = jobExtras.getBoolean("ejDowngradedToRegular");
+        op.jobId = jobId;
+        op.expectedRuntime = expectedRuntime;
+        op.retries = retries;
+        op.scheduleEjAsRegularJob = downgraded;
         return op;
     }
 
@@ -397,16 +418,42 @@ public class SyncOperation {
         return JobInfo.BIAS_DEFAULT;
     }
 
+    private static final String KEY_PROVIDER = "provider: ";
+    private static final String KEY_ACCOUNT_NAME = " account {name=";
+    private static final String KEY_USER = ", user=";
+
+    private static boolean canMatchKey(SyncOperation requested, String provider,
+            String accountName, int userId) {
+        // Equal literal fields put the user ID at the same position in both keys.
+        if (Objects.equals(provider, requested.target.provider)
+                && accountName.equals(requested.target.account.name)) {
+            return userId == requested.target.userId;
+        }
+        return hasKeyPrefix(requested.key, provider, accountName);
+    }
+
+    private static boolean hasKeyPrefix(String key, String provider, String accountName) {
+        // Test a necessary literal prefix shared with toKey(). Field values can contain the
+        // delimiters, so this is only a rejection check and callers still compare full keys.
+        final String providerText = String.valueOf(provider);
+        final int providerEnd = KEY_PROVIDER.length() + providerText.length();
+        final int nameStart = providerEnd + KEY_ACCOUNT_NAME.length();
+        return key.startsWith(KEY_PROVIDER)
+                && key.startsWith(providerText, KEY_PROVIDER.length())
+                && key.startsWith(KEY_ACCOUNT_NAME, providerEnd)
+                && key.startsWith(accountName, nameStart)
+                && key.startsWith(KEY_USER, nameStart + accountName.length());
+    }
+
     private String toKey() {
         final Bundle extras = mImmutableExtras;
-        StringBuilder sb = new StringBuilder();
-        sb.append("provider: ").append(target.provider);
-        sb.append(" account {name=" + target.account.name
-                + ", user="
-                + target.userId
-                + ", type="
-                + target.account.type
-                + "}");
+        // Fixed labels occupy about 80 characters before authority and account fields.
+        // The usual capacities are 16, 34, 70 and 142. Skip the smaller backing arrays.
+        StringBuilder sb = new StringBuilder(142);
+        sb.append(KEY_PROVIDER).append(target.provider)
+                .append(KEY_ACCOUNT_NAME).append(target.account.name)
+                .append(KEY_USER).append(target.userId)
+                .append(", type=").append(target.account.type).append('}');
         sb.append(" isPeriodic: ").append(isPeriodic);
         sb.append(" period: ").append(periodMillis);
         sb.append(" flex: ").append(flexMillis);

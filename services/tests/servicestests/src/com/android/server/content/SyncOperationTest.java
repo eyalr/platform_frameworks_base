@@ -512,5 +512,70 @@ public class SyncOperationTest {
                 || result.contains("badKey:<error>"));
         assertFalse(result.endsWith(" ]"));
     }
+
+    @Test
+    public void testPeriodicFilteringReadsAndValidatesSerializedOperation() {
+        final SyncOperation periodic = new SyncOperation(
+                new SyncStorageEngine.EndPoint(mDummy, mAuthority, 0),
+                1000, "pkg", 0, 0, mEmpty, false /* allowParallelSyncs */,
+                true /* isPeriodic */, SyncOperation.NO_JOB_ID, 86_400_000L, 3_600_000L,
+                ContentResolver.SYNC_EXEMPTION_NONE);
+        final PersistableBundle extras = periodic.toJobInfoExtras();
+        assertTrue(SyncOperation.isSyncJob(extras));
+        assertTrue(SyncOperation.maybeCreateFromJobExtras(extras).isPeriodic);
+        assertNull(SyncOperation.maybeCreateFromJobExtras(extras, true, null));
+
+        extras.putBoolean("isPeriodic", false);
+        assertFalse(SyncOperation.maybeCreateFromJobExtras(extras, true, null).isPeriodic);
+
+        extras.putBoolean("isPeriodic", true);
+        extras.remove("accountName");
+        try {
+            SyncOperation.maybeCreateFromJobExtras(extras, true, null);
+            fail("An invalid account must still be rejected");
+        } catch (IllegalArgumentException expected) {
+            // The filtered parser still validates the payload.
+        }
+
+        extras.putBoolean("SyncManagerJob", false);
+        assertFalse(SyncOperation.isSyncJob(extras));
+        assertNull(SyncOperation.maybeCreateFromJobExtras(extras, true, null));
+    }
+
+    @Test
+    public void testDuplicatePrefixChecksLiteralProviderAndAccount() {
+        final SyncOperation requested = makeKeyPrefixOperation("provider", "a10");
+        assertNull(SyncOperation.maybeCreateFromJobExtras(
+                makeKeyPrefixOperation("provider", "a1").toJobInfoExtras(), false, requested));
+        assertNull(SyncOperation.maybeCreateFromJobExtras(
+                makeKeyPrefixOperation("provider2", "a10").toJobInfoExtras(), false, requested));
+        assertEquals(requested.key, SyncOperation.maybeCreateFromJobExtras(
+                requested.toJobInfoExtras(), false, requested).key);
+        final PersistableBundle otherProfile = requested.toJobInfoExtras();
+        otherProfile.putInt("userId", 10);
+        assertNull(SyncOperation.maybeCreateFromJobExtras(otherProfile, false, requested));
+
+        final SyncOperation delimiterInName =
+                makeKeyPrefixOperation("p", "x account {name=y");
+        final SyncOperation delimiterInProvider =
+                makeKeyPrefixOperation("p account {name=x", "y");
+        assertEquals(delimiterInName.key, delimiterInProvider.key);
+        assertEquals(delimiterInName.key, SyncOperation.maybeCreateFromJobExtras(
+                delimiterInProvider.toJobInfoExtras(), false, delimiterInName).key);
+
+        final SyncOperation nullProvider = makeKeyPrefixOperation(null, "name, user=4");
+        final SyncOperation textProvider = makeKeyPrefixOperation("null", "name, user=4");
+        assertEquals(nullProvider.key, textProvider.key);
+        assertEquals(nullProvider.key, SyncOperation.maybeCreateFromJobExtras(
+                textProvider.toJobInfoExtras(), false, nullProvider).key);
+    }
+
+    private SyncOperation makeKeyPrefixOperation(String provider, String account) {
+        return new SyncOperation(new SyncStorageEngine.EndPoint(
+                new Account(account, mDummy.type), provider, 0), 1000, "pkg", 0, 0, mEmpty,
+                false /* allowParallelSyncs */, false /* isPeriodic */, SyncOperation.NO_JOB_ID,
+                0L, 0L, ContentResolver.SYNC_EXEMPTION_NONE);
+    }
+
 }
 

@@ -46,7 +46,10 @@ import android.content.Context;
 import android.content.ISyncAdapter;
 import android.content.pm.UserInfo;
 import android.content.pm.UserProperties;
+import android.net.ConnectivityManager;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.SystemClock;
 import android.os.UserManager;
 import android.provider.ContactsContract;
 
@@ -143,6 +146,10 @@ public class SyncManagerTest extends TestCase {
         when(mJobSchedulerInternal.getPersistStats())
                 .thenReturn(new JobSchedulerInternal.JobStorePersistStats());
         mContext = spy(ApplicationProvider.getApplicationContext());
+        // Drive the reconnect fixture explicitly instead of receiving the sticky broadcast.
+        doReturn(null).when(mContext).registerReceiver(any(),
+                argThat(filter -> filter.hasAction(ConnectivityManager.CONNECTIVITY_ACTION)),
+                any(), any(Handler.class));
         when(mContext.getSystemService(Context.USER_SERVICE)).thenReturn(mUserManager);
         doNothing().when(mAccountManagerInternal).addOnAppPermissionChangeListener(any());
         mSyncManager = spy(new SyncManagerWithMockedServices(mContext, true,
@@ -338,8 +345,7 @@ public class SyncManagerTest extends TestCase {
         final SyncOperation periodic = makeReconnectOperation(103, "periodic", true);
 
         final JobScheduler defaultScheduler = mock(JobScheduler.class);
-        when(mContext.getSystemService(Context.JOB_SCHEDULER_SERVICE))
-                .thenReturn(defaultScheduler);
+        doReturn(defaultScheduler).when(mContext).getSystemService(Context.JOB_SCHEDULER_SERVICE);
         when(defaultScheduler.forNamespace("SyncManager")).thenReturn(mJobScheduler);
         when(defaultScheduler.getAllPendingJobs()).thenReturn(Collections.emptyList());
         when(mJobScheduler.getAllPendingJobs()).thenReturn(List.of(
@@ -395,9 +401,48 @@ public class SyncManagerTest extends TestCase {
         if (op.isPeriodic) {
             builder.setPeriodic(op.periodMillis, op.flexMillis);
         } else {
-            builder.setMinimumLatency(op.expectedRuntime);
+            builder.setMinimumLatency(30_000L);
         }
         return builder.build();
+    }
+
+    public void testDuplicateScanUsesSerializedFlagWhenJobInfoDisagrees() {
+        final SyncOperation requested = makeReconnectOperation(301, "same-authority", false);
+        final SyncOperation earlier = makeReconnectOperation(302, "same-authority", false);
+        earlier.expectedRuntime = 0;
+        final JobInfo misleadingPeriodic = new JobInfo.Builder(earlier.jobId,
+                new ComponentName(mContext, SyncJobService.class))
+                .setExtras(earlier.toJobInfoExtras())
+                .setPeriodic(86_400_000L, 3_600_000L)
+                .build();
+        mockPendingSyncJob(misleadingPeriodic);
+
+        mSyncManager.scheduleSyncOperationH(requested, 1);
+        verify(mJobScheduler, never()).scheduleAsPackage(any(), anyString(), anyInt(), anyString());
+        verify(mJobScheduler, never()).cancel(earlier.jobId);
+    }
+
+    public void testDuplicateScanRetainsExemptionFromReplacedOneShot() {
+        final SyncOperation requested = makeReconnectOperation(303, "same-authority", false);
+        final SyncOperation later = makeReconnectOperation(304, "same-authority", false);
+        later.expectedRuntime = SystemClock.elapsedRealtime() + 60_000L;
+        later.syncExemptionFlag = ContentResolver.SYNC_EXEMPTION_PROMOTE_BUCKET;
+        mockPendingSyncJob(makeReconnectJob(later));
+        when(mJobScheduler.scheduleAsPackage(any(), anyString(), anyInt(), anyString()))
+                .thenReturn(JobScheduler.RESULT_SUCCESS);
+
+        mSyncManager.scheduleSyncOperationH(requested, 0);
+        verify(mJobScheduler).cancel(later.jobId);
+        verify(mJobScheduler).scheduleAsPackage(any(), anyString(), anyInt(), anyString());
+        assertEquals(ContentResolver.SYNC_EXEMPTION_PROMOTE_BUCKET, requested.syncExemptionFlag);
+    }
+
+    private void mockPendingSyncJob(JobInfo job) {
+        final JobScheduler defaultScheduler = mock(JobScheduler.class);
+        doReturn(defaultScheduler).when(mContext).getSystemService(Context.JOB_SCHEDULER_SERVICE);
+        when(defaultScheduler.forNamespace("SyncManager")).thenReturn(mJobScheduler);
+        when(defaultScheduler.getAllPendingJobs()).thenReturn(Collections.emptyList());
+        when(mJobScheduler.getAllPendingJobs()).thenReturn(List.of(job));
     }
 
 }
