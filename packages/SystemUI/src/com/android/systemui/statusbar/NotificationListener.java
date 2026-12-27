@@ -40,10 +40,8 @@ import com.android.systemui.statusbar.phone.NotificationListenerWithPlugins;
 import com.android.systemui.util.time.SystemClock;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Deque;
 import java.util.List;
-import java.util.Objects;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.Executor;
 
@@ -202,8 +200,7 @@ public class NotificationListener extends NotificationListenerWithPlugins implem
     }
 
     private boolean isKeyInRankingMap(String key, RankingMap rankingMap) {
-        return Arrays.stream(rankingMap.getOrderedKeys()).filter(s -> Objects.equals(s, key))
-                .count() > 0;
+        return rankingMap.getRawRankingObject(key) != null;
     }
 
     /**
