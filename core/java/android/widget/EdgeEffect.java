@@ -300,10 +300,9 @@ public class EdgeEffect {
         return mState == STATE_IDLE;
     }
 
-    /** Returns whether the current stretch is held by a pull instead of animating. */
+    /** Returns whether this stretch is in a static pull state. */
     final boolean isPullingStretch() {
-        return mState == STATE_PULL && getClass() == EdgeEffect.class
-                && getCurrentEdgeEffectBehavior() == TYPE_STRETCH;
+        return mState == STATE_PULL && getCurrentEdgeEffectBehavior() == TYPE_STRETCH;
     }
 
     /**

@@ -24669,6 +24669,12 @@ public class View implements Drawable.Callback, KeyEvent.Callback,
         return !(mAttachInfo == null || mAttachInfo.mThreadedRenderer == null);
     }
 
+    /** Returns whether this canvas records this view's own display list. */
+    @Hide
+    protected final boolean isRecordingOwnDisplayList(@NonNull RecordingCanvas canvas) {
+        return canvas.mNode == mRenderNode;
+    }
+
     /**
      * Gets the RenderNode for the view, and updates its DisplayList (if needed and supported)
      */
