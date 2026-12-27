@@ -195,8 +195,12 @@ public class LazyAlarmStore implements AlarmStore {
             pending.remove(i);
             toSend.add(pendingAlarm);
         }
-        // Perhaps some alarms could not be sent right now. Adding them back for later.
-        addAll(pending);
+        if (!pending.isEmpty()) {
+            // Deferred alarms are due, so they follow every alarm left in mAlarms.
+            // A stable sort preserves the order of deferred alarms with equal trigger times.
+            pending.sort(sDecreasingTimeOrder);
+            mAlarms.addAll(pending);
+        }
         return toSend;
     }
 
