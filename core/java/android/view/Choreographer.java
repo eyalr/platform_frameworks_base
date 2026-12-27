@@ -1923,6 +1923,8 @@ public final class Choreographer {
 
     private final class CallbackQueue {
         private CallbackRecord mHead;
+        // A queued record from which a later insertion can resume its search.
+        private CallbackRecord mLastInserted;
 
         public boolean hasDueCallbacksLocked(long now) {
             return mHead != null && mHead.dueTime <= now;
@@ -1935,6 +1937,10 @@ public final class Choreographer {
             }
 
             CallbackRecord last = callbacks;
+            if (mLastInserted != null && mLastInserted.dueTime <= now) {
+                last = mLastInserted;
+                mLastInserted = null;
+            }
             CallbackRecord next = last.next;
             while (next != null) {
                 if (next.dueTime > now) {
@@ -1961,6 +1967,17 @@ public final class Choreographer {
                 mHead = callback;
                 return;
             }
+            final CallbackRecord second = entry.next;
+            if (second == null || dueTime < second.dueTime) {
+                callback.next = second;
+                entry.next = callback;
+                return;
+            }
+
+            // Use the hint only when the insertion needs to look beyond the head.
+            final CallbackRecord previousInsertion = mLastInserted;
+            entry = previousInsertion != null && previousInsertion.dueTime <= dueTime
+                    ? previousInsertion : second;
             while (entry.next != null) {
                 if (dueTime < entry.next.dueTime) {
                     callback.next = entry.next;
@@ -1969,6 +1986,7 @@ public final class Choreographer {
                 entry = entry.next;
             }
             entry.next = callback;
+            mLastInserted = callback;
         }
 
         public void removeCallbacksLocked(Object action, Object token) {
@@ -1981,6 +1999,9 @@ public final class Choreographer {
                         predecessor.next = next;
                     } else {
                         mHead = next;
+                    }
+                    if (callback == mLastInserted) {
+                        mLastInserted = predecessor;
                     }
                     recycleCallbackLocked(callback);
                 } else {
