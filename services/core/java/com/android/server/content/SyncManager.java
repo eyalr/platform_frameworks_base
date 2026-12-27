@@ -388,7 +388,8 @@ public class SyncManager {
 
     private void clearAllBackoffs(String why) {
         mSyncStorageEngine.clearAllBackoffsLocked();
-        rescheduleSyncs(EndPoint.USER_ALL_PROVIDER_ALL_ACCOUNTS_ALL, why);
+        rescheduleSyncs(EndPoint.USER_ALL_PROVIDER_ALL_ACCOUNTS_ALL, why,
+                !mActiveSyncContexts.isEmpty());
     }
 
     private boolean readDataConnectionState() {
@@ -1630,12 +1631,17 @@ public class SyncManager {
      * to current backoff and delayUntil values of this EndPoint.
      */
     private void rescheduleSyncs(EndPoint target, String why) {
+        rescheduleSyncs(target, why, false);
+    }
+
+    private void rescheduleSyncs(EndPoint target, String why, boolean preserveRunningAdapters) {
         mLogger.log("rescheduleSyncs() ep=", target, " why=", why);
 
         List<SyncOperation> ops = getAllPendingSyncs();
         int count = 0;
         for (SyncOperation op: ops) {
-            if (!op.isPeriodic && op.target.matchesSpec(target)) {
+            if (!op.isPeriodic && op.target.matchesSpec(target)
+                    && (!preserveRunningAdapters || !hasRunningSyncAdapterH(op))) {
                 count++;
                 cancelJob(op, why);
                 postScheduleSyncMessage(op, 0 /* min delay */);
@@ -1644,6 +1650,22 @@ public class SyncManager {
         if (Log.isLoggable(TAG, Log.VERBOSE)) {
             Slog.v(TAG, "Rescheduled " + count + " syncs for " + target);
         }
+    }
+
+    private boolean hasRunningSyncAdapterH(SyncOperation op) {
+        // The JobScheduler namespace query includes jobs already running. A reconnect
+        // relaxes the delay for future attempts and need not stop an adapter already
+        // executing this job. Real JobScheduler stops still reach the normal handler.
+        final ActiveSyncContext context = mSyncHandler.findActiveSyncContextH(op.jobId);
+        if (context == null || context.mSyncAdapter == null) {
+            return false;
+        }
+        final SyncOperation active = context.mSyncOperation;
+        return active.expectedRuntime == op.expectedRuntime
+                && active.sourcePeriodicId == op.sourcePeriodicId
+                && active.owningUid == op.owningUid
+                && Objects.equals(active.owningPackage, op.owningPackage)
+                && active.key.equals(op.key);
     }
 
     private void setDelayUntilTime(EndPoint target, long delayUntilSeconds) {
