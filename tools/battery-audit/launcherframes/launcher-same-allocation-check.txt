@@ -1,0 +1,71 @@
+PASS original and patched Git blobs and git apply --check
+JVM 1/5
+view,scenario,stock_ns,patched_ns,stock_bytes,patched_bytes,stock_starts,patched_starts,stock_pulses,patched_pulses,stock_invalidates,patched_invalidates
+workspace,rapid-toggle,276.19,298.92,640.00,640.00,2.00,2.00,19.00,19.00,21.00,21.00
+workspace,real-reversal,318.00,320.56,656.00,656.00,2.00,2.00,20.00,20.00,22.00,22.00
+workspace,mixed,340.17,283.13,631.00,631.00,1.88,1.88,19.75,19.75,21.75,21.75
+workspace,fresh-bind,25.71,25.68,0.00,0.00,0.00,0.00,0.00,0.00,2.00,2.00
+all-apps,rapid-toggle,553.21,611.35,640.00,640.00,2.00,2.00,19.00,19.00,21.00,21.00
+all-apps,real-reversal,275.47,374.63,656.00,656.00,2.00,2.00,20.00,20.00,22.00,22.00
+all-apps,mixed,336.23,313.52,631.00,631.00,1.88,1.88,19.75,19.75,21.75,21.75
+all-apps,fresh-bind,46.59,67.35,0.00,0.00,0.00,0.00,0.00,0.00,2.00,2.00
+folder,rapid-toggle,393.36,447.29,704.00,704.00,2.00,2.00,19.00,19.00,21.00,21.00
+folder,real-reversal,356.16,359.68,720.00,720.00,2.00,2.00,20.00,20.00,22.00,22.00
+folder,mixed,353.16,371.85,695.00,695.00,1.88,1.88,19.75,19.75,21.75,21.75
+folder,fresh-bind,35.47,37.43,64.00,64.00,0.00,0.00,0.00,0.00,2.00,2.00
+JVM 2/5
+view,scenario,stock_ns,patched_ns,stock_bytes,patched_bytes,stock_starts,patched_starts,stock_pulses,patched_pulses,stock_invalidates,patched_invalidates
+workspace,rapid-toggle,382.23,709.25,640.00,640.00,2.00,2.00,19.00,19.00,21.00,21.00
+workspace,real-reversal,375.84,366.56,656.00,656.00,2.00,2.00,20.00,20.00,22.00,22.00
+workspace,mixed,284.86,379.46,631.00,631.00,1.88,1.88,19.75,19.75,21.75,21.75
+workspace,fresh-bind,29.05,30.18,0.00,0.00,0.00,0.00,0.00,0.00,2.00,2.00
+all-apps,rapid-toggle,342.39,507.46,640.00,640.00,2.00,2.00,19.00,19.00,21.00,21.00
+all-apps,real-reversal,730.01,628.75,656.00,656.00,2.00,2.00,20.00,20.00,22.00,22.00
+all-apps,mixed,569.83,612.97,631.00,631.00,1.88,1.88,19.75,19.75,21.75,21.75
+all-apps,fresh-bind,49.56,33.67,0.00,0.00,0.00,0.00,0.00,0.00,2.00,2.00
+folder,rapid-toggle,778.81,801.47,704.00,704.00,2.00,2.00,19.00,19.00,21.00,21.00
+folder,real-reversal,444.39,659.74,720.00,720.00,2.00,2.00,20.00,20.00,22.00,22.00
+folder,mixed,376.36,386.77,695.00,695.00,1.88,1.88,19.75,19.75,21.75,21.75
+folder,fresh-bind,51.21,56.69,64.00,64.00,0.00,0.00,0.00,0.00,2.00,2.00
+JVM 3/5
+view,scenario,stock_ns,patched_ns,stock_bytes,patched_bytes,stock_starts,patched_starts,stock_pulses,patched_pulses,stock_invalidates,patched_invalidates
+workspace,rapid-toggle,230.13,248.10,640.00,640.00,2.00,2.00,19.00,19.00,21.00,21.00
+workspace,real-reversal,264.26,255.65,656.00,656.00,2.00,2.00,20.00,20.00,22.00,22.00
+workspace,mixed,292.96,298.65,631.00,631.00,1.88,1.88,19.75,19.75,21.75,21.75
+workspace,fresh-bind,27.06,26.36,0.00,0.00,0.00,0.00,0.00,0.00,2.00,2.00
+all-apps,rapid-toggle,238.06,242.60,640.00,640.00,2.00,2.00,19.00,19.00,21.00,21.00
+all-apps,real-reversal,248.80,263.07,656.00,656.00,2.00,2.00,20.00,20.00,22.00,22.00
+all-apps,mixed,242.08,248.96,631.00,631.00,1.88,1.88,19.75,19.75,21.75,21.75
+all-apps,fresh-bind,32.06,33.25,0.00,0.00,0.00,0.00,0.00,0.00,2.00,2.00
+folder,rapid-toggle,312.01,305.16,704.00,704.00,2.00,2.00,19.00,19.00,21.00,21.00
+folder,real-reversal,331.78,322.24,720.00,720.00,2.00,2.00,20.00,20.00,22.00,22.00
+folder,mixed,325.55,332.82,695.00,695.00,1.88,1.88,19.75,19.75,21.75,21.75
+folder,fresh-bind,45.13,43.67,64.00,64.00,0.00,0.00,0.00,0.00,2.00,2.00
+JVM 4/5
+view,scenario,stock_ns,patched_ns,stock_bytes,patched_bytes,stock_starts,patched_starts,stock_pulses,patched_pulses,stock_invalidates,patched_invalidates
+workspace,rapid-toggle,236.09,256.32,640.00,640.00,2.00,2.00,19.00,19.00,21.00,21.00
+workspace,real-reversal,246.64,258.27,656.00,656.00,2.00,2.00,20.00,20.00,22.00,22.00
+workspace,mixed,260.00,272.35,631.00,631.00,1.88,1.88,19.75,19.75,21.75,21.75
+workspace,fresh-bind,28.61,28.12,0.00,0.00,0.00,0.00,0.00,0.00,2.00,2.00
+all-apps,rapid-toggle,267.19,258.53,640.00,640.00,2.00,2.00,19.00,19.00,21.00,21.00
+all-apps,real-reversal,265.74,283.28,656.00,656.00,2.00,2.00,20.00,20.00,22.00,22.00
+all-apps,mixed,270.33,274.11,631.00,631.00,1.88,1.88,19.75,19.75,21.75,21.75
+all-apps,fresh-bind,31.85,29.74,0.00,0.00,0.00,0.00,0.00,0.00,2.00,2.00
+folder,rapid-toggle,377.06,365.32,704.00,704.00,2.00,2.00,19.00,19.00,21.00,21.00
+folder,real-reversal,347.50,339.65,720.00,720.00,2.00,2.00,20.00,20.00,22.00,22.00
+folder,mixed,821.23,970.78,695.00,695.00,1.88,1.88,19.75,19.75,21.75,21.75
+folder,fresh-bind,48.56,55.13,64.00,64.00,0.00,0.00,0.00,0.00,2.00,2.00
+JVM 5/5
+view,scenario,stock_ns,patched_ns,stock_bytes,patched_bytes,stock_starts,patched_starts,stock_pulses,patched_pulses,stock_invalidates,patched_invalidates
+workspace,rapid-toggle,259.80,285.38,640.00,640.00,2.00,2.00,19.00,19.00,21.00,21.00
+workspace,real-reversal,258.10,277.81,656.00,656.00,2.00,2.00,20.00,20.00,22.00,22.00
+workspace,mixed,292.66,319.72,631.00,631.00,1.88,1.88,19.75,19.75,21.75,21.75
+workspace,fresh-bind,26.43,76.56,0.00,0.00,0.00,0.00,0.00,0.00,2.00,2.00
+all-apps,rapid-toggle,550.48,552.80,640.00,640.00,2.00,2.00,19.00,19.00,21.00,21.00
+all-apps,real-reversal,310.71,324.92,656.00,656.00,2.00,2.00,20.00,20.00,22.00,22.00
+all-apps,mixed,290.74,483.49,631.00,631.00,1.88,1.88,19.75,19.75,21.75,21.75
+all-apps,fresh-bind,34.44,34.17,0.00,0.00,0.00,0.00,0.00,0.00,2.00,2.00
+folder,rapid-toggle,308.73,315.01,704.00,704.00,2.00,2.00,19.00,19.00,21.00,21.00
+folder,real-reversal,332.13,327.82,720.00,720.00,2.00,2.00,20.00,20.00,22.00,22.00
+folder,mixed,346.08,349.05,695.00,695.00,1.88,1.88,19.75,19.75,21.75,21.75
+folder,fresh-bind,47.33,48.35,64.00,64.00,0.00,0.00,0.00,0.00,2.00,2.00

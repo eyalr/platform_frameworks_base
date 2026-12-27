@@ -1,0 +1,2 @@
+PASS original and patched Git blobs and git apply --check
+PASS bind, both no-op reversals, real reversal, visibility, subclass ownership, force-unhide, folder override, signed zero, cleanup, and 25,600 differential steps

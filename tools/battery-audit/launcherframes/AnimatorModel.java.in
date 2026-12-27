@@ -1,0 +1,143 @@
+abstract static class Property<T, V> {
+    Property(Class<V> type, String name) {}
+    abstract V get(T object);
+    abstract void set(T object, V value);
+}
+
+static class DotParams { float scale; }
+static class DotInfo { int getNotificationCount() { return 1; } }
+static class FolderDotInfo {
+    boolean dotted;
+    void reset() { dotted = false; }
+    boolean hasDot() { return dotted; }
+    void addDotInfo(DotInfo info) { dotted |= info != null; }
+}
+static class ItemInfo {
+    boolean dotted;
+    CharSequence contentDescription;
+    CharSequence title;
+    boolean isDisabled() { return false; }
+}
+static class WorkspaceItemInfo extends ItemInfo {
+    boolean isArchived() { return false; }
+}
+record FolderInfo(List<ItemInfo> contents) {
+    List<ItemInfo> getContents() { return contents; }
+}
+static class Activity {
+    final DotInfo dot = new DotInfo();
+    DotInfo getDotInfoForItem(ItemInfo item) { return item.dotted ? dot : null; }
+}
+static class TextUtils {
+    static boolean isEmpty(CharSequence value) { return value == null || value.isEmpty(); }
+}
+static class R {
+    static class string {
+        static final int disabled_app_label = 1;
+        static final int app_archived_title = 2;
+    }
+}
+static class Context {
+    String getString(int id, Object argument) { return argument.toString(); }
+}
+
+static class TraceClock {
+    long now, registered, pulses, canceled, invalidations;
+    ObjectAnimator active;
+
+    void advance(int milliseconds) {
+        now += milliseconds;
+        if (active != null) {
+            pulses++;
+            active.step();
+        }
+    }
+
+    void settle() {
+        while (active != null) advance(16);
+    }
+
+    void resetCounters() {
+        registered = pulses = canceled = invalidations = 0;
+    }
+}
+
+abstract static class Animator {
+    abstract void cancel();
+    abstract void addListener(AnimatorListenerAdapter listener);
+    abstract void start();
+}
+static class AnimatorListenerAdapter {
+    public void onAnimationEnd(Animator animation) {}
+}
+
+static class ObjectAnimator extends Animator {
+    final TraceClock clock;
+    final float[] values;
+    final java.util.function.DoubleSupplier getter;
+    final java.util.function.DoubleConsumer setter;
+    static final int DURATION_MS = 300;
+    long startedAt;
+    float initial;
+    AnimatorListenerAdapter listener;
+
+    ObjectAnimator(TestView view, float[] values, java.util.function.DoubleSupplier getter,
+            java.util.function.DoubleConsumer setter) {
+        clock = view.clock;
+        this.values = values;
+        this.getter = getter;
+        this.setter = setter;
+    }
+
+    static <T extends TestView> ObjectAnimator ofFloat(
+            T target, Property<T, Float> property, float... values) {
+        return new ObjectAnimator(target, values, () -> property.get(target),
+                value -> property.set(target, (float) value));
+    }
+    void addListener(AnimatorListenerAdapter listener) { this.listener = listener; }
+    void start() {
+        if (clock.active != null) throw new AssertionError("old animator still active");
+        clock.active = this;
+        startedAt = clock.now;
+        clock.registered++;
+        initial = (float) getter.getAsDouble();
+        setter.accept(values.length == 1 ? initial : values[0]);
+    }
+    void step() {
+        float progress = Math.min(1f, (clock.now - startedAt) / (float) DURATION_MS);
+        if (progress >= 1f) {
+            setter.accept(values[values.length - 1]);
+            finish();
+        } else if (values.length == 1) {
+            setter.accept(initial + progress * (values[0] - initial));
+        } else {
+            float part = progress * (values.length - 1);
+            int segment = (int) part;
+            setter.accept(values[segment] + (part - segment)
+                    * (values[segment + 1] - values[segment]));
+        }
+    }
+    void cancel() {
+        if (clock.active == this) {
+            clock.canceled++;
+            finish();
+        }
+    }
+    void finish() {
+        clock.active = null;
+        listener.onAnimationEnd(this);
+    }
+}
+
+static class TestView {
+    final TraceClock clock = new TraceClock();
+    boolean shown = true;
+    final Context context = new Context();
+    void invalidate() { clock.invalidations++; }
+    boolean isShown() { return shown; }
+    Context getContext() { return context; }
+    void setContentDescription(CharSequence value) {}
+    String getAppLabelPluralString(String label, int count) { return label; }
+    public TraceClock trace() { return clock; }
+    public void shown(boolean shown) { this.shown = shown; }
+}

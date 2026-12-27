@@ -1,0 +1,86 @@
+static volatile long sink;
+
+static void run(DotCase icon, String type, int count) {
+    for (int i = 0; i < count; i++) {
+        switch (type) {
+            case "rapid-toggle" -> {
+                icon.refresh(true, true);
+                icon.refresh(false, true);
+            }
+            case "real-reversal" -> {
+                icon.refresh(true, true);
+                icon.trace().advance(80);
+                icon.refresh(false, true);
+            }
+            case "mixed" -> {
+                icon.refresh(true, (i & 7) != 0);
+                if ((i & 3) != 0) icon.trace().advance(80);
+                icon.refresh(false, true);
+            }
+            case "fresh-bind" -> {
+                icon.refresh(true, false);
+                icon.refresh(false, false);
+            }
+            default -> throw new AssertionError(type);
+        }
+        icon.trace().settle();
+    }
+    sink = icon.trace().pulses;
+}
+
+static double[] sample(com.sun.management.ThreadMXBean bean, DotCase icon, String type, int n) {
+    icon.trace().resetCounters();
+    long thread = Thread.currentThread().threadId();
+    long allocated = bean.getThreadAllocatedBytes(thread);
+    long cpu = bean.getCurrentThreadCpuTime();
+    run(icon, type, n);
+    return new double[] {(bean.getCurrentThreadCpuTime() - cpu) / (double) n,
+            (bean.getThreadAllocatedBytes(thread) - allocated) / (double) n,
+            icon.trace().registered / (double) n, icon.trace().pulses / (double) n,
+            icon.trace().invalidations / (double) n};
+}
+
+static double median(double[][] values, int field) {
+    return Arrays.stream(values).mapToDouble(value -> value[field]).sorted()
+            .toArray()[values.length / 2];
+}
+
+static void benchmark() {
+    var bean = (com.sun.management.ThreadMXBean) ManagementFactory.getThreadMXBean();
+    bean.setThreadAllocatedMemoryEnabled(true);
+    bean.setThreadCpuTimeEnabled(true);
+    System.out.println("view,scenario,stock_ns,patched_ns,stock_bytes,patched_bytes,"
+            + "stock_starts,patched_starts,stock_pulses,patched_pulses,stock_invalidates,patched_invalidates");
+    for (String view : List.of("workspace", "all-apps", "folder")) {
+        for (String type : List.of("rapid-toggle", "real-reversal", "mixed", "fresh-bind")) {
+            DotCase stock = switch (view) {
+                case "workspace" -> new Stock.DoubleShadowBubbleTextView();
+                case "all-apps" -> new Stock.BubbleTextView();
+                default -> new Stock.FolderIcon();
+            };
+            DotCase patched = switch (view) {
+                case "workspace" -> new Patched.DoubleShadowBubbleTextView();
+                case "all-apps" -> new Patched.BubbleTextView();
+                default -> new Patched.FolderIcon();
+            };
+            run(stock, type, 35_000);
+            run(patched, type, 35_000);
+            var before = new double[7][];
+            var after = new double[7][];
+            for (int i = 0; i < before.length; i++) {
+                if (i % 2 == 0) {
+                    before[i] = sample(bean, stock, type, 20_000);
+                    after[i] = sample(bean, patched, type, 20_000);
+                } else {
+                    after[i] = sample(bean, patched, type, 20_000);
+                    before[i] = sample(bean, stock, type, 20_000);
+                }
+            }
+            System.out.printf("%s,%s", view, type);
+            for (int i = 0; i < 5; i++) {
+                System.out.printf(Locale.ROOT, ",%.2f,%.2f", median(before, i), median(after, i));
+            }
+            System.out.println();
+        }
+    }
+}

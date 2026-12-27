@@ -1,0 +1,171 @@
+import java.lang.management.ManagementFactory;
+import java.util.*;
+import java.util.function.Supplier;
+
+class LauncherDotFixture {
+    interface DotCase {
+        void animateDotScale(float... values);
+        void refresh(boolean dotted, boolean animate);
+        boolean hasDot();
+        void setForceHideDot(boolean hidden);
+        void shown(boolean shown);
+        float scale();
+        void scale(float value);
+        boolean hasAnimator();
+        TraceClock trace();
+        default int overrideCalls() { return 0; }
+    }
+
+    // INSERT_MODEL
+    // INSERT_STOCK
+    // INSERT_PATCHED
+
+    static void equal(Object expected, Object actual, String label) {
+        if (!Objects.equals(expected, actual)) {
+            throw new AssertionError(label + ": expected " + expected + ", actual " + actual);
+        }
+    }
+
+    static void same(DotCase stock, DotCase patched) {
+        equal(stock.scale(), patched.scale(), "scale");
+        equal(stock.hasDot(), patched.hasDot(), "dot state");
+    }
+
+    static void directed(DotCase stock, DotCase patched) {
+        for (DotCase icon : List.of(stock, patched)) {
+            icon.refresh(true, false);
+            equal(1f, icon.scale(), "fresh bind");
+            equal(0L, icon.trace().registered, "fresh bind starts");
+            icon.refresh(false, false);
+
+            icon.refresh(true, true);
+            icon.refresh(false, true);
+            equal(0f, icon.scale(), "add removed before first frame");
+            equal(1L, icon.trace().canceled, "old animator canceled");
+            icon.trace().settle();
+        }
+        same(stock, patched);
+        equal(2L, stock.trace().registered, "stock starts");
+        equal(1L, patched.trace().registered, "patched starts");
+        equal(19L, stock.trace().pulses, "stock constant animator pulses");
+        equal(0L, patched.trace().pulses, "patched constant animator pulses");
+        equal(false, patched.hasAnimator(), "patched cleanup");
+
+        for (DotCase icon : List.of(stock, patched)) {
+            icon.refresh(true, false);
+            icon.trace().resetCounters();
+            icon.refresh(false, true);
+            icon.refresh(true, true);
+            icon.trace().settle();
+        }
+        same(stock, patched);
+        equal(1f, patched.scale(), "reverse at full scale");
+        equal(2L, stock.trace().registered, "stock opposite starts");
+        equal(1L, patched.trace().registered, "patched opposite starts");
+
+        for (DotCase icon : List.of(stock, patched)) {
+            icon.trace().resetCounters();
+            icon.refresh(false, true);
+            icon.trace().advance(80);
+            icon.refresh(true, true);
+        }
+        for (int i = 0; i < 20; i++) {
+            stock.trace().advance(16);
+            patched.trace().advance(16);
+            same(stock, patched);
+        }
+        equal(stock.trace().registered, patched.trace().registered, "genuine starts");
+        equal(stock.trace().pulses, patched.trace().pulses, "genuine pulses");
+        equal(stock.trace().canceled, patched.trace().canceled, "genuine cancels");
+
+        for (DotCase icon : List.of(stock, patched)) {
+            icon.setForceHideDot(true);
+            icon.setForceHideDot(false);
+            equal(0f, icon.scale(), "explicit unhide 0-to-1 keyframes");
+            icon.trace().settle();
+            icon.shown(false);
+            icon.refresh(false, true);
+            equal(false, icon.hasAnimator(), "hidden view binding");
+        }
+        same(stock, patched);
+    }
+
+    static void subclass() {
+        DotCase stock = new Stock.SpecialBubble();
+        DotCase patched = new Patched.SpecialBubble();
+        for (DotCase icon : List.of(stock, patched)) {
+            icon.refresh(true, true);
+            icon.refresh(false, true);
+            icon.scale(.5f);
+            icon.trace().advance(16);
+        }
+        same(stock, patched);
+        equal(0f, patched.scale(), "subclass writes are treated as in stock");
+        equal(2L, patched.trace().registered, "subclass replacement stays animated");
+    }
+
+    static void signedZero(DotCase icon) {
+        icon.refresh(true, true);
+        icon.scale(-0f);
+        icon.refresh(false, true);
+        equal(0, Float.floatToRawIntBits(icon.scale()), "immediate signed-zero normalization");
+        equal(false, icon.hasAnimator(), "signed-zero replacement absent");
+    }
+
+    static void folderOverride() {
+        for (DotCase icon : List.of(new Stock.SpecialFolderIcon(), new Patched.SpecialFolderIcon())) {
+            icon.refresh(true, true);
+            icon.refresh(false, true);
+            equal(2, icon.overrideCalls(), "FolderIcon subclass sees both virtual animation calls");
+        }
+    }
+
+    static void differential(DotCase stock, DotCase patched, int seed) {
+        Random random = new Random(seed);
+        for (int trial = 0; trial < 400; trial++) {
+            boolean toggle = random.nextBoolean();
+            boolean animate = random.nextInt(5) != 0;
+            int elapsed = random.nextInt(50);
+            int event = random.nextInt(8);
+            for (DotCase icon : List.of(stock, patched)) {
+                switch (event) {
+                    case 0 -> icon.setForceHideDot(toggle);
+                    case 1 -> icon.shown(toggle);
+                    case 2 -> icon.animateDotScale(0f, .5f, 1f);
+                    case 3 -> icon.animateDotScale(icon.scale());
+                    default -> icon.refresh(toggle, animate);
+                }
+                icon.trace().advance(elapsed);
+            }
+            same(stock, patched);
+        }
+        stock.trace().settle();
+        patched.trace().settle();
+        same(stock, patched);
+        equal(false, patched.hasAnimator(), "random cleanup");
+    }
+
+    // INSERT_BENCHMARK
+
+    public static void main(String[] args) {
+        if (Arrays.asList(args).contains("--stock-control")) {
+            benchmark();
+            return;
+        }
+        directed(new Stock.BubbleTextView(), new Patched.BubbleTextView());
+        directed(new Stock.DoubleShadowBubbleTextView(), new Patched.DoubleShadowBubbleTextView());
+        directed(new Stock.FolderIcon(), new Patched.FolderIcon());
+        subclass();
+        folderOverride();
+        signedZero(new Patched.BubbleTextView());
+        signedZero(new Patched.DoubleShadowBubbleTextView());
+        signedZero(new Patched.FolderIcon());
+        for (int seed = 0; seed < 32; seed++) {
+            differential(new Stock.BubbleTextView(), new Patched.BubbleTextView(), seed);
+            differential(new Stock.FolderIcon(), new Patched.FolderIcon(), seed);
+        }
+        System.out.println("PASS bind, both no-op reversals, real reversal, visibility, subclass ownership, "
+                + "force-unhide, folder override, signed zero, cleanup, and 25,600 differential steps");
+        if (Arrays.asList(args).contains("--benchmark")) benchmark();
+    }
+}

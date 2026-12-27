@@ -1,0 +1,76 @@
+PASS original and patched Git blobs and git apply --check
+JVM 1/5
+PASS bind, both no-op reversals, real reversal, visibility, subclass ownership, force-unhide, folder override, signed zero, cleanup, and 25,600 differential steps
+view,scenario,stock_ns,patched_ns,stock_bytes,patched_bytes,stock_starts,patched_starts,stock_pulses,patched_pulses,stock_invalidates,patched_invalidates
+workspace,rapid-toggle,407.61,50.32,640.00,168.00,2.00,1.00,19.00,0.00,21.00,2.00
+workspace,real-reversal,358.31,377.42,656.00,656.00,2.00,2.00,20.00,20.00,22.00,22.00
+workspace,mixed,298.12,301.61,631.00,572.00,1.88,1.75,19.75,17.38,21.75,19.38
+workspace,fresh-bind,14.92,15.12,0.00,0.00,0.00,0.00,0.00,0.00,2.00,2.00
+all-apps,rapid-toggle,422.28,82.22,640.00,168.00,2.00,1.00,19.00,0.00,21.00,2.00
+all-apps,real-reversal,367.78,376.73,656.00,656.00,2.00,2.00,20.00,20.00,22.00,22.00
+all-apps,mixed,318.11,280.00,631.00,572.00,1.88,1.75,19.75,17.38,21.75,19.38
+all-apps,fresh-bind,21.20,20.96,0.00,0.00,0.00,0.00,0.00,0.00,2.00,2.00
+folder,rapid-toggle,250.26,36.49,640.00,168.00,2.00,1.00,19.00,0.00,21.00,2.00
+folder,real-reversal,332.90,374.59,656.00,656.00,2.00,2.00,20.00,20.00,22.00,22.00
+folder,mixed,345.73,350.18,631.00,572.00,1.88,1.75,19.75,17.38,21.75,19.38
+folder,fresh-bind,18.21,17.12,0.00,0.00,0.00,0.00,0.00,0.00,2.00,2.00
+JVM 2/5
+PASS bind, both no-op reversals, real reversal, visibility, subclass ownership, force-unhide, folder override, signed zero, cleanup, and 25,600 differential steps
+view,scenario,stock_ns,patched_ns,stock_bytes,patched_bytes,stock_starts,patched_starts,stock_pulses,patched_pulses,stock_invalidates,patched_invalidates
+workspace,rapid-toggle,326.75,44.58,640.00,168.00,2.00,1.00,19.00,0.00,21.00,2.00
+workspace,real-reversal,330.81,302.09,656.00,656.00,2.00,2.00,20.00,20.00,22.00,22.00
+workspace,mixed,357.06,325.56,631.00,572.00,1.88,1.75,19.75,17.38,21.75,19.38
+workspace,fresh-bind,25.74,25.60,0.00,0.00,0.00,0.00,0.00,0.00,2.00,2.00
+all-apps,rapid-toggle,335.71,59.04,640.00,168.00,2.00,1.00,19.00,0.00,21.00,2.00
+all-apps,real-reversal,322.51,342.69,656.00,656.00,2.00,2.00,20.00,20.00,22.00,22.00
+all-apps,mixed,254.63,247.08,631.00,572.00,1.88,1.75,19.75,17.38,21.75,19.38
+all-apps,fresh-bind,18.18,22.06,0.00,0.00,0.00,0.00,0.00,0.00,2.00,2.00
+folder,rapid-toggle,334.67,59.64,640.00,168.00,2.00,1.00,19.00,0.00,21.00,2.00
+folder,real-reversal,381.89,392.28,656.00,656.00,2.00,2.00,20.00,20.00,22.00,22.00
+folder,mixed,351.36,344.57,631.00,572.00,1.88,1.75,19.75,17.38,21.75,19.38
+folder,fresh-bind,32.85,35.94,0.00,0.00,0.00,0.00,0.00,0.00,2.00,2.00
+JVM 3/5
+PASS bind, both no-op reversals, real reversal, visibility, subclass ownership, force-unhide, folder override, signed zero, cleanup, and 25,600 differential steps
+view,scenario,stock_ns,patched_ns,stock_bytes,patched_bytes,stock_starts,patched_starts,stock_pulses,patched_pulses,stock_invalidates,patched_invalidates
+workspace,rapid-toggle,403.60,55.80,640.00,168.00,2.00,1.00,19.00,0.00,21.00,2.00
+workspace,real-reversal,352.79,379.07,656.00,656.00,2.00,2.00,20.00,20.00,22.00,22.00
+workspace,mixed,316.81,290.77,631.00,572.00,1.88,1.75,19.75,17.38,21.75,19.38
+workspace,fresh-bind,25.11,25.47,0.00,0.00,0.00,0.00,0.00,0.00,2.00,2.00
+all-apps,rapid-toggle,335.64,48.37,640.00,168.00,2.00,1.00,19.00,0.00,21.00,2.00
+all-apps,real-reversal,346.98,352.19,656.00,656.00,2.00,2.00,20.00,20.00,22.00,22.00
+all-apps,mixed,334.11,313.28,631.00,572.00,1.88,1.75,19.75,17.38,21.75,19.38
+all-apps,fresh-bind,29.75,29.65,0.00,0.00,0.00,0.00,0.00,0.00,2.00,2.00
+folder,rapid-toggle,311.18,59.42,640.00,168.00,2.00,1.00,19.00,0.00,21.00,2.00
+folder,real-reversal,342.36,342.55,656.00,656.00,2.00,2.00,20.00,20.00,22.00,22.00
+folder,mixed,332.99,299.81,631.00,572.00,1.88,1.75,19.75,17.38,21.75,19.38
+folder,fresh-bind,20.58,17.82,0.00,0.00,0.00,0.00,0.00,0.00,2.00,2.00
+JVM 4/5
+PASS bind, both no-op reversals, real reversal, visibility, subclass ownership, force-unhide, folder override, signed zero, cleanup, and 25,600 differential steps
+view,scenario,stock_ns,patched_ns,stock_bytes,patched_bytes,stock_starts,patched_starts,stock_pulses,patched_pulses,stock_invalidates,patched_invalidates
+workspace,rapid-toggle,340.11,47.10,640.00,168.00,2.00,1.00,19.00,0.00,21.00,2.00
+workspace,real-reversal,332.44,334.36,656.00,656.00,2.00,2.00,20.00,20.00,22.00,22.00
+workspace,mixed,219.95,202.95,631.00,572.00,1.88,1.75,19.75,17.38,21.75,19.38
+workspace,fresh-bind,15.07,15.18,0.00,0.00,0.00,0.00,0.00,0.00,2.00,2.00
+all-apps,rapid-toggle,237.14,33.55,640.00,168.00,2.00,1.00,19.00,0.00,21.00,2.00
+all-apps,real-reversal,252.05,280.46,656.00,656.00,2.00,2.00,20.00,20.00,22.00,22.00
+all-apps,mixed,227.09,262.52,631.00,572.00,1.88,1.75,19.75,17.38,21.75,19.38
+all-apps,fresh-bind,17.52,22.06,0.00,0.00,0.00,0.00,0.00,0.00,2.00,2.00
+folder,rapid-toggle,214.56,42.50,640.00,168.00,2.00,1.00,19.00,0.00,21.00,2.00
+folder,real-reversal,232.60,242.54,656.00,656.00,2.00,2.00,20.00,20.00,22.00,22.00
+folder,mixed,277.77,248.27,631.00,572.00,1.88,1.75,19.75,17.38,21.75,19.38
+folder,fresh-bind,31.08,32.11,0.00,0.00,0.00,0.00,0.00,0.00,2.00,2.00
+JVM 5/5
+PASS bind, both no-op reversals, real reversal, visibility, subclass ownership, force-unhide, folder override, signed zero, cleanup, and 25,600 differential steps
+view,scenario,stock_ns,patched_ns,stock_bytes,patched_bytes,stock_starts,patched_starts,stock_pulses,patched_pulses,stock_invalidates,patched_invalidates
+workspace,rapid-toggle,319.54,46.87,640.00,168.00,2.00,1.00,19.00,0.00,21.00,2.00
+workspace,real-reversal,328.93,329.16,656.00,656.00,2.00,2.00,20.00,20.00,22.00,22.00
+workspace,mixed,326.38,298.98,631.00,572.00,1.88,1.75,19.75,17.38,21.75,19.38
+workspace,fresh-bind,24.29,25.70,0.00,0.00,0.00,0.00,0.00,0.00,2.00,2.00
+all-apps,rapid-toggle,346.82,53.93,640.00,168.00,2.00,1.00,19.00,0.00,21.00,2.00
+all-apps,real-reversal,341.82,365.57,656.00,656.00,2.00,2.00,20.00,20.00,22.00,22.00
+all-apps,mixed,331.66,303.23,631.00,572.00,1.88,1.75,19.75,17.38,21.75,19.38
+all-apps,fresh-bind,29.90,29.65,0.00,0.00,0.00,0.00,0.00,0.00,2.00,2.00
+folder,rapid-toggle,319.58,59.68,640.00,168.00,2.00,1.00,19.00,0.00,21.00,2.00
+folder,real-reversal,330.61,299.34,656.00,656.00,2.00,2.00,20.00,20.00,22.00,22.00
+folder,mixed,339.89,310.77,631.00,572.00,1.88,1.75,19.75,17.38,21.75,19.38
+folder,fresh-bind,33.74,33.83,0.00,0.00,0.00,0.00,0.00,0.00,2.00,2.00

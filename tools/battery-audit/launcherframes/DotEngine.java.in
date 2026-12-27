@@ -1,0 +1,59 @@
+static class ENGINE_NAME {
+    static class BubbleTextView extends TestView implements DotCase {
+        final DotParams mDotParams = new DotParams();
+        DotInfo mDotInfo;
+        Animator mDotScaleAnim;
+        final Object mIcon = new Object();
+        final Activity mActivity = new Activity();
+        final ItemInfo item = new ItemInfo();
+        boolean mForceHideDot;
+
+        // INSERT_BUBBLE_PROPERTY
+        // INSERT_BUBBLE_METHODS
+
+        @Override public void refresh(boolean dotted, boolean animate) {
+            item.dotted = dotted;
+            applyDotState(item, animate);
+        }
+        @Override public float scale() { return mDotParams.scale; }
+        @Override public void scale(float scale) { mDotParams.scale = scale; }
+        @Override public boolean hasAnimator() { return mDotScaleAnim != null; }
+    }
+
+    static class DoubleShadowBubbleTextView extends BubbleTextView {}
+    static class SpecialBubble extends BubbleTextView {}
+
+    static class FolderIcon extends TestView implements DotCase {
+        Animator mDotScaleAnim;
+        float mDotScale;
+        final FolderDotInfo mDotInfo = new FolderDotInfo();
+        final Activity mActivity = new Activity();
+        final ItemInfo item = new ItemInfo();
+        final FolderInfo mInfo = new FolderInfo(List.of(item));
+        boolean mForceHideDot;
+
+        // INSERT_FOLDER_PROPERTY
+        // INSERT_FOLDER_METHODS
+
+        @Override public void refresh(boolean dotted, boolean animate) {
+            item.dotted = dotted;
+            // Detached icons take updateDotInfo's immediate binding path.
+            boolean wasShown = shown;
+            if (!animate) shown = false;
+            updateDotInfo();
+            shown = wasShown;
+        }
+        @Override public float scale() { return mDotScale; }
+        @Override public void scale(float scale) { mDotScale = scale; }
+        @Override public boolean hasAnimator() { return mDotScaleAnim != null; }
+    }
+    static class SpecialFolderIcon extends FolderIcon {
+        int calls;
+        @Override public void animateDotScale(float... values) {
+            calls++;
+            super.animateDotScale(values);
+        }
+        @Override public int overrideCalls() { return calls; }
+    }
+
+}
