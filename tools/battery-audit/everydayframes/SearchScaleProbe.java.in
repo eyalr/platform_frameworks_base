@@ -1,0 +1,88 @@
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Consumer;
+
+class SearchScaleProbe {
+    static final int REVERT_SWIPE_ALL_APPS_TO_HOME_ANIMATION_DURATION_MS = 200;
+    enum LauncherState { NORMAL, ALL_APPS }
+    static final LauncherState NORMAL = LauncherState.NORMAL, ALL_APPS = LauncherState.ALL_APPS;
+    @interface FloatRange { double from(); double to(); }
+    static class ScrollableLayoutManager { static final float PREDICTIVE_BACK_MIN_SCALE = .9f; }
+
+    static abstract class FloatProperty<T> {
+        FloatProperty(String name) {}
+        abstract void setValue(T target, float value);
+        abstract Float get(T target);
+    }
+
+    static class Animator {
+        interface AnimatorListener {
+            void onAnimationStart(Animator animator);
+            void onAnimationEnd(Animator animator);
+        }
+        final List<AnimatorListener> listeners = new ArrayList<>();
+        boolean running;
+        long duration;
+        Animator setDuration(long value) { duration = value; return this; }
+        void addListener(AnimatorListener l) { listeners.add(l); }
+        void start() { running=true; for (var l:listeners) l.onAnimationStart(this); }
+        void end() { running=false; for (var l:listeners) l.onAnimationEnd(this); }
+        void cancel() { if (running) end(); }
+        boolean isRunning() { return running; }
+        long getDuration() { return duration; }
+        long getCurrentPlayTime() { return 16; }
+    }
+    static class AnimatorListenerAdapter implements Animator.AnimatorListener {
+        public void onAnimationStart(Animator animator) {}
+        public void onAnimationEnd(Animator animator) {}
+    }
+
+    static final class ObjectAnimator extends Animator {
+        static ObjectAnimator current;
+        final AnimatedFloat target;
+        final FloatProperty<AnimatedFloat> property;
+        float first,last;
+        ObjectAnimator(AnimatedFloat target, FloatProperty<AnimatedFloat> property,float first,float last) {
+            this.target=target; this.property=property; this.first=first; this.last=last;
+        }
+        static ObjectAnimator ofFloat(AnimatedFloat target,FloatProperty<AnimatedFloat> property,
+                                      float first,float last) {
+            return new ObjectAnimator(target,property,first,last);
+        }
+        void setValues() {}
+        @Override void start() {super.start(); current=this;}
+        void pulse(float t) { if (running) property.setValue(target,first+t*(last-first)); }
+    }
+
+    /* EXACT_ANIMATED_FLOAT */
+
+    static class Launcher {
+        boolean isInState(LauncherState state) {return state==ALL_APPS;}
+    }
+    static class Controller {
+        final Launcher mLauncher=new Launcher();
+        final AnimatedFloat mAllAppScale=new AnimatedFloat(()->{},1f);
+        Animator.AnimatorListener mAllAppsSearchBackAnimationListener;
+        /* EXACT_CONTROLLER */
+    }
+
+    static void run(boolean skip) {
+        ObjectAnimator.current=null;
+        Controller c=new Controller();
+        if (!skip || !c.mAllAppScale.isSettledOnValue(1f)
+                || c.mAllAppsSearchBackAnimationListener!=null) c.animateAllAppsToNoScale();
+        boolean hasAnimator=c.mAllAppScale.isAnimating();
+        c.onBackProgressed(NORMAL, .5f);
+        float beforePulse=c.mAllAppScale.value;
+        if (ObjectAnimator.current!=null) ObjectAnimator.current.pulse(.25f);
+        float afterPulse=c.mAllAppScale.value;
+        if (hasAnimator==skip || beforePulse!=.95f || afterPulse!=(skip ? .95f : 1f))
+            throw new AssertionError("ownership counterexample failed");
+        System.out.printf(java.util.Locale.ROOT,"%s,%b,%.2f,%.2f%n",
+                skip?"hypothetical_skip":"stock",hasAnimator,beforePulse,afterPulse);
+    }
+    public static void main(String[] args) {
+        System.out.println("path,observable_has_animator,scale_after_new_progress,scale_after_old_pulse");
+        run(false); run(true);
+    }
+}

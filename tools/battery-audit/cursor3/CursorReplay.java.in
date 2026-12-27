@@ -1,0 +1,189 @@
+import java.util.Comparator;
+import java.util.PriorityQueue;
+
+class CursorReplay {
+    @interface NonNull {}
+    static long now;
+    static class SystemClock { static long uptimeMillis(){return now;} }
+    static class View {
+        static final int VISIBLE=0, INVISIBLE=4, SCREEN_STATE_ON=1, SCREEN_STATE_OFF=0;
+    }
+    static class Settings {
+        static class Secure { static final String ACCESSIBILITY_TEXT_CURSOR_BLINK_INTERVAL_MS="blink"; }
+    }
+    static class ViewConfiguration {
+        static final int NO_BLINK_TEXT_CURSOR_BLINK_INTERVAL_MS=SOLID_RESOURCE;
+        static final int DEFAULT_TEXT_CURSOR_BLINK_INTERVAL_MS=DEFAULT_RESOURCE;
+        static final Resources sResourceCache=new Resources();
+        static final ViewConfiguration instance=new ViewConfiguration();
+        static Integer setting;
+        static ViewConfiguration get(Object context){return instance;}
+        int getSettingValue(String key,int fallback){return setting==null?fallback:setting;}
+        static class Resources {
+            int getDefaultTextCursorBlinkInterval(){return DEFAULT_RESOURCE;}
+            int getNoBlinkTextCursorBlinkInterval(){return SOLID_RESOURCE;}
+            int getMinTextCursorBlinkInterval(){return MIN_RESOURCE;}
+        }
+        /* SETTINGS */
+    }
+
+    record Message(Runnable callback) {}
+    record Scheduled(Message message,long time,long sequence) {}
+    static class Handler {
+        int delivered,posts,zeroPosts;
+        final PriorityQueue<Scheduled> queue = new PriorityQueue<>(
+                Comparator.comparingLong(Scheduled::time).thenComparingLong(Scheduled::sequence));
+        boolean sendMessageAtTime(Message msg,long time){
+            if(time==now)zeroPosts++;
+            queue.add(new Scheduled(msg,time,posts++));
+            return true;
+        }
+        Message getPostMessage(Runnable r){return new Message(r);}
+        void removeCallbacks(Runnable r){queue.removeIf(s -> s.message.callback==r);}
+        void runUntil(long limit,int budget){
+            for(int i=0;i<budget&&!queue.isEmpty()&&queue.peek().time<=limit;i++){
+                Scheduled task=queue.remove();
+                now=task.time;
+                delivered++;
+                task.message.callback.run();
+            }
+            if(queue.isEmpty()||queue.peek().time>limit)now=limit;
+        }
+        /* HANDLER */
+    }
+    static class TextView extends View {
+        final Handler handler=new Handler();
+        final Object layout=new Object();
+        boolean focused=true,editable=true,laidOut=true;
+        int selectionStart=1,selectionEnd=1,window=VISIBLE,invalidations;
+        boolean painted;
+        Editor owner;
+        Runnable onInvalidate;
+        boolean postDelayed(Runnable r,long delay){return handler.postDelayed(r,delay);}
+        boolean removeCallbacks(Runnable r){handler.removeCallbacks(r);return true;}
+        Object getContext(){return this;}
+        boolean isFocused(){return focused;}
+        boolean isTextEditable(){return editable;}
+        int getWindowVisibility(){return window;}
+        int getSelectionStart(){return selectionStart;}
+        int getSelectionEnd(){return selectionEnd;}
+        Object getLayout(){return laidOut?layout:null;}
+        void invalidateCursorPath(){
+            invalidations++;
+            painted=owner.shouldRenderCursor();
+            if(onInvalidate!=null){Runnable action=onInvalidate;onInvalidate=null;action.run();}
+        }
+    }
+    static abstract class Editor {
+        final TextView mTextView=new TextView();
+        boolean mCursorVisible=true,mRenderCursorRegardlessTiming;
+        long mShowCursor;
+        int mBlinkInterval;
+        Editor(){
+            mTextView.owner=this;
+            mBlinkInterval=ViewConfiguration.get(mTextView.getContext()).getTextCursorBlinkIntervalMillis();
+        }
+        abstract void makeBlink();
+        abstract boolean shouldRenderCursor();
+        abstract boolean isBlinking();
+        abstract void onScreenStateChanged(int state);
+        abstract void setTextCursorBlinkIntervalMs(int time);
+    }
+    /* STOCK */
+    /* PATCHED */
+
+    static void require(boolean actual,String name){if(!actual)throw new AssertionError(name);}
+    record Result(int callbacks,int posts,int zeros,int invalidations,int pending,
+                  boolean rendered,boolean painted,boolean blinking) {}
+
+    static Result run(boolean patched,String scenario){
+        now=10_000;
+        ViewConfiguration.setting=scenario.startsWith("solid")?0:500;
+        Editor e=patched?new Patched():new Stock();
+        TextView v=e.mTextView;
+        Handler q=v.handler;
+        if(scenario.endsWith("no_layout"))v.laidOut=false;
+        if(scenario.equals("unfocused"))v.focused=false;
+        if(scenario.equals("selection"))v.selectionEnd=3;
+        if(scenario.equals("hidden_window"))v.window=View.INVISIBLE;
+        e.makeBlink();
+        switch(scenario){
+            case "solid","solid_no_layout","normal","unfocused","selection","hidden_window" ->
+                q.runUntil(now+2000,512);
+            case "resume_solid" -> {
+                q.runUntil(now+750,512);
+                require(!v.painted,"cursor must reach hidden phase");
+                ViewConfiguration.setting=0;
+                e.onScreenStateChanged(View.SCREEN_STATE_ON);
+                q.runUntil(now+2000,512);
+            }
+            case "queued_change","queued_change_no_layout" -> {
+                q.runUntil(now+500,512);
+                if(v.laidOut)require(!v.painted,"queued change must start hidden");
+                e.setTextCursorBlinkIntervalMs(0);
+                q.runUntil(now+2000,512);
+            }
+            case "suspend_resume" -> {
+                e.onScreenStateChanged(View.SCREEN_STATE_OFF);
+                q.runUntil(now+1500,512);
+                require(q.delivered==0,"suspended callback reached queue");
+                e.onScreenStateChanged(View.SCREEN_STATE_ON);
+                q.runUntil(now+2000,512);
+            }
+            case "restart_positive" -> {
+                q.runUntil(now+750,512);
+                ViewConfiguration.setting=0;
+                e.onScreenStateChanged(View.SCREEN_STATE_ON);
+                q.runUntil(now+99,32);
+                ViewConfiguration.setting=500;
+                e.onScreenStateChanged(View.SCREEN_STATE_ON);
+                require(q.queue.size()==1&&q.queue.peek().time==now+500,"positive restart deadline");
+                q.runUntil(now+1000,512);
+            }
+            case "reentrant_positive" -> {
+                e.setTextCursorBlinkIntervalMs(0);
+                v.onInvalidate=()->{e.setTextCursorBlinkIntervalMs(500);e.makeBlink();};
+                q.runUntil(now+500,1);
+                require(q.queue.peek().time==now+500,"reentrant restart deadline");
+            }
+            default -> throw new AssertionError(scenario);
+        }
+        return new Result(q.delivered,q.posts,q.zeroPosts,v.invalidations,q.queue.size(),
+                e.shouldRenderCursor(),v.painted,e.isBlinking());
+    }
+
+    public static void main(String[] args){
+        require(ViewConfiguration.get(null).getTextCursorBlinkIntervalMillis()==500,"default");
+        ViewConfiguration.setting=-1;
+        require(ViewConfiguration.get(null).getTextCursorBlinkIntervalMillis()==0,"negative clamp");
+        ViewConfiguration.setting=1;
+        require(ViewConfiguration.get(null).getTextCursorBlinkIntervalMillis()==333,"minimum clamp");
+        System.out.println("scenario,implementation,dispatched_callbacks,posts,zero_delay_posts,"
+                +"cursor_invalidations,still_queued,render_cursor,last_painted_cursor,is_blinking");
+        for(String scenario:new String[]{"solid","solid_no_layout","normal","resume_solid","queued_change",
+                "queued_change_no_layout","unfocused","selection","hidden_window","suspend_resume",
+                "restart_positive","reentrant_positive"}){
+            Result a=run(false,scenario),b=run(true,scenario);
+            require(b.zeros==0,"patched zero-delay post: "+scenario);
+            if(scenario.equals("normal")||scenario.equals("suspend_resume")
+                    ||scenario.equals("unfocused")||scenario.equals("selection")||scenario.equals("hidden_window"))
+                require(a.equals(b),"positive or eligibility control changed: "+scenario);
+            if(scenario.startsWith("solid")){
+                require(a.callbacks==512&&b.callbacks==0&&a.pending==1&&b.pending==0,"solid loop");
+                require(b.invalidations==(scenario.endsWith("no_layout")?0:1),"initial solid redraw");
+            }
+            if(scenario.equals("resume_solid")||scenario.equals("queued_change"))
+                require(!b.blinking&&b.pending==0&&b.invalidations==2&&b.painted,"terminal solid redraw");
+            if(scenario.equals("queued_change_no_layout"))
+                require(!b.blinking&&b.pending==0&&b.invalidations==0,"terminal no-layout");
+            if(scenario.equals("restart_positive"))
+                require(b.pending==1&&b.blinking&&a.painted==b.painted,"positive restart");
+            if(scenario.equals("reentrant_positive"))
+                require(a.pending==2&&b.pending==1&&b.blinking,"reentrant positive restart");
+            for(Result r:new Result[]{a,b}){
+                System.out.printf("%s,%s,%d,%d,%d,%d,%d,%b,%b,%b%n",scenario,r==a?"stock":"patched",
+                        r.callbacks,r.posts,r.zeros,r.invalidations,r.pending,r.rendered,r.painted,r.blinking);
+            }
+        }
+    }
+}

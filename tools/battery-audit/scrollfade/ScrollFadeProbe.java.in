@@ -1,0 +1,210 @@
+class ScrollFadeProbe {
+    static int time;
+    @interface NonNull {}
+    @interface Nullable {}
+    static class Rect {
+        int left=0,top=0,right=100,bottom=100;
+        int width(){return right-left;}
+        int height(){return bottom-top;}
+    }
+    static class Canvas {
+        int thumb,track,custom;
+        boolean quickReject(int a,int b,int c,int d){return false;}
+    }
+    static class SystemClock {static long uptimeMillis(){return time;}}
+    static class ColorFilter {}
+    static class ViewConfiguration {
+        static final int SCROLL_BAR_FADE_DURATION=250;
+        /* CONFIG */
+    }
+    static class Interpolator {
+        enum Result { FREEZE_END, NORMAL }
+        Result timeToValues(float[] values) {
+            int end=ViewConfiguration.getScrollBarFadeDuration();
+            if(time>=end)return Result.FREEZE_END;
+            values[0]=255f*(end-time)/end;
+            return Result.NORMAL;
+        }
+    }
+    static class Drawable {
+        interface Callback {void invalidateDrawable(Drawable who);}
+        Callback callback;
+        int alpha=255;
+        Rect bounds=new Rect();
+        void setCallback(Callback value){callback=value;}
+        Callback getCallback(){return callback;}
+        Rect getBounds(){return bounds;}
+        Rect getDirtyBounds(){return bounds;}
+        void setBounds(int l,int t,int r,int b){bounds.left=l;bounds.top=t;bounds.right=r;bounds.bottom=b;}
+        Drawable mutate(){return this;}
+        void setState(int[] state){}
+        int[] getState(){return new int[0];}
+        void setColorFilter(ColorFilter value){}
+        void setAlpha(int value){alpha=value;}
+        int getAlpha(){return alpha;}
+        void draw(Canvas canvas){canvas.thumb++;}
+        /* DRAWABLE */
+    }
+    static class InvalidatingThumb extends Drawable {
+        @Override void setAlpha(int value){super.setAlpha(value);invalidateSelf();}
+    }
+    static class ScrollBarUtils {
+        static int getThumbLength(int length,int thickness,int extent,int range){return length/2;}
+        static int getThumbOffset(int length,int thumb,int extent,int range,int offset){return 0;}
+    }
+    static class ScrollBarDrawable extends Drawable implements Drawable.Callback {
+        Drawable mVerticalTrack,mHorizontalTrack,mVerticalThumb,mHorizontalThumb;
+        int mRange,mExtent,mOffset,mAlpha=255;
+        boolean mVertical,mAlwaysDrawHorizontalTrack,mAlwaysDrawVerticalTrack;
+        boolean mBoundsChanged,mRangeChanged,mMutated,mHasSetAlpha,mHasSetColorFilter;
+        ColorFilter mColorFilter;
+        void drawTrack(Canvas canvas,Rect bounds,boolean vertical){
+            if((vertical?mVerticalTrack:mHorizontalTrack)!=null)canvas.track++;
+        }
+        void drawThumb(Canvas canvas,Rect bounds,int offset,int length,boolean vertical){
+            Drawable thumb=vertical?mVerticalThumb:mHorizontalThumb;
+            if(thumb!=null)thumb.draw(canvas);
+        }
+        /* SCROLL */
+    }
+    static class RoundScrollbarRenderer {
+        final View mParent;
+        RoundScrollbarRenderer(View p){mParent=p;}
+        void drawRoundScrollbars(Canvas c,float alpha,Rect b,boolean left){
+            if(alpha!=0 && computeScrollExtent(mParent.extent,mParent.range)>=0)c.thumb++;
+        }
+        /* ROUND */
+    }
+    static class ScrollabilityCache {
+        static final int OFF=0,ON=1,FADING=2;
+        final ScrollBarDrawable scrollBar=new ScrollBarDrawable();
+        final Interpolator scrollBarInterpolator=new Interpolator();
+        final Rect mScrollBarBounds=new Rect();
+        float[] interpolatorValues;
+        int state=FADING;
+        ScrollabilityCache(View host){scrollBar.setCallback(host);}
+    }
+    static class View implements Drawable.Callback {
+        static final int SCROLLBAR_POSITION_LEFT=1,SCROLLBAR_POSITION_DEFAULT=0;
+        final ScrollabilityCache mScrollCache=new ScrollabilityCache(this);
+        RoundScrollbarRenderer mRoundScrollbarRenderer;
+        int range=100,extent=100,mVerticalScrollbarPosition,mScrollX,mScrollY;
+        int explicit,callback;
+        boolean horizontal,vertical=true,canScroll;
+        Drawable mBackground,mDefaultFocusHighlight;
+        static class ForegroundInfo { Drawable mDrawable; }
+        ForegroundInfo mForegroundInfo;
+        boolean isHorizontalScrollBarEnabled(){return horizontal;}
+        boolean isVerticalScrollBarEnabled(){return vertical;}
+        boolean isVerticalScrollBarHidden(){return false;}
+        boolean isLayoutRtl(){return false;}
+        boolean canScrollVertically(int direction){return canScroll;}
+        int computeVerticalScrollRange(){return range;}
+        int computeVerticalScrollExtent(){return extent;}
+        int computeVerticalScrollOffset(){return 0;}
+        int computeHorizontalScrollRange(){return 100;}
+        int computeHorizontalScrollExtent(){return 100;}
+        int computeHorizontalScrollOffset(){return 0;}
+        void getVerticalScrollBarBounds(Rect bounds,Object touch){}
+        void getHorizontalScrollBarBounds(Rect bounds,Object touch){}
+        void onDrawHorizontalScrollBar(Canvas c,Drawable bar,int l,int t,int r,int b){bar.draw(c);}
+        void onDrawVerticalScrollBar(Canvas c,Drawable bar,int l,int t,int r,int b){bar.draw(c);}
+        void rebuildOutline(){}
+        void invalidate(int l,int t,int r,int b){callback++;}
+        void invalidate(Rect bounds){explicit++;}
+        void invalidate(){explicit++;}
+        /* VIEW */
+
+        void draw(Canvas c,String mode) {
+            if(mode.equals("stop") && (extent<=0 || range<=extent)) {
+                mScrollCache.state=ScrollabilityCache.OFF;
+                return;
+            }
+            if(mode.equals("no_explicit"))drawWithoutExplicitRepeat(c);
+            else onDrawScrollBars(c);
+        }
+    }
+    static class OverrideView extends View {
+        @Override void onDrawVerticalScrollBar(Canvas c,Drawable bar,int l,int t,int r,int b){c.custom++;}
+    }
+    static class CallbackView extends View {
+        Drawable scrollbar;
+        @Override void onDrawVerticalScrollBar(Canvas c,Drawable bar,int l,int t,int r,int b) {
+            scrollbar=bar;
+            super.onDrawVerticalScrollBar(c,bar,l,t,r,b);
+        }
+        @Override protected boolean verifyDrawable(Drawable who) {
+            return super.verifyDrawable(who) || scrollbar==who;
+        }
+    }
+
+    static void require(boolean ok,String key){if(!ok)throw new AssertionError(key);}
+    record Outcome(int observed,int painted,int callback,int scheduled,int delivered) {}
+
+    static Outcome run(String event,String mode) {
+        time=0;
+        View v=switch(event) {
+            case "custom_draw_hook" -> new OverrideView();
+            case "opt_in_drawable_callback" -> new CallbackView();
+            default -> new View();
+        };
+        Drawable thumb=event.equals("self_invalidating_thumb") || event.equals("opt_in_drawable_callback")
+                ? new InvalidatingThumb() : new Drawable();
+        if(!event.equals("late_attach"))v.mScrollCache.scrollBar.setVerticalThumbDrawable(thumb);
+        if(event.equals("always_track")) {
+            v.mScrollCache.scrollBar.mVerticalTrack=new Drawable();
+            v.mScrollCache.scrollBar.mAlwaysDrawVerticalTrack=true;
+        }
+        if(event.equals("wear_zero_extent")) {
+            v.mRoundScrollbarRenderer=new RoundScrollbarRenderer(v);
+            v.range=100;v.extent=0;v.canScroll=true;
+        }
+        if(event.equals("opt_in_drawable_callback")) {
+            v.mScrollCache.state=ScrollabilityCache.ON;
+            v.onDrawScrollBars(new Canvas());
+            v.mScrollCache.state=ScrollabilityCache.FADING;
+        }
+        Canvas canvas=new Canvas();
+        int frames=0,observed=-1;
+        boolean pending=true;
+        for(time=0; time<=288; time+=16) {
+            if(time==80 && event.equals("growing_content")) {v.range=200;pending=true;}
+            if(time==80 && event.equals("late_attach")) {
+                v.mScrollCache.scrollBar.setVerticalThumbDrawable(thumb);
+                observed=v.getVerticalScrollbarThumbDrawable().getAlpha();
+                pending=true;
+            }
+            if(time==80 && !event.equals("late_attach")) observed=thumb.getAlpha();
+            if(pending) {
+                frames++;
+                int prior=v.explicit+v.callback;
+                v.draw(canvas,mode);
+                pending=v.explicit+v.callback>prior;
+            }
+        }
+        return new Outcome(observed,canvas.thumb+canvas.track+canvas.custom,v.callback,v.explicit,frames);
+    }
+
+    public static void main(String[] args) {
+        System.out.println("case,mode,alpha_at_80ms,draw_calls,drawable_invalidations,explicit_invalidations,dispatched_draws");
+        for(String event:new String[]{"short_content","self_invalidating_thumb","custom_draw_hook",
+                                      "growing_content","late_attach","always_track","wear_zero_extent",
+                                      "opt_in_drawable_callback"}) {
+            Outcome a=run(event,"stock"),b=run(event,"stop"),c=run(event,"no_explicit");
+            switch(event) {
+                case "short_content","late_attach" -> require(a.observed==190&&b.observed==255,event);
+                case "self_invalidating_thumb" -> require(a.callback==0&&c.callback==0,event);
+                case "opt_in_drawable_callback" ->
+                        require(c.callback>0&&c.delivered>=a.delivered-1,event);
+                case "custom_draw_hook","growing_content","always_track","wear_zero_extent" ->
+                        require(a.painted>0 && b.painted==0,event);
+            }
+            Outcome[] cases={a,b,c};String[] names={"stock","stop","no_explicit"};
+            for(int i=0;i<cases.length;i++) {
+                Outcome r=cases[i];
+                System.out.printf("%s,%s,%d,%d,%d,%d,%d%n",event,names[i],r.observed,
+                        r.painted,r.callback,r.scheduled,r.delivered);
+            }
+        }
+    }
+}

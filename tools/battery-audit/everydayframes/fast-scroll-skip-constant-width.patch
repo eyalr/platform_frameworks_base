@@ -1,0 +1,21 @@
+diff --git a/src/com/android/launcher3/views/RecyclerViewFastScroller.java b/src/com/android/launcher3/views/RecyclerViewFastScroller.java
+index 66ce703964db82d16806b67231c3b84677de5105..0c12fe8539cac7ea7f375064648055bf6da28180 100644
+--- a/src/com/android/launcher3/views/RecyclerViewFastScroller.java
++++ b/src/com/android/launcher3/views/RecyclerViewFastScroller.java
+@@ -461,8 +461,14 @@ public class RecyclerViewFastScroller extends View {
+             mWidthAnimator.cancel();
+         }
+ 
+-        mWidthAnimator = ObjectAnimator.ofInt(this, TRACK_WIDTH,
+-                isScrolling ? mMaxWidth : mMinWidth);
++        final int targetWidth = isScrolling ? mMaxWidth : mMinWidth;
++        if (mWidth == targetWidth) {
++            // A quick release can cancel the opening animation before the width changes.
++            mWidthAnimator = null;
++            return;
++        }
++
++        mWidthAnimator = ObjectAnimator.ofInt(this, TRACK_WIDTH, targetWidth);
+         mWidthAnimator.setDuration(SCROLL_BAR_VIS_DURATION);
+         mWidthAnimator.start();
+     }

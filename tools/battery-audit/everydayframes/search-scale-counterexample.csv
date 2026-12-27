@@ -1,0 +1,3 @@
+path,observable_has_animator,scale_after_new_progress,scale_after_old_pulse
+stock,true,0.95,1.00
+hypothetical_skip,false,0.95,0.95

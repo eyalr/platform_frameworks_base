@@ -1,0 +1,150 @@
+diff --git a/core/java/android/widget/Editor.java b/core/java/android/widget/Editor.java
+index c886e3b38255df066bdf3c0fb9deca083b5a3ec4..2a89af909d89d1691bdd3b804acffa9e92c64c6b 100644
+--- a/core/java/android/widget/Editor.java
++++ b/core/java/android/widget/Editor.java
+@@ -3004,6 +3004,15 @@ public class Editor {
+     }
+ 
+     void makeBlink() {
++        if (mBlinkInterval == ViewConfiguration.NO_BLINK_TEXT_CURSOR_BLINK_INTERVAL_MS) {
++            suspendBlink();
++            // A cursor that was in its hidden phase may need one redraw to become solid.
++            if (shouldBlink() && mTextView.getLayout() != null) {
++                mTextView.invalidateCursorPath();
++            }
++            return;
++        }
++
+         if (shouldBlink()) {
+             mShowCursor = SystemClock.uptimeMillis();
+             if (mBlink == null) mBlink = new Blink();
+@@ -3036,6 +3045,11 @@ public class Editor {
+                 return;
+             }
+ 
++            if (mBlinkInterval == ViewConfiguration.NO_BLINK_TEXT_CURSOR_BLINK_INTERVAL_MS) {
++                makeBlink();
++                return;
++            }
++
+             mTextView.removeCallbacks(this);
+ 
+             if (shouldBlink()) {
+@@ -3043,7 +3057,11 @@ public class Editor {
+                     mTextView.invalidateCursorPath();
+                 }
+ 
+-                mTextView.postDelayed(this, mBlinkInterval);
++                if (mBlinkInterval != ViewConfiguration.NO_BLINK_TEXT_CURSOR_BLINK_INTERVAL_MS) {
++                    mTextView.postDelayed(this, mBlinkInterval);
++                } else {
++                    mCancelled = true;
++                }
+             }
+         }
+ 
+diff --git a/core/tests/coretests/src/android/widget/TextViewTest.java b/core/tests/coretests/src/android/widget/TextViewTest.java
+index 01a50d17cbbd0fe1d4db172b2fb7dd1ad5296a83..2b874790a1ae097d560fc71ef253c8a2ffaf682d 100644
+--- a/core/tests/coretests/src/android/widget/TextViewTest.java
++++ b/core/tests/coretests/src/android/widget/TextViewTest.java
+@@ -52,6 +52,7 @@ import android.text.method.OffsetMapping;
+ import android.text.method.TransformationMethod;
+ import android.view.Gravity;
+ import android.view.View;
++import android.view.ViewConfiguration;
+ import android.view.WindowManager;
+ import android.view.ViewGroup;
+ import android.view.accessibility.AccessibilityEvent;
+@@ -703,6 +704,92 @@ public class TextViewTest {
+         }
+     }
+ 
++    @Presubmit
++    @Test
++    @UiThreadTest
++    public void testSolidCursorDoesNotPostBlinkCallbacks() {
++        BlinkTrackingEditText editText = new BlinkTrackingEditText(mActivity);
++        editText.setText("test");
++        editText.setSelection(2);
++        editText.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);
++        editText.layout(0, 0, 100, 100);
++        editText.mTrackBlink = true;
++
++        Editor editor = editText.getEditorForTesting();
++        editor.setTextCursorBlinkIntervalMs(
++                ViewConfiguration.NO_BLINK_TEXT_CURSOR_BLINK_INTERVAL_MS);
++        editText.setCursorVisible(false);
++        editText.setCursorVisible(true);
++
++        assertNull(editText.mQueuedBlink);
++        assertFalse(editor.isBlinking());
++        assertTrue(editor.shouldRenderCursor());
++
++        editor.setTextCursorBlinkIntervalMs(500);
++        editText.setCursorVisible(false);
++        editText.setCursorVisible(true);
++        assertNotNull(editText.mQueuedBlink);
++        assertEquals(500L, editText.mQueuedDelay);
++
++        // Model an interval change after posting, before the existing callback runs.
++        editor.setTextCursorBlinkIntervalMs(
++                ViewConfiguration.NO_BLINK_TEXT_CURSOR_BLINK_INTERVAL_MS);
++        Runnable queuedBlink = editText.mQueuedBlink;
++        editText.mQueuedBlink = null;
++        queuedBlink.run();
++
++        assertNull(editText.mQueuedBlink);
++        assertFalse(editor.isBlinking());
++        assertTrue(editor.shouldRenderCursor());
++
++        editor.setTextCursorBlinkIntervalMs(500);
++        editText.setCursorVisible(false);
++        editText.setCursorVisible(true);
++        assertNotNull(editText.mQueuedBlink);
++        assertEquals(500L, editText.mQueuedDelay);
++        assertTrue(editor.isBlinking());
++    }
++
++    private static final class BlinkTrackingEditText extends EditText {
++        boolean mTrackBlink;
++        Runnable mQueuedBlink;
++        long mQueuedDelay;
++
++        BlinkTrackingEditText(Context context) {
++            super(context);
++        }
++
++        @Override
++        public boolean isFocused() {
++            return mTrackBlink;
++        }
++
++        @Override
++        public int getWindowVisibility() {
++            return View.VISIBLE;
++        }
++
++        @Override
++        public boolean postDelayed(Runnable action, long delayMillis) {
++            if (!mTrackBlink) {
++                return super.postDelayed(action, delayMillis);
++            }
++            // Keep the runnable off the real UI queue even if this test hits the old behavior.
++            mQueuedBlink = action;
++            mQueuedDelay = delayMillis;
++            return true;
++        }
++
++        @Override
++        public boolean removeCallbacks(Runnable action) {
++            if (mTrackBlink && mQueuedBlink == action) {
++                mQueuedBlink = null;
++                return true;
++            }
++            return super.removeCallbacks(action);
++        }
++    }
++
+     @Presubmit
+     @Test
+     @UiThreadTest

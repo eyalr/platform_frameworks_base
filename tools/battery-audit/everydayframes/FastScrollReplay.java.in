@@ -1,0 +1,225 @@
+import java.lang.management.ManagementFactory;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Locale;
+import java.util.Random;
+
+class FastScrollReplay {
+    static final int SCROLL_BAR_VIS_DURATION=150, TRACK_WIDTH=1;
+    static final int POPUP_SHOW=200, POPUP_HIDE=150;
+    static volatile long sink;
+
+    static class ObjectAnimator {
+        final Scroller target;
+        final int end;
+        int duration, start, startTime;
+        boolean running;
+        ObjectAnimator(Scroller target, int end) { this.target=target; this.end=end; }
+        static ObjectAnimator ofInt(Scroller target,int property,int value) {
+            if(property!=TRACK_WIDTH) throw new AssertionError();
+            return new ObjectAnimator(target,value);
+        }
+        void setDuration(int duration) { this.duration=duration; }
+        void start() {
+            start=target.mWidth;
+            startTime=target.time;
+            running=true;
+            target.active=this;
+            target.starts++;
+        }
+        void cancel() {
+            if(running) {
+                running=false;
+                target.cancels++;
+                target.active=null;
+            }
+        }
+        void pulse() {
+            target.pulses++;
+            double f=Math.min(1.0,(target.time-startTime)/(double)duration);
+            double eased=(1-Math.cos(Math.PI*f))*.5;
+            target.writeWidth((int)(start+eased*(end-start)));
+            if(f==1.0) {
+                running=false;
+                target.active=null;
+            }
+        }
+    }
+
+    static class Recycler {
+        final Scroller view;
+        Recycler(Scroller view) { this.view=view; }
+        void onFastScrollCompleted() { view.completions++; }
+    }
+
+    abstract static class Scroller {
+        final int mMinWidth,mMaxWidth;
+        final boolean mCanThumbDetach=true;
+        final Recycler mRv=new Recycler(this);
+        int mWidth,mTouchOffsetY,mLastTouchY,time,starts,pulses,cancels,invalidates,completions;
+        int popupChanges,popupUntil,overlapFrames,widthOnlyFrames;
+        boolean mPopupVisible,mIsDragging,mIsThumbDetached,mIgnoreDragGesture;
+        ObjectAnimator mWidthAnimator,active;
+        Scroller(int minimum,int maximum) {mMinWidth=minimum; mMaxWidth=maximum; mWidth=minimum;}
+        abstract void begin(int down,int last);
+        abstract void endFastScrolling();
+        abstract void writeWidth(int width);
+        void invalidate() {invalidates++;}
+        void animatePopupVisibility(boolean visible) {
+            if(mPopupVisible==visible) return;
+            mPopupVisible=visible;
+            popupChanges++;
+            popupUntil=time+(visible?POPUP_SHOW:POPUP_HIDE);
+        }
+        void frames(int count, int hz) {
+            if(count==0) return;
+            final int initial=time;
+            for(int i=1;i<=count;i++) {
+                time=initial+(i*1000+hz-1)/hz;
+                if(active!=null) {
+                    if(time<=popupUntil) overlapFrames++;
+                    else widthOnlyFrames++;
+                    active.pulse();
+                }
+            }
+        }
+        void resetCounters() {
+            starts=pulses=cancels=invalidates=completions=popupChanges=overlapFrames=widthOnlyFrames=0;
+        }
+    }
+
+    static final class Stock extends Scroller {
+        Stock(int min,int max) {super(min,max);}
+        @Override void begin(int down,int last) {calcTouchOffsetAndPrepToFastScroll(down,last);}
+        @Override void writeWidth(int width) {setTrackWidth(width);}
+        /* BEFORE */
+    }
+
+    static class Patched extends Scroller {
+        Patched(int min,int max) {super(min,max);}
+        @Override void begin(int down,int last) {calcTouchOffsetAndPrepToFastScroll(down,last);}
+        @Override void writeWidth(int width) {setTrackWidth(width);}
+        /* AFTER */
+    }
+
+    static class OverridingView extends Patched {
+        int overrideInvalidates;
+        OverridingView() {super(4,12);}
+        @Override void invalidate() {overrideInvalidates++; super.invalidate();}
+    }
+
+    static void require(boolean condition,String context) {
+        if(!condition) throw new AssertionError(context);
+    }
+
+    static void equalViews(Scroller a, Scroller b) {
+        require(a.mWidth==b.mWidth && a.mIsDragging==b.mIsDragging && a.mPopupVisible==b.mPopupVisible
+                && a.mIsThumbDetached==b.mIsThumbDetached && a.mTouchOffsetY==b.mTouchOffsetY
+                && a.mLastTouchY==b.mLastTouchY && a.mIgnoreDragGesture==b.mIgnoreDragGesture
+                && a.invalidates==b.invalidates && a.completions==b.completions
+                && a.popupChanges==b.popupChanges,"width, observer, or gesture state diverged");
+    }
+
+    static void compare(int hz,int steps) {
+        Scroller a=new Stock(4,12),b=new OverridingView();
+        for(Scroller s:List.of(a,b)) {s.begin(14,20);s.endFastScrolling();}
+        for(int i=0;i<13;i++) {a.frames(1,hz);b.frames(1,hz);equalViews(a,b);}
+        require(a.starts==2 && b.starts==1 && a.pulses>0 && b.pulses==0
+                && a.cancels==1 && b.cancels==1 && b.mWidthAnimator==null,"quick-release guard");
+        for(Scroller s:List.of(a,b)) s.begin(1,2);
+        for(int i=0;i<steps;i++) {a.frames(1,hz);b.frames(1,hz);equalViews(a,b);}
+        require(a.mWidth>4 && a.mWidth<12,"reversal fixture lacks motion");
+        for(Scroller s:List.of(a,b)) s.endFastScrolling();
+        for(int i=0;i<30;i++) {a.frames(1,hz);b.frames(1,hz);equalViews(a,b);}
+        require(b.mWidth==4 && b.active==null,"settled reversal");
+        require(((OverridingView)b).overrideInvalidates==a.invalidates,"subclass invalidation");
+    }
+
+    static void randomDifferential() {
+        for(int hz:new int[]{60,120}) {
+            compare(hz,hz==60?3:6);
+            Random random=new Random(738329);
+            for(int seed=0;seed<64;seed++) {
+                int min=1+random.nextInt(10);
+                int max=min+random.nextInt(15);
+                Scroller a=new Stock(min,max),b=new Patched(min,max);
+                for(int i=0;i<400;i++) {
+                    switch(random.nextInt(5)) {
+                        case 0 -> {a.begin(1,3);b.begin(1,3);}
+                        case 1 -> {a.endFastScrolling();b.endFastScrolling();}
+                        case 2 -> {a.mIsThumbDetached=false;b.mIsThumbDetached=false;}
+                        default -> {a.frames(1,hz);b.frames(1,hz);}
+                    }
+                    equalViews(a,b);
+                }
+                for(int i=0;i<30;i++) {a.frames(1,hz);b.frames(1,hz);equalViews(a,b);}
+            }
+        }
+    }
+
+    enum Work { RAPID, MOVED, FULL_DRAG, MIXED }
+    record Sample(double cpu,double allocation,double starts,double pulses,double invalidates,
+                  double widthOnly,double overlap) {}
+    static void work(Scroller s,Work work,int hz,int count) {
+        int settle=hz/4;
+        for(int i=0;i<count;i++) {
+            s.begin(0,4);
+            switch(work) {
+                case RAPID -> {}
+                case MOVED -> s.frames(hz/20,hz);
+                case FULL_DRAG -> s.frames(settle,hz);
+                case MIXED -> { if ((i&3)!=0) s.frames(hz/20,hz); }
+            }
+            s.endFastScrolling();
+            s.frames(settle,hz);
+        }
+        sink=s.pulses+s.invalidates+s.mWidth;
+    }
+    static Sample measure(Scroller s,Work work,int hz,int count) {
+        s.time=0;s.popupUntil=0;s.resetCounters();
+        var bean=(com.sun.management.ThreadMXBean)ManagementFactory.getThreadMXBean();
+        long thread=Thread.currentThread().threadId();
+        long allocated=bean.getThreadAllocatedBytes(thread);
+        long cpu=bean.getCurrentThreadCpuTime();
+        work(s,work,hz,count);
+        return new Sample((bean.getCurrentThreadCpuTime()-cpu)/(double)count,
+                (bean.getThreadAllocatedBytes(thread)-allocated)/(double)count,
+                s.starts/(double)count,s.pulses/(double)count,s.invalidates/(double)count,
+                s.widthOnlyFrames/(double)count,s.overlapFrames/(double)count);
+    }
+    static void benchmark() {
+        System.out.println("rate,case,stock_cpu_ns,patched_cpu_ns,stock_alloc_bytes,patched_alloc_bytes,"
+                +"stock_width_starts,patched_width_starts,stock_width_pulses,patched_width_pulses,"
+                +"stock_width_invalidations,patched_width_invalidations,stock_width_only_slots,"
+                +"patched_width_only_slots,stock_popup_overlap_slots,patched_popup_overlap_slots");
+        for(int hz:new int[]{60,120}) for(Work type:Work.values()) {
+            Scroller a=new Stock(4,12),b=new Patched(4,12);
+            work(a,type,hz,45000);work(b,type,hz,45000);
+            Sample[] original=new Sample[7],patched=new Sample[7];
+            for(int i=0;i<7;i++) {
+                if(i%2==0) {
+                    original[i]=measure(a,type,hz,18000);patched[i]=measure(b,type,hz,18000);
+                } else {
+                    patched[i]=measure(b,type,hz,18000);original[i]=measure(a,type,hz,18000);
+                }
+            }
+            double[] origTime=Arrays.stream(original).mapToDouble(Sample::cpu).sorted().toArray();
+            double[] newTime=Arrays.stream(patched).mapToDouble(Sample::cpu).sorted().toArray();
+            double[] origAlloc=Arrays.stream(original).mapToDouble(Sample::allocation).sorted().toArray();
+            double[] newAlloc=Arrays.stream(patched).mapToDouble(Sample::allocation).sorted().toArray();
+            Sample x=original[3],y=patched[3];
+            System.out.printf(Locale.ROOT,
+                "%d,%s,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f%n",
+                hz,type.name().toLowerCase(Locale.ROOT),origTime[3],newTime[3],origAlloc[3],newAlloc[3],
+                x.starts,y.starts,x.pulses,y.pulses,x.invalidates,y.invalidates,x.widthOnly,y.widthOnly,
+                x.overlap,y.overlap);
+        }
+    }
+    public static void main(String[] args) {
+        if(!Arrays.asList(args).contains("--stock-control")) {
+            randomDifferential();
+            System.err.println("PASS directed quick release/real reversal/subclass checks and 51,200 differential steps.");
+        }
+        if(!Arrays.asList(args).contains("--verify-only")) benchmark();
+    }
+}
