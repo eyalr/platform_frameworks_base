@@ -1,0 +1,270 @@
+import java.lang.management.ManagementFactory;
+import java.util.*;
+import java.util.concurrent.*;
+
+class HandoffReplay {
+    static final int MSG_PROCESS_ACTIVE_NETWORK = 4;
+    static final boolean DEBUG = false;
+    static final String TAG = "test";
+    static final long TTL = 10_000, MAX_WAIT = 31 * 60_000;
+    static final Tick sElapsedRealtimeClock = new Tick();
+    static class Tick { long now; long millis() { return now; } }
+    @interface NonNull {}
+    @interface Nullable {}
+    static class Flags { static boolean enabled = true; static boolean batchConnectivityJobsPerNetwork() { return enabled; } }
+    static class Slog {
+        static void wtf(String tag, String text) {}
+        static void d(String tag, String text) {}
+        static void i(String tag, String text) {}
+    }
+    static class ActivityManager { static final int PROCESS_STATE_BOUND_FOREGROUND_SERVICE = 5; }
+    record Network(int id) {}
+    static final Network WIFI = new Network(1), CELL = new Network(2), VPN = new Network(3), OTHER = new Network(4);
+    record JobStatus(Network network, boolean isReady, boolean shouldTreatAsExpeditedJob,
+                     boolean shouldTreatAsUserInitiatedJob, int getSourceUid) {
+        JobStatus(Network n, boolean ready) { this(n,ready,false,false,20); }
+    }
+    static class NetworkCapabilities {
+        static final int TRANSPORT_VPN = 4;
+        final List<Network> underlying;
+        final boolean vpn;
+        NetworkCapabilities(boolean vpn, List<Network> underlying) { this.vpn=vpn; this.underlying=underlying; }
+        boolean hasTransport(int type) { return vpn && type == TRANSPORT_VPN; }
+        List<Network> getUnderlyingNetworks() { return underlying; }
+    }
+    static class CachedNetworkMetadata {
+        long defaultNetworkActivationLastConfirmedTimeElapsed;
+        long defaultNetworkActivationLastCheckTimeElapsed;
+        long capabilitiesFirstAcquiredTimeElapsed;
+        NetworkCapabilities networkCapabilities;
+    }
+    static class CcConfig {
+        long NETWORK_ACTIVATION_EXPIRATION_MS = TTL;
+        long NETWORK_ACTIVATION_MAX_WAIT_TIME_MS = MAX_WAIT;
+    }
+    static class ArrayMap<K,V> extends LinkedHashMap<K,V> {}
+    static class ArraySet<T> extends ArrayList<T> { T valueAt(int index) { return get(index); } }
+    static class Handler {
+        int queued, sends, peak, scans;
+        boolean accept=true;
+        synchronized boolean sendEmptyMessage(int what) {
+            if (!accept) return false;
+            sends++; queued++; peak=Math.max(peak,queued); return true;
+        }
+        synchronized boolean pop() { if (queued == 0) return false; queued--; return true; }
+        synchronized void remove() { scans++; queued=0; }
+    }
+    static class Connections {
+        final Controller c;
+        int probes;
+        Connections(Controller c) { this.c=c; }
+        boolean isDefaultNetworkActive() { probes++; return c.warm.contains(c.mSystemDefaultNetwork); }
+    }
+    static class Controller {
+        final Object mLock=new Object();
+        final Map<Network,CachedNetworkMetadata> mAvailableNetworks=new HashMap<>();
+        final ArraySet<ArraySet<JobStatus>> mTrackedJobs=new ArraySet<>();
+        final Connections mConnManager=new Connections(this);
+        final Handler mHandler=new Handler();
+        final CcConfig mCcConfig=new CcConfig();
+        final Set<Network> warm=new HashSet<>();
+        final List<Integer> offered=new ArrayList<>();
+        final XListener mStateChangedListener=new XListener(this);
+        final Service mService=new Service();
+        Network mSystemDefaultNetwork;
+        CountDownLatch afterRemove;
+        int cold;
+        boolean record=true;
+        void onNetworkActive() { throw new AssertionError(); }
+        void handleWindow() { throw new AssertionError(); }
+        boolean isNetworkInStateForJobRunLocked(Network n) { throw new AssertionError(); }
+        boolean isNetworkInStateForJobRunLocked(JobStatus j) { throw new AssertionError(); }
+        void removeMessages(int what) { mHandler.remove(); if(afterRemove!=null) afterRemove.countDown(); }
+        NetworkCapabilities getNetworkCapabilities(Network n) {
+            CachedNetworkMetadata entry=mAvailableNetworks.get(n);
+            return entry==null ? null : entry.networkCapabilities;
+        }
+        void add(Network n, Network... under) {
+            CachedNetworkMetadata meta=new CachedNetworkMetadata();
+            meta.networkCapabilities=new NetworkCapabilities(n.equals(VPN),List.of(under));
+            mAvailableNetworks.put(n,meta);
+        }
+        void active(Network n) {
+            synchronized(mLock) {
+                mSystemDefaultNetwork=n;
+                if (n!=null) warm.add(n);
+                onNetworkActive();
+            }
+        }
+        void drain() { while (mHandler.pop()) handleWindow(); }
+    }
+    static class Service { int getUidProcState(int uid) { return uid; } }
+    static class XListener {
+        final Controller c;
+        XListener(Controller c) {this.c=c;}
+        void onRunJobNow(JobStatus j) {
+            if (!c.record) return;
+            c.offered.add(j.network.id);
+            if (!c.warm.contains(c.mSystemDefaultNetwork)) c.cold++;
+        }
+    }
+
+    /* BEFORE */
+    /* AFTER */
+
+    static void require(boolean test, String message) {
+        if (!test) throw new AssertionError(message);
+    }
+    static void await(CountDownLatch latch) {
+        try { require(latch.await(5,TimeUnit.SECONDS),"latch timeout"); }
+        catch(InterruptedException e) { throw new AssertionError(e); }
+    }
+    static Controller fixture(boolean patched) {
+        Controller c=patched ? new Patched() : new Original();
+        sElapsedRealtimeClock.now=4_000_000;
+        Flags.enabled=true;
+        c.add(WIFI); c.add(CELL); c.add(VPN,CELL); c.add(OTHER);
+        ArraySet<JobStatus> jobs=new ArraySet<>();
+        jobs.add(new JobStatus(WIFI,true)); jobs.add(new JobStatus(CELL,true));
+        jobs.add(new JobStatus(VPN,true)); jobs.add(new JobStatus(OTHER,false));
+        c.mTrackedJobs.add(jobs);
+        return c;
+    }
+    static void race(Controller c, boolean patched) {
+        c.active(WIFI);
+        CountDownLatch dequeued=new CountDownLatch(1);
+        c.afterRemove=new CountDownLatch(1);
+        Thread consumer=new Thread(() -> {
+            require(c.mHandler.pop(),"no queued signal in race");
+            dequeued.countDown();
+            c.handleWindow();
+        });
+        synchronized(c.mLock) {
+            consumer.start();
+            await(dequeued);
+            if (!patched) await(c.afterRemove);
+            c.active(CELL);
+        }
+        try { consumer.join(5000); }
+        catch(InterruptedException e) { throw new AssertionError(e); }
+        require(!consumer.isAlive(),"handler deadlocked");
+    }
+    static Controller run(boolean patched, String fixture) {
+        Controller c=fixture(patched);
+        switch(fixture) {
+            case "cold_replacement" -> { c.active(WIFI); c.mSystemDefaultNetwork=CELL; }
+            case "active_replacement" -> { c.active(WIFI); c.active(CELL); }
+            case "live_replacement" -> {
+                c.active(WIFI); c.mSystemDefaultNetwork=CELL; c.warm.add(CELL);
+            }
+            case "cached_replacement" -> {
+                c.active(CELL); c.drain(); c.offered.clear();
+                c.active(WIFI); c.mSystemDefaultNetwork=CELL;
+            }
+            case "cold_boot_replacement", "live_boot_replacement" -> {
+                sElapsedRealtimeClock.now=100;
+                c.active(WIFI); c.mSystemDefaultNetwork=CELL;
+                if(fixture.startsWith("live")) c.warm.add(CELL);
+            }
+            case "return_to_same_metadata" -> {
+                c.active(WIFI); c.mSystemDefaultNetwork=CELL; c.mSystemDefaultNetwork=WIFI;
+            }
+            case "newest_replaced_then_returns" -> { c.active(WIFI); c.active(CELL); c.mSystemDefaultNetwork=WIFI; }
+            case "default_null" -> { c.active(WIFI); c.mSystemDefaultNetwork=null; c.onNetworkActive(); }
+            case "no_metadata" -> { c.mSystemDefaultNetwork=new Network(89); c.onNetworkActive(); }
+            case "lost_then_reused" -> {
+                c.active(CELL); c.mAvailableNetworks.remove(CELL); c.warm.clear(); c.add(new Network(2));
+                c.mAvailableNetworks.get(CELL).capabilitiesFirstAcquiredTimeElapsed=sElapsedRealtimeClock.now;
+                sElapsedRealtimeClock.now+=MAX_WAIT+1;
+            }
+            case "expired_same_default" -> {
+                c.active(CELL); c.warm.clear(); sElapsedRealtimeClock.now += MAX_WAIT+1;
+            }
+            case "live_zero_expiration" -> {
+                c.mCcConfig.NETWORK_ACTIVATION_EXPIRATION_MS=0;
+                c.active(WIFI); c.mSystemDefaultNetwork=CELL; c.warm.add(CELL);
+            }
+            case "live_negative_expiration" -> {
+                c.mCcConfig.NETWORK_ACTIVATION_EXPIRATION_MS=-1;
+                c.active(WIFI); c.mSystemDefaultNetwork=CELL; c.warm.add(CELL);
+            }
+            case "flag_off" -> { c.active(CELL); Flags.enabled=false; }
+            case "burst" -> { for(int i=0;i<256;i++) c.active(CELL); }
+            case "handler_wait_race" -> race(c,patched);
+            case "enqueue_rejected" -> { c.mHandler.accept=false; c.active(WIFI);
+                                         c.mHandler.accept=true; c.active(CELL); }
+            default -> throw new AssertionError(fixture);
+        }
+        c.drain();
+        return c;
+    }
+    static double timed(boolean patched, int burst, int cycles) {
+        Controller c=fixture(patched);
+        c.record=false;
+        var timer=ManagementFactory.getThreadMXBean();
+        long start=timer.getCurrentThreadCpuTime();
+        for(int i=0;i<cycles;i++) {
+            for(int j=0;j<burst;j++) c.active(CELL);
+            c.drain();
+        }
+        return (timer.getCurrentThreadCpuTime()-start)/(double) cycles;
+    }
+    public static void main(String[] args) {
+        System.out.println("case,stock_cold_offers,patched_cold_offers,stock_offers,patched_offers,"
+                +"stock_sends,patched_sends,stock_peak_queue,patched_peak_queue,stock_remove_scans,patched_remove_scans");
+        for(String name: List.of("cold_replacement","active_replacement","live_replacement","cached_replacement",
+                "cold_boot_replacement","live_boot_replacement","return_to_same_metadata","newest_replaced_then_returns",
+                "default_null","no_metadata","lost_then_reused","expired_same_default","live_zero_expiration",
+                "live_negative_expiration","flag_off","burst","handler_wait_race","enqueue_rejected")) {
+            Controller a=run(false,name), b=run(true,name);
+            List<Integer> expected=switch(name) {
+                case "active_replacement","live_replacement","cached_replacement","live_boot_replacement",
+                        "expired_same_default","live_zero_expiration","live_negative_expiration","burst",
+                        "handler_wait_race","enqueue_rejected" -> List.of(VPN.id,CELL.id);
+                case "return_to_same_metadata","newest_replaced_then_returns" -> List.of(WIFI.id);
+                default -> List.of();
+            };
+            require(b.offered.equals(expected) && b.mHandler.peak<=1 && b.mHandler.scans==0,
+                    "bad patched output: "+name+" "+b.offered);
+            if (List.of("cold_replacement","cold_boot_replacement","lost_then_reused").contains(name))
+                require(a.cold==2 && b.cold==0,"expected stock-only cold opportunities: "+name);
+            if (name.equals("expired_same_default")) require(a.cold==b.cold,"same-network fallback changed");
+            if (name.equals("handler_wait_race"))
+                require(a.offered.size()==4,"stock queue race should release twice");
+            System.out.printf("%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d%n",name,a.cold,b.cold,
+                    a.offered.size(),b.offered.size(),a.mHandler.sends,b.mHandler.sends,
+                    a.mHandler.peak,b.mHandler.peak,a.mHandler.scans,b.mHandler.scans);
+        }
+        for(boolean patched : new boolean[]{false,true}) {
+            Controller c=fixture(patched);
+            c.mSystemDefaultNetwork=CELL;
+            require(c.isNetworkInStateForJobRunLocked(CELL),"ordinary inactive fallback changed");
+            Flags.enabled=false;
+            require(c.isNetworkInStateForJobRunLocked(OTHER),"flag-off eligibility changed");
+            Flags.enabled=true;
+            Network absent=new Network(9);
+            require(c.isNetworkInStateForJobRunLocked(new JobStatus(absent,true,true,false,20)),
+                    "expedited job bypass changed");
+            require(c.isNetworkInStateForJobRunLocked(new JobStatus(absent,true,false,true,20)),
+                    "user-initiated job bypass changed");
+            require(c.isNetworkInStateForJobRunLocked(new JobStatus(absent,true,false,false,4)),
+                    "foreground bypass changed");
+        }
+        System.out.println("burst_size,stock_thread_cpu_ns_per_burst,patched_thread_cpu_ns_per_burst");
+        for (int i=0;i<4;i++) {
+            timed(false,1,100000);
+            timed(true,1,100000);
+        }
+        for(int burst:new int[]{1,16,256}) {
+            int cycles = burst == 1 ? 100000 : 16000;
+            timed(false,burst,cycles); timed(true,burst,cycles);
+            double[] a=new double[7],b=new double[7];
+            for(int i=0;i<7;i++) {
+                if(i%2==0) { a[i]=timed(false,burst,cycles); b[i]=timed(true,burst,cycles); }
+                else { b[i]=timed(true,burst,cycles); a[i]=timed(false,burst,cycles); }
+            }
+            Arrays.sort(a); Arrays.sort(b);
+            System.out.printf(Locale.ROOT,"%d,%.2f,%.2f%n",burst,a[3],b[3]);
+        }
+    }
+}

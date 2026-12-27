@@ -1,0 +1,8 @@
+scenario,version,downloader_invocations,successful_fixture_payload_bytes,download_wake_lock_acquires,native_injections
+superseded_retry,stock,3,131072,3,2
+injection_delayed_after_new_failure,stock,5,196608,5,3
+dequeued_retry_observes_offline,stock,3,131072,3,2
+superseded_retry,patch,2,65536,2,1
+injection_delayed_after_new_failure,patch,4,131072,4,2
+dequeued_retry_observes_offline,patch,2,65536,2,1
+PASS: 9 scenarios each for stock and patch, with wake-lock accounting

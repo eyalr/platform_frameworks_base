@@ -1,0 +1,129 @@
+diff --git a/services/core/java/com/android/server/location/gnss/GnssLocationProvider.java b/services/core/java/com/android/server/location/gnss/GnssLocationProvider.java
+index 67b5977492cdb4cfaa3f1b5116f4997d69395337..26ae7ac38aaa370d48429dbc0f59d5e9dd946de9 100644
+--- a/services/core/java/com/android/server/location/gnss/GnssLocationProvider.java
++++ b/services/core/java/com/android/server/location/gnss/GnssLocationProvider.java
+@@ -52,6 +52,7 @@ import static java.lang.Math.max;
+ import static java.util.concurrent.TimeUnit.MILLISECONDS;
+ 
+ import android.annotation.Hide;
++import android.annotation.Nullable;
+ import android.app.AlarmManager;
+ import android.app.AppOpsManager;
+ import android.content.BroadcastReceiver;
+@@ -106,6 +107,7 @@ import android.text.TextUtils;
+ import android.text.format.DateUtils;
+ import android.util.Log;
+ import android.util.Pair;
++import android.util.SparseArray;
+ import android.util.TimeUtils;
+ 
+ import com.android.internal.annotations.GuardedBy;
+@@ -299,6 +301,10 @@ public class GnssLocationProvider extends AbstractLocationProvider implements
+     private final Set<Integer> mPendingDownloadPsdsTypes = new HashSet<>();
+     @GuardedBy("mLock")
+     private final Set<Integer> mDownloadInProgressPsdsTypes = new HashSet<>();
++    // Each type's retries share a token until a download of that type succeeds.
++    @GuardedBy("mLock")
++    @Nullable
++    private SparseArray<Object> mPsdsRetryTokens;
+ 
+     /**
+      * Properties loaded from PROPERTIES_FILE.
+@@ -758,19 +764,27 @@ public class GnssLocationProvider extends AbstractLocationProvider implements
+     }
+ 
+     private void handleDownloadPsdsData(int psdsType) {
++        handleDownloadPsdsData(psdsType, null);
++    }
++
++    private void handleDownloadPsdsData(int psdsType, @Nullable Object retryToken) {
+         if (!mSupportsPsds) {
+             // native code reports psds not supported, don't try
+             Log.d(TAG, "handleDownloadPsdsData() called when PSDS not supported");
+             return;
+         }
+-        if (!mNetworkConnectivityHandler.isDataNetworkConnected()) {
+-            // try again when network is up
+-            synchronized (mLock) {
++        final boolean connected = mNetworkConnectivityHandler.isDataNetworkConnected();
++        synchronized (mLock) {
++            // Removing callbacks cannot stop one that has already been dequeued.
++            if (retryToken != null && (mPsdsRetryTokens == null
++                    || mPsdsRetryTokens.get(psdsType) != retryToken)) {
++                return;
++            }
++            if (!connected) {
++                // try again when network is up
+                 mPendingDownloadPsdsTypes.add(psdsType);
++                return;
+             }
+-            return;
+-        }
+-        synchronized (mLock) {
+             if (mDownloadInProgressPsdsTypes.contains(psdsType)) {
+                 if (DEBUG) {
+                     Log.d(TAG,
+@@ -788,6 +802,9 @@ public class GnssLocationProvider extends AbstractLocationProvider implements
+                     mGnssConfiguration.getProperties());
+             byte[] data = psdsDownloader.downloadPsdsData(psdsType);
+             if (data != null) {
++                // Retire retries before clearing the in-progress state for this type.
++                // The asynchronous injection callback can run after a newer failure.
++                cancelPsdsRetries(psdsType);
+                 mHandler.post(() -> {
+                     FrameworkStatsLog.write(FrameworkStatsLog.GNSS_PSDS_DOWNLOAD_REPORTED,
+                             psdsType);
+@@ -811,11 +828,7 @@ public class GnssLocationProvider extends AbstractLocationProvider implements
+                 // Try download PSDS data again later according to backoff time.
+                 // Since this is delayed and not urgent, we do not hold a wake lock here.
+                 // The arg2 below should not be 1 otherwise the wakelock will be under-locked.
+-                long backoffMillis;
+-                synchronized (mLock) {
+-                    backoffMillis = mPsdsBackOff.nextBackoffMillis();
+-                }
+-                mHandler.postDelayed(() -> handleDownloadPsdsData(psdsType), backoffMillis);
++                schedulePsdsRetry(psdsType);
+             }
+ 
+             // Release wake lock held by task, synchronize on mLock in case multiple
+@@ -835,6 +848,40 @@ public class GnssLocationProvider extends AbstractLocationProvider implements
+         });
+     }
+ 
++    private void schedulePsdsRetry(int psdsType) {
++        final long backoffMillis;
++        final Object retryToken;
++        synchronized (mLock) {
++            backoffMillis = mPsdsBackOff.nextBackoffMillis();
++            if (mPsdsRetryTokens == null) {
++                mPsdsRetryTokens = new SparseArray<>();
++            }
++            Object token = mPsdsRetryTokens.get(psdsType);
++            if (token == null) {
++                token = new Object();
++                mPsdsRetryTokens.put(psdsType, token);
++            }
++            retryToken = token;
++        }
++        mHandler.postDelayed(() -> handleDownloadPsdsData(psdsType, retryToken),
++                retryToken, backoffMillis);
++    }
++
++    private void cancelPsdsRetries(int psdsType) {
++        final Object retryToken;
++        synchronized (mLock) {
++            if (mPsdsRetryTokens == null) {
++                return;
++            }
++            retryToken = mPsdsRetryTokens.get(psdsType);
++            if (retryToken == null) {
++                return;
++            }
++            mPsdsRetryTokens.remove(psdsType);
++        }
++        mHandler.removeCallbacksAndMessages(retryToken);
++    }
++
+     private void injectLocation(Location location) {
+         if (!location.isMock()) {
+             mGnssNative.injectLocation(location);
