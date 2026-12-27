@@ -300,6 +300,12 @@ public class EdgeEffect {
         return mState == STATE_IDLE;
     }
 
+    /** Returns whether the current stretch is held by a pull instead of animating. */
+    final boolean isPullingStretch() {
+        return mState == STATE_PULL && getClass() == EdgeEffect.class
+                && getCurrentEdgeEffectBehavior() == TYPE_STRETCH;
+    }
+
     /**
      * Immediately finish the current animation.
      * After this call {@link #isFinished()} will return true.

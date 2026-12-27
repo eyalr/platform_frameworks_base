@@ -18,6 +18,7 @@ package android.widget;
 
 import static android.view.flags.Flags.viewVelocityApi;
 
+import android.animation.ValueAnimator;
 import android.annotation.ColorInt;
 import android.annotation.FlaggedApi;
 import android.annotation.Hide;
@@ -29,6 +30,7 @@ import android.content.Context;
 import android.content.res.Configuration;
 import android.content.res.TypedArray;
 import android.graphics.Canvas;
+import android.graphics.RecordingCanvas;
 import android.graphics.Rect;
 import android.os.Build;
 import android.os.Build.VERSION_CODES;
@@ -101,6 +103,12 @@ public class ScrollView extends FrameLayout {
      * scrolling quickly.
      */
     private static final float FLING_DESTRETCH_FACTOR = 4f;
+
+    private final boolean mCanSuppressHeldStretch;
+    private boolean mStretchInvalidationSuppressed;
+    private boolean mStretchPulledSinceDraw;
+    private boolean mRedrawStretchOnVisible;
+    private ValueAnimator.DurationScaleChangeListener mStretchDurationScaleListener;
 
     // The view is currently not scrolling
     private static final int SCROLL_STATE_NONE = 0;
@@ -280,6 +288,9 @@ public class ScrollView extends FrameLayout {
 
     public ScrollView(Context context, AttributeSet attrs, int defStyleAttr, int defStyleRes) {
         super(context, attrs, defStyleAttr, defStyleRes);
+        // Older apps can mutate the hidden EdgeEffect fields without invalidating the view.
+        mCanSuppressHeldStretch = getClass() == ScrollView.class
+                && context.getApplicationInfo().targetSdkVersion > VERSION_CODES.P;
         mEdgeGlowTop = new EdgeEffect(context, attrs);
         mEdgeGlowBottom = new EdgeEffect(context, attrs);
         initScrollView();
@@ -796,10 +807,13 @@ public class ScrollView extends FrameLayout {
                     endDragTrace();
                 }
                 // Catch the edge effect if it is active.
+                invalidateSuppressedStretch();
                 if (!mEdgeGlowTop.isFinished()) {
+                    mStretchPulledSinceDraw = mCanSuppressHeldStretch;
                     mEdgeGlowTop.onPullDistance(0f, ev.getX() / getWidth());
                 }
                 if (!mEdgeGlowBottom.isFinished()) {
+                    mStretchPulledSinceDraw = mCanSuppressHeldStretch;
                     mEdgeGlowBottom.onPullDistance(0f, 1f - ev.getX() / getWidth());
                 }
                 if (mIsBeingDragged && mScrollStrictSpan == null) {
@@ -813,6 +827,7 @@ public class ScrollView extends FrameLayout {
             case MotionEvent.ACTION_UP:
                 /* Release the drag */
                 mIsBeingDragged = false;
+                invalidateSuppressedStretch();
                 endDragTrace();
                 mActivePointerId = INVALID_POINTER;
                 recycleVelocityTracker();
@@ -835,6 +850,14 @@ public class ScrollView extends FrameLayout {
 
     private boolean shouldDisplayEdgeEffects() {
         return getOverScrollMode() != OVER_SCROLL_NEVER;
+    }
+
+    @Override
+    public void setOverScrollMode(int mode) {
+        super.setOverScrollMode(mode);
+        if (mode == OVER_SCROLL_NEVER) {
+            invalidateSuppressedStretch();
+        }
     }
 
     @Override
@@ -922,13 +945,18 @@ public class ScrollView extends FrameLayout {
                             (overscrollMode == OVER_SCROLL_IF_CONTENT_SCROLLS && range > 0);
 
                     final float displacement = ev.getX(activePointerIndex) / getWidth();
+                    boolean retractedEdge = false;
                     if (canOverscroll) {
                         int consumed = 0;
                         if (deltaY < 0 && mEdgeGlowBottom.getDistance() != 0f) {
+                            retractedEdge = true;
+                            mStretchPulledSinceDraw = mCanSuppressHeldStretch;
                             consumed = Math.round(getHeight()
                                     * mEdgeGlowBottom.onPullDistance((float) deltaY / getHeight(),
                                     1 - displacement));
                         } else if (deltaY > 0 && mEdgeGlowTop.getDistance() != 0f) {
+                            retractedEdge = true;
+                            mStretchPulledSinceDraw = mCanSuppressHeldStretch;
                             consumed = Math.round(-getHeight()
                                     * mEdgeGlowTop.onPullDistance((float) -deltaY / getHeight(),
                                     displacement));
@@ -949,6 +977,7 @@ public class ScrollView extends FrameLayout {
                     } else if (canOverscroll && deltaY != 0f) {
                         final int pulledToY = oldY + deltaY;
                         if (pulledToY < 0) {
+                            mStretchPulledSinceDraw = mCanSuppressHeldStretch;
                             mEdgeGlowTop.onPullDistance((float) -deltaY / getHeight(),
                                     displacement);
                             if (!mEdgeGlowBottom.isFinished()) {
@@ -956,6 +985,7 @@ public class ScrollView extends FrameLayout {
                             }
                             hitTopLimit = true;
                         } else if (pulledToY > range) {
+                            mStretchPulledSinceDraw = mCanSuppressHeldStretch;
                             mEdgeGlowBottom.onPullDistance((float) deltaY / getHeight(),
                                     1.f - displacement);
                             if (!mEdgeGlowTop.isFinished()) {
@@ -965,8 +995,13 @@ public class ScrollView extends FrameLayout {
                         }
                         if (shouldDisplayEdgeEffects()
                                 && (!mEdgeGlowTop.isFinished() || !mEdgeGlowBottom.isFinished())) {
-                            postInvalidateOnAnimation();
+                            postInvalidateForEdgeEffect();
                         }
+                    }
+                    if (retractedEdge) {
+                        // The pull can consume the entire delta, or nested scrolling can
+                        // bypass the normal edge invalidation even while the stretch changes.
+                        invalidateSuppressedStretch();
                     }
                 }
 
@@ -1931,8 +1966,22 @@ public class ScrollView extends FrameLayout {
     }
 
     @Override
+    public void onVisibilityAggregated(boolean isVisible) {
+        super.onVisibilityAggregated(isVisible);
+        if (!isVisible && mStretchDurationScaleListener != null) {
+            mRedrawStretchOnVisible = true;
+            updateStretchInvalidation(false);
+        } else if (isVisible && mRedrawStretchOnVisible) {
+            mRedrawStretchOnVisible = false;
+            postInvalidateOnAnimation();
+        }
+    }
+
+    @Override
     protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
+        mRedrawStretchOnVisible |= mStretchDurationScaleListener != null;
+        updateStretchInvalidation(false);
 
         if (mScrollStrictSpan != null) {
             mScrollStrictSpan.finish();
@@ -2046,6 +2095,7 @@ public class ScrollView extends FrameLayout {
                 if (!mEdgeGlowTop.isFinished()) {
                     if (shouldAbsorb(mEdgeGlowTop, -velocityY)) {
                         mEdgeGlowTop.onAbsorb(-velocityY);
+                        invalidateSuppressedStretch();
                         setScrollState(SCROLL_STATE_NONE);
                     } else {
                         fling(velocityY);
@@ -2053,6 +2103,7 @@ public class ScrollView extends FrameLayout {
                 } else if (!mEdgeGlowBottom.isFinished()) {
                     if (shouldAbsorb(mEdgeGlowBottom, velocityY)) {
                         mEdgeGlowBottom.onAbsorb(velocityY);
+                        invalidateSuppressedStretch();
                         setScrollState(SCROLL_STATE_NONE);
                     } else {
                         fling(velocityY);
@@ -2094,6 +2145,7 @@ public class ScrollView extends FrameLayout {
             mEdgeGlowTop.onRelease();
             mEdgeGlowBottom.onRelease();
         }
+        invalidateSuppressedStretch();
 
         if (mScrollStrictSpan != null) {
             mScrollStrictSpan.finish();
@@ -2164,58 +2216,128 @@ public class ScrollView extends FrameLayout {
     public void draw(Canvas canvas) {
         super.draw(canvas);
         if (shouldDisplayEdgeEffects()) {
-            final int scrollY = mScrollY;
-            final boolean clipToPadding = getClipToPadding();
-            if (!mEdgeGlowTop.isFinished()) {
-                final int restoreCount = canvas.save();
-                final int width;
-                final int height;
-                final float translateX;
-                final float translateY;
-                if (clipToPadding) {
-                    width = getWidth() - mPaddingLeft - mPaddingRight;
-                    height = getHeight() - mPaddingTop - mPaddingBottom;
-                    translateX = mPaddingLeft;
-                    translateY = mPaddingTop;
-                } else {
-                    width = getWidth();
-                    height = getHeight();
-                    translateX = 0;
-                    translateY = 0;
-                }
-                canvas.translate(translateX, Math.min(0, scrollY) + translateY);
-                mEdgeGlowTop.setSize(width, height);
-                if (mEdgeGlowTop.draw(canvas)) {
-                    postInvalidateOnAnimation();
-                }
-                canvas.restoreToCount(restoreCount);
+            final boolean topFinished = mEdgeGlowTop.isFinished();
+            if (!topFinished || !mEdgeGlowBottom.isFinished()) {
+                drawEdgeEffects(canvas, topFinished);
+                return;
             }
-            if (!mEdgeGlowBottom.isFinished()) {
-                final int restoreCount = canvas.save();
-                final int width;
-                final int height;
-                final float translateX;
-                final float translateY;
-                if (clipToPadding) {
-                    width = getWidth() - mPaddingLeft - mPaddingRight;
-                    height = getHeight() - mPaddingTop - mPaddingBottom;
-                    translateX = mPaddingLeft;
-                    translateY = mPaddingTop;
-                } else {
-                    width = getWidth();
-                    height = getHeight();
-                    translateX = 0;
-                    translateY = 0;
-                }
-                canvas.translate(-width + translateX,
-                            Math.max(getScrollRange(), scrollY) + height + translateY);
-                canvas.rotate(180, width, 0);
-                mEdgeGlowBottom.setSize(width, height);
-                if (mEdgeGlowBottom.draw(canvas)) {
-                    postInvalidateOnAnimation();
-                }
-                canvas.restoreToCount(restoreCount);
+        }
+        if (mStretchDurationScaleListener != null) {
+            finishStretchDraw(canvas, false);
+        }
+    }
+
+    private void drawEdgeEffects(Canvas canvas, boolean topFinished) {
+        boolean holdingStretch = false;
+        final int scrollY = mScrollY;
+        final boolean clipToPadding = getClipToPadding();
+        if (!topFinished) {
+            final int restoreCount = canvas.save();
+            final int width;
+            final int height;
+            final float translateX;
+            final float translateY;
+            if (clipToPadding) {
+                width = getWidth() - mPaddingLeft - mPaddingRight;
+                height = getHeight() - mPaddingTop - mPaddingBottom;
+                translateX = mPaddingLeft;
+                translateY = mPaddingTop;
+            } else {
+                width = getWidth();
+                height = getHeight();
+                translateX = 0;
+                translateY = 0;
             }
+            canvas.translate(translateX, Math.min(0, scrollY) + translateY);
+            mEdgeGlowTop.setSize(width, height);
+            holdingStretch |= drawEdgeEffect(mEdgeGlowTop, canvas);
+            canvas.restoreToCount(restoreCount);
+        }
+        if (topFinished || !mEdgeGlowBottom.isFinished()) {
+            final int restoreCount = canvas.save();
+            final int width;
+            final int height;
+            final float translateX;
+            final float translateY;
+            if (clipToPadding) {
+                width = getWidth() - mPaddingLeft - mPaddingRight;
+                height = getHeight() - mPaddingTop - mPaddingBottom;
+                translateX = mPaddingLeft;
+                translateY = mPaddingTop;
+            } else {
+                width = getWidth();
+                height = getHeight();
+                translateX = 0;
+                translateY = 0;
+            }
+            canvas.translate(-width + translateX,
+                        Math.max(getScrollRange(), scrollY) + height + translateY);
+            canvas.rotate(180, width, 0);
+            mEdgeGlowBottom.setSize(width, height);
+            holdingStretch |= drawEdgeEffect(mEdgeGlowBottom, canvas);
+            canvas.restoreToCount(restoreCount);
+        }
+        if (mStretchPulledSinceDraw) {
+            mStretchPulledSinceDraw = false;
+        }
+        if (holdingStretch || mStretchDurationScaleListener != null) {
+            finishStretchDraw(canvas, holdingStretch);
+        }
+    }
+
+    private void finishStretchDraw(Canvas canvas, boolean holdingStretch) {
+        if (!(canvas instanceof RecordingCanvas)) {
+            // Another canvas can end the effect without re-recording this view.
+            invalidateSuppressedStretch();
+        }
+        updateStretchInvalidation(holdingStretch);
+    }
+
+    private boolean drawEdgeEffect(EdgeEffect edgeEffect, Canvas canvas) {
+        if (!edgeEffect.draw(canvas)) {
+            return false;
+        }
+        // Wait for a confirming draw with no new pull before parking invalidations.
+        if (mIsBeingDragged && mCanSuppressHeldStretch && !mStretchPulledSinceDraw
+                && edgeEffect.isPullingStretch()) {
+            return true;
+        }
+        postInvalidateForEdgeEffect();
+        return false;
+    }
+
+    private void postInvalidateForEdgeEffect() {
+        mStretchInvalidationSuppressed = false;
+        postInvalidateOnAnimation();
+    }
+
+    private void invalidateSuppressedStretch() {
+        if (mStretchInvalidationSuppressed) {
+            postInvalidateForEdgeEffect();
+        }
+    }
+
+    private void updateStretchInvalidation(boolean holdingStretch) {
+        if (!holdingStretch && mStretchDurationScaleListener == null) {
+            return;
+        }
+        mStretchInvalidationSuppressed = holdingStretch;
+        if (holdingStretch) {
+            if (mStretchDurationScaleListener == null) {
+                mStretchDurationScaleListener = scale -> {
+                    if (scale == 0f) {
+                        postInvalidateOnAnimation();
+                    }
+                };
+                ValueAnimator.registerDurationScaleChangeListener(mStretchDurationScaleListener);
+            }
+            // Cover a scale change between drawing the stretch and registering the listener.
+            if (!ValueAnimator.areAnimatorsEnabled()) {
+                invalidateSuppressedStretch();
+            }
+        } else if (mStretchDurationScaleListener != null) {
+            ValueAnimator.unregisterDurationScaleChangeListener(mStretchDurationScaleListener);
+            mStretchDurationScaleListener = null;
         }
     }
 
