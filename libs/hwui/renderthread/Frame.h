@@ -18,6 +18,10 @@
 
 #include <stdint.h>
 
+#if defined(HWUI_ENABLE_SPARSE_DAMAGE_TRACE) && HWUI_ENABLE_SPARSE_DAMAGE_TRACE
+#include "SparseDamageTrace.h"
+#endif
+
 struct SkRect;
 typedef void* EGLSurface;
 
@@ -37,6 +41,11 @@ public:
     // for what this means
     int32_t bufferAge() const { return mBufferAge; }
 
+#if defined(HWUI_ENABLE_SPARSE_DAMAGE_TRACE) && HWUI_ENABLE_SPARSE_DAMAGE_TRACE
+    // Diagnostic metadata populated during damage calculation.
+    SparseDamageTrace& sparseDamageTrace() const { return mSparseDamageTrace; }
+#endif
+
 private:
     Frame() {}
     friend class EglManager;
@@ -44,6 +53,9 @@ private:
     int32_t mWidth;
     int32_t mHeight;
     int32_t mBufferAge;
+#if defined(HWUI_ENABLE_SPARSE_DAMAGE_TRACE) && HWUI_ENABLE_SPARSE_DAMAGE_TRACE
+    mutable SparseDamageTrace mSparseDamageTrace;
+#endif
 
     EGLSurface mSurface;
 

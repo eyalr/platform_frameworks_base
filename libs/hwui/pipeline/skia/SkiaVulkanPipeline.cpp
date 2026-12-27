@@ -68,7 +68,20 @@ MakeCurrentResult SkiaVulkanPipeline::makeCurrent() {
 
 Frame SkiaVulkanPipeline::getFrame() {
     LOG_ALWAYS_FATAL_IF(mVkSurface == nullptr, "getFrame() called on a context with no surface!");
+#if defined(HWUI_ENABLE_SPARSE_DAMAGE_TRACE) && HWUI_ENABLE_SPARSE_DAMAGE_TRACE
+    Frame frame = vulkanManager().dequeueNextBuffer(mVkSurface);
+    if (ATRACE_ENABLED() && !mHardwareBuffer && frame.width() > 0 && frame.height() > 0 &&
+        frame.width() <= SparseDamageTrace::kMaxExtent &&
+        frame.height() <= SparseDamageTrace::kMaxExtent && !Properties::skpCaptureEnabled &&
+        !isCapturingSkp() && !Properties::debugOverdraw && !Properties::showDirtyRegions &&
+        Properties::getProfileType() == ProfileType::None &&
+        mVkSurface->getCurrentPreTransform().isIdentity()) {
+        frame.sparseDamageTrace().enable();
+    }
+    return frame;
+#else
     return vulkanManager().dequeueNextBuffer(mVkSurface);
+#endif
 }
 
 IRenderPipeline::DrawResult SkiaVulkanPipeline::draw(
@@ -90,6 +103,23 @@ IRenderPipeline::DrawResult SkiaVulkanPipeline::draw(
     if (backBuffer.get() == nullptr) {
         return {false, -1, android::base::unique_fd{}};
     }
+
+#if defined(HWUI_ENABLE_SPARSE_DAMAGE_TRACE) && HWUI_ENABLE_SPARSE_DAMAGE_TRACE
+    const SparseDamageTrace& sparse = frame.sparseDamageTrace();
+    if (sparse.enabled() && preTransform.isIdentity() && ATRACE_ENABLED()) {
+        SkRect visible = dirty;
+        if (visible.isFinite() && visible.intersect(SkRect::MakeIWH(frame.width(), frame.height()))) {
+            const SkIRect bounds = visible.roundOut();
+            const auto estimate = sparse.estimate({bounds.fLeft, bounds.fTop,
+                                                   bounds.fRight, bounds.fBottom});
+            ATRACE_FORMAT_INSTANT(
+                    "HWUI sparse damage age=%d base=%" PRId64 " bounded=%" PRId64
+                    " rects=%d status=%d",
+                    frame.bufferAge(), estimate.baseline, estimate.bounded, estimate.rectCount,
+                    static_cast<int>(estimate.status));
+        }
+    }
+#endif
 
     // update the coordinates of the global light position based on surface rotation
     SkPoint lightCenter = preTransform.mapPoint({lightGeometry.center.x, lightGeometry.center.y});

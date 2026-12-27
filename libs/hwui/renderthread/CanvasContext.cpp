@@ -1288,6 +1288,21 @@ bool CanvasContext::surfaceRequiresRedraw() {
     return width != mLastFrameWidth || height != mLastFrameHeight;
 }
 
+#if defined(HWUI_ENABLE_SPARSE_DAMAGE_TRACE) && HWUI_ENABLE_SPARSE_DAMAGE_TRACE
+static void traceDamageRect(const Frame& frame, const SkRect& damage) {
+    auto& trace = frame.sparseDamageTrace();
+    if (!trace.collecting()) return;
+    if (!damage.isFinite() || damage.fLeft < 0 || damage.fTop < 0 ||
+        damage.fRight > frame.width() || damage.fBottom > frame.height()) {
+        trace.fallback(SparseDamageTrace::Status::Invalid);
+        return;
+    }
+    if (damage.isEmpty()) return;
+    const SkIRect rounded = damage.roundOut();
+    trace.add({rounded.fLeft, rounded.fTop, rounded.fRight, rounded.fBottom});
+}
+#endif
+
 SkRect CanvasContext::computeDirtyRect(const Frame& frame, SkRect* dirty) {
     if (frame.width() != mLastFrameWidth || frame.height() != mLastFrameHeight) {
         // can't rely on prior content of window if viewport size changes
@@ -1308,6 +1323,9 @@ SkRect CanvasContext::computeDirtyRect(const Frame& frame, SkRect* dirty) {
 
     if (dirty->isEmpty()) {
         dirty->setIWH(frame.width(), frame.height());
+#if defined(HWUI_ENABLE_SPARSE_DAMAGE_TRACE) && HWUI_ENABLE_SPARSE_DAMAGE_TRACE
+        frame.sparseDamageTrace().fallback(SparseDamageTrace::Status::FullFallback);
+#endif
         return *dirty;
     }
 
@@ -1315,6 +1333,9 @@ SkRect CanvasContext::computeDirtyRect(const Frame& frame, SkRect* dirty) {
     // the area of the frame we need to repaint is potentially different, so
     // stash the screen area for later
     SkRect windowDirty(*dirty);
+#if defined(HWUI_ENABLE_SPARSE_DAMAGE_TRACE) && HWUI_ENABLE_SPARSE_DAMAGE_TRACE
+    traceDamageRect(frame, windowDirty);
+#endif
 
     // If the buffer age is 0 we do a full-screen repaint (handled above)
     // If the buffer age is 1 the buffer contents are the same as they were
@@ -1325,13 +1346,20 @@ SkRect CanvasContext::computeDirtyRect(const Frame& frame, SkRect* dirty) {
             // We don't have enough history to handle this old of a buffer
             // Just do a full-draw
             dirty->setIWH(frame.width(), frame.height());
+#if defined(HWUI_ENABLE_SPARSE_DAMAGE_TRACE) && HWUI_ENABLE_SPARSE_DAMAGE_TRACE
+            frame.sparseDamageTrace().fallback(SparseDamageTrace::Status::FullFallback);
+#endif
         } else {
             // At this point we haven't yet added the latest frame
             // to the damage history (happens below)
             // So we need to damage
             for (int i = mSwapHistory.size() - 1;
                  i > ((int)mSwapHistory.size()) - frame.bufferAge(); i--) {
-                dirty->join(mSwapHistory[i].damage);
+                const SkRect& historyDamage = mSwapHistory[i].damage;
+                dirty->join(historyDamage);
+#if defined(HWUI_ENABLE_SPARSE_DAMAGE_TRACE) && HWUI_ENABLE_SPARSE_DAMAGE_TRACE
+                traceDamageRect(frame, historyDamage);
+#endif
             }
         }
     }
