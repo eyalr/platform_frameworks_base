@@ -1,0 +1,151 @@
+@interface Hide {}
+@interface ChangeId {}
+@interface EnabledSince { int targetSdkVersion(); }
+@interface UnsupportedAppUsage { int maxTargetSdk() default 0; int trackingBug() default 0; }
+@interface IntDef { int[] value(); }
+@interface NonNull {}
+@interface Nullable {}
+@interface ColorInt {}
+interface AttributeSet {}
+static class Build { static class VERSION_CODES { static final int BASE = 1, R = 30, P = 28; } }
+static class com {
+    static class android {
+        static class internal {
+            static class R {
+                static class styleable {
+                    static final int[] EdgeEffect = {};
+                    static final int EdgeEffect_colorEdgeEffect = 0;
+                }
+            }
+        }
+    }
+}
+static class VERSION_CODES { static final int P = 28; }
+static class ApplicationInfo { int targetSdkVersion = Compatibility.targetSdk; }
+static class Context {
+    ApplicationInfo getApplicationInfo() { return new ApplicationInfo(); }
+    TypedArray obtainStyledAttributes(AttributeSet attrs, int[] style) { return new TypedArray(); }
+}
+static class TypedArray {
+    int getColor(int index, int fallback) { return fallback; }
+    void recycle() {}
+}
+static class Compatibility {
+    static boolean stretch = true;
+    static int targetSdk = 36;
+    static boolean isChangeEnabled(long change) { return stretch; }
+}
+enum BlendMode { SRC_ATOP }
+static class Paint {
+    enum Style { FILL }
+    int color;
+    BlendMode blend;
+    void setAntiAlias(boolean value) {}
+    void setColor(int color) { this.color = color; }
+    int getColor() { return color; }
+    void setBlendMode(BlendMode blend) { this.blend = blend; }
+    BlendMode getBlendMode() { return blend; }
+    void setStyle(Style style) {}
+    void setAlpha(int alpha) { color = (color & 0xffffff) | (alpha << 24); }
+}
+static class Rect {
+    int left, top, right, bottom;
+    void set(int l, int t, int r, int b) { left = l; top = t; right = r; bottom = b; }
+    int width() { return right - left; }
+    int height() { return bottom - top; }
+    int centerX() { return (left + right) / 2; }
+}
+static class Matrix {
+    float direction = 1;
+    void mapPoints(float[] points) {
+        for (int i = 0; i < points.length; i++) points[i] *= direction;
+    }
+}
+static class RenderNode {
+    float x, y;
+    int glow;
+    int getLeft() { return 0; }
+    int getTop() { return 0; }
+    void stretch(float x, float y, float width, float height) { this.x += x; this.y += y; }
+    void clear() { x = 0; y = 0; glow = 0; }
+}
+static class Canvas {
+    float direction = 1;
+    int save() { return 1; }
+    void scale(float x, float y, float pivotX, float pivotY) {}
+    void translate(float x, float y) {}
+    void clipRect(Rect bounds) {}
+    void drawCircle(float x, float y, float radius, Paint paint) {}
+    void rotate(int degrees, float pivotX, float pivotY) { direction = -direction; }
+    void restoreToCount(int count) { direction = 1; }
+}
+static class RecordingCanvas extends Canvas {
+    final RenderNode mNode;
+    RecordingCanvas(RenderNode node) { mNode = node; }
+    void getMatrix(Matrix matrix) { matrix.direction = direction; }
+    @Override void drawCircle(float x, float y, float radius, Paint paint) {
+        mNode.glow = Math.max(mNode.glow, paint.getColor() >>> 24);
+    }
+}
+static boolean noMoreResync() { return false; }
+static class TimeUtils { static final long NANOS_PER_MS = 1_000_000; }
+static class AnimationUtils {
+    static long now;
+    static long currentAnimationTimeMillis() { return now; }
+    static long getAnimationTimeNanosOrNowOutsideOfAnimations() { return now * TimeUtils.NANOS_PER_MS; }
+}
+interface Interpolator { float getInterpolation(float value); }
+static class DecelerateInterpolator implements Interpolator {
+    public float getInterpolation(float value) { return 1f - (1f - value) * (1f - value); }
+}
+static class ValueAnimator {
+    interface DurationScaleChangeListener { void onChanged(float scale); }
+    static final List<java.lang.ref.WeakReference<DurationScaleChangeListener>> listeners = new ArrayList<>();
+    static float scale = 1;
+    static boolean areAnimatorsEnabled() { return scale != 0; }
+    static void registerDurationScaleChangeListener(DurationScaleChangeListener listener) {
+        listeners.add(new java.lang.ref.WeakReference<>(listener));
+    }
+    static void unregisterDurationScaleChangeListener(DurationScaleChangeListener listener) {
+        for (int i = 0; i < listeners.size(); i++) {
+            if (listeners.get(i).get() == listener) {
+                listeners.remove(i);
+                return;
+            }
+        }
+    }
+    static void scale(float newScale) {
+        scale = newScale;
+        for (var entry : List.copyOf(listeners)) {
+            var listener = entry.get();
+            if (listener != null) listener.onChanged(scale);
+        }
+    }
+}
+
+static class FrameLayout {
+    static final int OVER_SCROLL_ALWAYS = 0, OVER_SCROLL_IF_CONTENT_SCROLLS = 1, OVER_SCROLL_NEVER = 2;
+    int mode = OVER_SCROLL_ALWAYS;
+    boolean pending;
+    int requests, frames;
+    int width = 100, height = 200;
+    final RenderNode node = new RenderNode();
+    public void draw(Canvas canvas) {}
+    void postInvalidateOnAnimation() { pending = true; requests++; }
+    public void setOverScrollMode(int value) { mode = value; }
+    int getOverScrollMode() { return mode; }
+    boolean getClipToPadding() { return false; }
+    int getWidth() { return width; }
+    int getHeight() { return height; }
+    protected void onDetachedFromWindow() {}
+    public void onVisibilityAggregated(boolean visible) {}
+}
+static class MotionEvent {
+    float getX(int pointer) { return 50; }
+    float getX() { return getX(0); }
+    void offsetLocation(int x, int y) {}
+}
+static class StrictMode { static class Span { void finish() {} } }
+static class Scroller {
+    double getSplineFlingDistance(int velocity) { return Math.abs((double) velocity); }
+}

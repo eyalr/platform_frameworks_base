@@ -1,10 +1,26 @@
 # Where Android could save battery on a Pixel
 
-**The clearest CPU win was notification ranking.** For battery life, the most useful checks are whether the phone launches background transfers individually on an inactive cellular network and how much screen area it redraws for small, distant changes. There is no measured battery-life percentage yet.
+**The strongest new leads are a stationary overscroll effect and obsolete downloads.** Both have concrete reproducers. How often either occurs in mixed use will determine whether it matters for battery life. There is no measured battery-life percentage yet.
 
 This review uses public Android 17 QPR2 sources. No retail phone was connected, no device settings were changed and no Android image was built. The source changes are on [the framework branch](https://github.com/eyalr/platform_frameworks_base/tree/perf/android17-battery) and [the Launcher3 branch](https://github.com/eyalr/platform_packages_apps_Launcher3/tree/perf/android17-battery). The public launcher is Launcher3 with Quickstep. Google's [proprietary Pixel Launcher](https://9to5google.com/2022/07/19/lawnchair-takes-pixel-launcher-code/) and the shipping device's runtime configuration could differ.
 
-Together, the two branches contain the five original changes across Launcher3, ranking transport, SystemUI, JobScheduler and alarm delivery. The framework branch also includes [compact notification ranking keys](https://github.com/eyalr/platform_frameworks_base/commit/e298ade4654dcc31dc8820d87a19bd4f016b57e4). The patch files here are test inputs. Run the verifiers on the clean source revisions listed below. The separate experiment branches each start directly at the same framework revision so each change can be evaluated on its own.
+The five original changes cover Launcher3, ranking transport, SystemUI, JobScheduler and alarm delivery. The framework branch also includes [compact notification ranking keys](https://github.com/eyalr/platform_frameworks_base/commit/e298ade4654dcc31dc8820d87a19bd4f016b57e4). Patch files in the test folders are inputs for the verifiers. Use the clean revisions specified in each folder. The separate experiment branches start at the pinned framework revision so each change can be evaluated on its own.
+
+## Animation frames and cellular transfers
+
+The following changes were added to the two performance branches. Each row describes a particular host test. These counts measure different kinds of work and cannot be added together.
+
+| Change | What happened in the replay | What limits the saving |
+| --- | --- | --- |
+| [GNSS assistance retries](psds/README.md) · [code](https://github.com/eyalr/platform_frameworks_base/commit/502fbb6d8af5269863cba46cdc83b7f455cbd707) | A GPS assistance download failed and another request of the same type succeeded before the retry. Downloader invocations and download wake-lock acquisitions both fell from three to two. | Requires PSDS assistance downloads and an overlapping recovery. A callback already merged into the offline reconnect set stays there to protect explicit requests. Network I/O was simulated. |
+| [Default network handoff](activehandoff/README.md) · [code and platform test](https://github.com/eyalr/platform_frameworks_base/commit/0708272e40d6fa3a48c742684cb1a3fafc80447b) | An old Wi-Fi signal caused two job offers on an inactive cellular replacement, one direct and one via VPN. Both were suppressed. A genuinely active replacement retained both offers. A separate burst of 256 activity signals queued one message. | Requires per-network batching. The controller can only identify the default observed when the untagged signal arrives. The ordinary maximum-wait policy still applies. A job offer need not cause any radio use. |
+| [Launcher3 notification dots](launcherframes/README.md) · [code](https://github.com/eyalr/platform_packages_apps_Launcher3/commit/8b741cfbe76245a939b357c3ec2ecbfff3627e9e) | Reversing before the first visible movement went from 19 modeled animator updates to zero. A synthetic mix averaged 19.75 before and 17.38 after. Genuine reversals and initial binds retained the same update counts. | Other views can keep the frame running. The frequency of such reversals on a real launcher is unknown. Smaller CPU differences on ordinary paths varied across repeated JVMs. |
+
+**The largest frame reduction remains on a [separate experiment branch](https://github.com/eyalr/platform_frameworks_base/tree/experiment/android17-held-stretch).** A vertical ScrollView recorded the same held stretch on every frame. Waiting for one confirming draw and then stopping those repeated redraw requests took a one-second hold from 60 recordings to 2 at 60 Hz and from 120 to 2 at 120 Hz. The [replay and CPU controls](stretch/README.md) matched the displayed stretch vector and spring state on every simulated tick. The ordinary scrolling control took about 4 ns more per move on the host, even after refactoring and removing allocations from short and moving gestures. The performance branch keeps the original ScrollView.
+
+Two broader proposals failed the controls. [Suppressing next-frame requests from later-phase callbacks](frameworkframes/README.md) shifted a real callback from 32 to 48 ms in one replay and lost a callback on an exception path. [Delaying a ready cellular job](cellular/README.md) added 4.5 seconds without reducing cold starts in one case and increased them from one to two in another. Both changes are confined to test inputs.
+
+The [device validation plan](device-validation.md) covers the matching baseline builds, platform tests, frame timing, cellular activity and measurement through completion of the same useful work.
 
 ## Algorithm experiments
 

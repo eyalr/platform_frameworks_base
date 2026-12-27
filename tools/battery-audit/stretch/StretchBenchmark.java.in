@@ -1,0 +1,73 @@
+static volatile int sink;
+
+static void benchRun(Engine engine, String workload, int iterations) {
+    int ticks = switch (workload) {
+        case "normal", "moving" -> 20;
+        case "short-hold" -> 1;
+        case "held" -> 60;
+        default -> throw new AssertionError(workload);
+    };
+    for (int run = 0; run < iterations; run++) {
+        engine.resetBurst();
+        long start = AnimationUtils.now;
+        for (int frame = 0; frame < ticks; frame++) {
+            if (workload.equals("normal")) engine.move(1, false);
+            else if (workload.equals("moving")) engine.move(-1, false);
+            else if (frame == 0) engine.move(-40, false);
+            AnimationUtils.now = start + (frame + 1) * 1000 / 60;
+            engine.frame();
+        }
+        if (!workload.equals("normal")) {
+            engine.release();
+            for (int frame = ticks; frame < ticks + 36; frame++) {
+                AnimationUtils.now = start + (frame + 1) * 1000 / 60;
+                engine.frame();
+            }
+        }
+    }
+    sink = engine.frames();
+}
+
+static double[] benchSample(ThreadMXBean bean, Engine engine,
+        String workload, int iterations) {
+    long thread = Thread.currentThread().threadId();
+    long bytes = bean.getThreadAllocatedBytes(thread);
+    long cpu = bean.getCurrentThreadCpuTime();
+    benchRun(engine, workload, iterations);
+    return new double[] {(bean.getCurrentThreadCpuTime() - cpu) / (double) iterations,
+            (bean.getThreadAllocatedBytes(thread) - bytes) / (double) iterations};
+}
+
+static double median(double[][] rows, int column) {
+    return Arrays.stream(rows).mapToDouble(row -> row[column]).sorted().toArray()[rows.length / 2];
+}
+
+static void benchmark() {
+    var bean = (ThreadMXBean) ManagementFactory.getThreadMXBean();
+    bean.setThreadAllocatedMemoryEnabled(true);
+    bean.setThreadCpuTimeEnabled(true);
+    System.out.println("workload,stock_cpu_ns,patched_cpu_ns,stock_bytes,patched_bytes");
+    ValueAnimator.scale(1f);
+    for (String workload : List.of("normal", "moving", "short-hold", "held")) {
+        final int iterations = 3_000;
+        Engine stock = new Stock.ScrollView(true, false);
+        Engine patched = new Patched.ScrollView(true, false);
+        benchRun(stock, workload, iterations * 3);
+        benchRun(patched, workload, iterations * 3);
+        double[][] baseline = new double[7][];
+        double[][] next = new double[7][];
+        for (int i = 0; i < baseline.length; i++) {
+            if (i % 2 == 0) {
+                baseline[i] = benchSample(bean, stock, workload, iterations);
+                next[i] = benchSample(bean, patched, workload, iterations);
+            } else {
+                next[i] = benchSample(bean, patched, workload, iterations);
+                baseline[i] = benchSample(bean, stock, workload, iterations);
+            }
+        }
+        System.out.printf(Locale.ROOT, "%s,%.1f,%.1f,%.1f,%.1f%n", workload,
+                median(baseline, 0), median(next, 0), median(baseline, 1), median(next, 1));
+        stock.deactivate();
+        patched.deactivate();
+    }
+}
