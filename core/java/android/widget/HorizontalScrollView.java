@@ -26,6 +26,7 @@ import android.content.Context;
 import android.content.res.Configuration;
 import android.content.res.TypedArray;
 import android.graphics.Canvas;
+import android.graphics.RecordingCanvas;
 import android.graphics.Rect;
 import android.os.Build;
 import android.os.Bundle;
@@ -187,6 +188,7 @@ public class HorizontalScrollView extends FrameLayout {
     private static final int INVALID_POINTER = -1;
 
     private SavedState mSavedState;
+    private boolean mRedrawStretchOnVisible;
 
     public HorizontalScrollView(Context context) {
         this(context, null);
@@ -203,8 +205,12 @@ public class HorizontalScrollView extends FrameLayout {
     public HorizontalScrollView(
             Context context, AttributeSet attrs, int defStyleAttr, int defStyleRes) {
         super(context, attrs, defStyleAttr, defStyleRes);
-        mEdgeGlowLeft = new EdgeEffect(context, attrs);
-        mEdgeGlowRight = new EdgeEffect(context, attrs);
+        final boolean canParkStretch = getClass() == HorizontalScrollView.class
+                && context.getApplicationInfo().targetSdkVersion > Build.VERSION_CODES.P;
+        mEdgeGlowLeft = canParkStretch ? new OwnedEdgeEffect(context, attrs)
+                : new EdgeEffect(context, attrs);
+        mEdgeGlowRight = canParkStretch ? new OwnedEdgeEffect(context, attrs)
+                : new EdgeEffect(context, attrs);
         initScrollView();
 
         final TypedArray a = context.obtainStyledAttributes(
@@ -630,6 +636,9 @@ public class HorizontalScrollView extends FrameLayout {
             case MotionEvent.ACTION_DOWN: {
                 final int x = (int) ev.getX();
                 if (!inChild((int) x, (int) ev.getY())) {
+                    if (mIsBeingDragged && stopHeldStretchObserving()) {
+                        postInvalidateOnAnimation();
+                    }
                     mIsBeingDragged = false;
                     recycleVelocityTracker();
                     break;
@@ -665,6 +674,9 @@ public class HorizontalScrollView extends FrameLayout {
             case MotionEvent.ACTION_CANCEL:
             case MotionEvent.ACTION_UP:
                 /* Release the drag */
+                if (mIsBeingDragged && stopHeldStretchObserving()) {
+                    postInvalidateOnAnimation();
+                }
                 mIsBeingDragged = false;
                 mActivePointerId = INVALID_POINTER;
                 if (mScroller.springBack(mScrollX, mScrollY, 0, getScrollRange(), 0, 0)) {
@@ -893,19 +905,15 @@ public class HorizontalScrollView extends FrameLayout {
 
                         if (newScrollX < 0) {
                             if (canOverscroll) {
-                                mEdgeGlowLeft.onPullDistance(-(float) newScrollX / getWidth(),
-                                        0.5f);
-                                mEdgeGlowLeft.onRelease();
-                                invalidate();
+                                ScrollStretchEdgeEffect.pullAndRelease(this, mEdgeGlowLeft,
+                                        -(float) newScrollX / getWidth());
                                 absorbed = true;
                             }
                             newScrollX = 0;
                         } else if (newScrollX > range) {
                             if (canOverscroll) {
-                                mEdgeGlowRight.onPullDistance(
-                                        (float) (newScrollX - range) / getWidth(), 0.5f);
-                                mEdgeGlowRight.onRelease();
-                                invalidate();
+                                ScrollStretchEdgeEffect.pullAndRelease(this, mEdgeGlowRight,
+                                        (float) (newScrollX - range) / getWidth());
                                 absorbed = true;
                             }
                             newScrollX = range;
@@ -1880,6 +1888,73 @@ public class HorizontalScrollView extends FrameLayout {
             if (x != mScrollX || y != mScrollY) {
                 super.scrollTo(x, y);
             }
+        }
+    }
+
+    @Override
+    public void setOverScrollMode(int mode) {
+        super.setOverScrollMode(mode);
+        if (mode == OVER_SCROLL_NEVER && stopHeldStretchObserving()) {
+            postInvalidateOnAnimation();
+        }
+    }
+
+    @Override
+    public void onVisibilityAggregated(boolean isVisible) {
+        super.onVisibilityAggregated(isVisible);
+        if (!isVisible) {
+            mRedrawStretchOnVisible |= stopHeldStretchObserving();
+        } else if (mRedrawStretchOnVisible) {
+            mRedrawStretchOnVisible = false;
+            postInvalidateOnAnimation();
+        }
+    }
+
+    @Override
+    public void onViewRemoved(View child) {
+        super.onViewRemoved(child);
+        if (stopHeldStretchObserving()) {
+            postInvalidateOnAnimation();
+        }
+    }
+
+    @Override
+    protected void onChildVisibilityChanged(View child, int oldVisibility, int newVisibility) {
+        super.onChildVisibilityChanged(child, oldVisibility, newVisibility);
+        if (newVisibility != VISIBLE && stopHeldStretchObserving()) {
+            postInvalidateOnAnimation();
+        }
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        super.onDetachedFromWindow();
+        mRedrawStretchOnVisible |= stopHeldStretchObserving();
+    }
+
+    private boolean stopHeldStretchObserving() {
+        return ScrollStretchEdgeEffect.stopObserving(this, mEdgeGlowLeft, mEdgeGlowRight);
+    }
+
+    private final class OwnedEdgeEffect extends ScrollStretchEdgeEffect {
+        OwnedEdgeEffect(Context context, AttributeSet attrs) {
+            super(context, attrs);
+        }
+
+        @Override
+        View getOwner() {
+            return HorizontalScrollView.this;
+        }
+
+        @Override
+        boolean isDragging() {
+            return mIsBeingDragged && getChildCount() > 0
+                    && getChildAt(0).getVisibility() == VISIBLE;
+        }
+
+        @Override
+        boolean isRecordingOwner(RecordingCanvas canvas) {
+            return isRecordingOwnDisplayList(canvas);
         }
     }
 

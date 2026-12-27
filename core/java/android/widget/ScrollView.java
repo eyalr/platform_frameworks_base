@@ -18,7 +18,6 @@ package android.widget;
 
 import static android.view.flags.Flags.viewVelocityApi;
 
-import android.animation.ValueAnimator;
 import android.annotation.ColorInt;
 import android.annotation.FlaggedApi;
 import android.annotation.Hide;
@@ -288,9 +287,9 @@ public class ScrollView extends FrameLayout {
         // as well as draw scheduling for subclasses that may implement other effects.
         final boolean canParkStretch = getClass() == ScrollView.class
                 && context.getApplicationInfo().targetSdkVersion > VERSION_CODES.P;
-        mEdgeGlowTop = canParkStretch ? new ScrollViewEdgeEffect(context, attrs)
+        mEdgeGlowTop = canParkStretch ? new OwnedEdgeEffect(context, attrs)
                 : new EdgeEffect(context, attrs);
-        mEdgeGlowBottom = canParkStretch ? new ScrollViewEdgeEffect(context, attrs)
+        mEdgeGlowBottom = canParkStretch ? new OwnedEdgeEffect(context, attrs)
                 : new EdgeEffect(context, attrs);
         initScrollView();
 
@@ -770,6 +769,9 @@ public class ScrollView extends FrameLayout {
             case MotionEvent.ACTION_DOWN: {
                 final int y = (int) ev.getY();
                 if (!inChild((int) ev.getX(), (int) y)) {
+                    if (mIsBeingDragged && stopHeldStretchObserving()) {
+                        postInvalidateOnAnimation();
+                    }
                     mIsBeingDragged = false;
                     endDragTrace();
                     recycleVelocityTracker();
@@ -1103,7 +1105,7 @@ public class ScrollView extends FrameLayout {
 
                     if (newScrollY < 0) {
                         if (canOverscroll) {
-                            pullAndReleaseEdgeEffect(mEdgeGlowTop,
+                            ScrollStretchEdgeEffect.pullAndRelease(this, mEdgeGlowTop,
                                     -(float) newScrollY / getHeight());
                             absorbed = true;
                         }
@@ -1111,7 +1113,7 @@ public class ScrollView extends FrameLayout {
                         hitLimit = true;
                     } else if (newScrollY > range) {
                         if (canOverscroll) {
-                            pullAndReleaseEdgeEffect(mEdgeGlowBottom,
+                            ScrollStretchEdgeEffect.pullAndRelease(this, mEdgeGlowBottom,
                                     (float) (newScrollY - range) / getHeight());
                             absorbed = true;
                         }
@@ -1960,6 +1962,22 @@ public class ScrollView extends FrameLayout {
     }
 
     @Override
+    public void onViewRemoved(View child) {
+        super.onViewRemoved(child);
+        if (stopHeldStretchObserving()) {
+            postInvalidateOnAnimation();
+        }
+    }
+
+    @Override
+    protected void onChildVisibilityChanged(View child, int oldVisibility, int newVisibility) {
+        super.onChildVisibilityChanged(child, oldVisibility, newVisibility);
+        if (newVisibility != VISIBLE && stopHeldStretchObserving()) {
+            postInvalidateOnAnimation();
+        }
+    }
+
+    @Override
     protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
         mRedrawStretchOnVisible |= stopHeldStretchObserving();
@@ -2249,137 +2267,29 @@ public class ScrollView extends FrameLayout {
         }
     }
 
-    private void pullAndReleaseEdgeEffect(EdgeEffect edgeEffect, float distance) {
-        if (edgeEffect instanceof ScrollViewEdgeEffect stretch && stretch.isOwnedBy(this)) {
-            // invalidate() already wakes the draw after the wheel pull and release.
-            stretch.stopScaleObserver();
-        }
-        edgeEffect.onPullDistance(distance, 0.5f);
-        edgeEffect.onRelease();
-        invalidate();
-    }
-
     private boolean stopHeldStretchObserving() {
-        boolean wasParked = mEdgeGlowTop instanceof ScrollViewEdgeEffect top
-                && top.isOwnedBy(this) && top.stopScaleObserver();
-        wasParked |= mEdgeGlowBottom instanceof ScrollViewEdgeEffect bottom
-                && bottom.isOwnedBy(this) && bottom.stopScaleObserver();
-        return wasParked;
+        return ScrollStretchEdgeEffect.stopObserving(this, mEdgeGlowTop, mEdgeGlowBottom);
     }
 
-    private final class ScrollViewEdgeEffect extends EdgeEffect
-            implements ValueAnimator.DurationScaleChangeListener {
-        private boolean mPulledSinceDraw;
-        private boolean mWatchingScale;
-        private boolean mParked;
-
-        ScrollViewEdgeEffect(Context context, AttributeSet attrs) {
+    private final class OwnedEdgeEffect extends ScrollStretchEdgeEffect {
+        OwnedEdgeEffect(Context context, AttributeSet attrs) {
             super(context, attrs);
         }
 
-        boolean isOwnedBy(ScrollView view) {
-            return ScrollView.this == view;
+        @Override
+        View getOwner() {
+            return ScrollView.this;
         }
 
         @Override
-        public float onPullDistance(float deltaDistance, float displacement) {
-            final boolean catching = deltaDistance == 0 && !isPullingStretch();
-            final float consumed = super.onPullDistance(deltaDistance, displacement);
-            if (consumed != 0 || (catching && isPullingStretch())) {
-                mPulledSinceDraw = true;
-                if (deltaDistance < 0) {
-                    // ScrollView may skip its normal edge invalidation when this pull
-                    // consumes the entire delta or the remainder goes to a nested parent.
-                    wakeParkedDraw();
-                    if (mWatchingScale && isFinished()) {
-                        stopScaleObserver();
-                    }
-                }
-            }
-            return consumed;
+        boolean isDragging() {
+            return mIsBeingDragged && getChildCount() > 0
+                    && getChildAt(0).getVisibility() == VISIBLE;
         }
 
         @Override
-        public void onRelease() {
-            super.onRelease();
-            resumeParkedDraw();
-        }
-
-        @Override
-        public void onAbsorb(int velocity) {
-            super.onAbsorb(velocity);
-            resumeParkedDraw();
-        }
-
-        @Override
-        public void finish() {
-            super.finish();
-            resumeParkedDraw();
-        }
-
-        @Override
-        public boolean draw(Canvas canvas) {
-            final boolean needsFrame = super.draw(canvas);
-            if (!(canvas instanceof RecordingCanvas recordingCanvas)
-                    || !isRecordingOwnDisplayList(recordingCanvas)) {
-                if (!needsFrame) {
-                    resumeParkedDraw();
-                }
-                return needsFrame;
-            }
-
-            final boolean pulled = mPulledSinceDraw;
-            mPulledSinceDraw = false;
-            if (needsFrame && mIsBeingDragged && (!pulled || mWatchingScale)
-                    && isPullingStretch()) {
-                if (pulled) {
-                    // Keep the observer through touch jitter after a confirmed hold.
-                    mParked = false;
-                    return true;
-                }
-                if (!mWatchingScale) {
-                    mWatchingScale = true;
-                    ValueAnimator.registerDurationScaleChangeListener(this);
-                    // A scale change may have raced with draw and observer registration.
-                    if (!ValueAnimator.areAnimatorsEnabled()) {
-                        stopScaleObserver();
-                        return true;
-                    }
-                }
-                mParked = true;
-                return false;
-            }
-            stopScaleObserver();
-            return needsFrame;
-        }
-
-        @Override
-        public void onChanged(float scale) {
-            if (scale == 0f) {
-                postInvalidateOnAnimation();
-            }
-        }
-
-        private void wakeParkedDraw() {
-            if (mParked) {
-                mParked = false;
-                postInvalidateOnAnimation();
-            }
-        }
-
-        private void resumeParkedDraw() {
-            wakeParkedDraw();
-            stopScaleObserver();
-        }
-
-        boolean stopScaleObserver() {
-            mParked = false;
-            if (!mWatchingScale) {
-                return false;
-            }
-            ValueAnimator.unregisterDurationScaleChangeListener(this);
-            mWatchingScale = false;
-            return true;
+        boolean isRecordingOwner(RecordingCanvas canvas) {
+            return isRecordingOwnDisplayList(canvas);
         }
     }
 
