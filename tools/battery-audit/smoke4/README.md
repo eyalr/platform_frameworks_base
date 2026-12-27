@@ -22,4 +22,6 @@ By default the runner checks the locally available `origin/perf/android17-batter
 
 The suite checks both scroll axes, ListView and GridView stretch, the solid text cursor, Launcher3 notification dots and fast scrolling, GNSS PSDS retry, network activity handoff, and sync reconnect. Published Android test files are verified by blob hash. The host replays exercise extracted Java methods and modeled Android dependencies. Device tests require an Android build and device.
 
+When the sibling [combined sync patch](../sync8/combined-after-reconnect.patch) is present, the runner also applies it to the pinned reconnect revision and checks the resulting four files against the selected performance ref. The [additional sparse verification](sync8-sparse-verification.txt) includes deliberate one-byte changes in each output and an explicit skip test with the patch missing. Use the [full scheduler comparison](../sync8/README.md) to exercise the final decoder and key formatter.
+
 The handoff replay uses a temporary copy that stops at its existing benchmark boundary. Sync reconnect uses the original runner with `--forks 1`, which includes one round of its built-in timings. This suite reports no benchmark conclusions.

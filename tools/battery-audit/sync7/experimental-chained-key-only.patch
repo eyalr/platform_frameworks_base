@@ -1,0 +1,29 @@
+diff --git a/services/core/java/com/android/server/content/SyncOperation.java b/services/core/java/com/android/server/content/SyncOperation.java
+index 00284a0d24897c706af78281f3e697986016145f..c69e4112a7d4a126f5c2278fb6201b286b518197 100644
+--- a/services/core/java/com/android/server/content/SyncOperation.java
++++ b/services/core/java/com/android/server/content/SyncOperation.java
+@@ -397,16 +397,17 @@ public class SyncOperation {
+         return JobInfo.BIAS_DEFAULT;
+     }
+ 
++    private static final String KEY_PROVIDER = "provider: ";
++    private static final String KEY_ACCOUNT_NAME = " account {name=";
++    private static final String KEY_USER = ", user=";
++
+     private String toKey() {
+         final Bundle extras = mImmutableExtras;
+         StringBuilder sb = new StringBuilder();
+-        sb.append("provider: ").append(target.provider);
+-        sb.append(" account {name=" + target.account.name
+-                + ", user="
+-                + target.userId
+-                + ", type="
+-                + target.account.type
+-                + "}");
++        sb.append(KEY_PROVIDER).append(target.provider)
++                .append(KEY_ACCOUNT_NAME).append(target.account.name)
++                .append(KEY_USER).append(target.userId)
++                .append(", type=").append(target.account.type).append('}');
+         sb.append(" isPeriodic: ").append(isPeriodic);
+         sb.append(" period: ").append(periodMillis);
+         sb.append(" flex: ").append(flexMillis);

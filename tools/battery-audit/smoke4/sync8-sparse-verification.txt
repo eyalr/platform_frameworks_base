@@ -1,0 +1,20 @@
+Reviewed patch staged as sync8/combined-after-reconnect.patch
+Verifying the reviewed patch against exact source blobs in synthetic Git refs.
+PASS published services/core/java/com/android/server/content/SyncManager.java 8ca34edba2e0e495a43d33df1fbcaef9ca005c7e
+PASS published services/core/java/com/android/server/content/SyncOperation.java 78fb7add1a22723e0e566ffb5deb43ddc4c4be64
+PASS published services/tests/servicestests/src/com/android/server/content/SyncManagerTest.java 0e4db0eaca3347f3cf64fb141f6126149d05cf26
+PASS published services/tests/servicestests/src/com/android/server/content/SyncOperationTest.java 00452d57f7a774e555b8e68c11773e252409faa6
+PASS rejects one-byte drift in SyncManager.java
+PASS published services/core/java/com/android/server/content/SyncManager.java 8ca34edba2e0e495a43d33df1fbcaef9ca005c7e
+PASS rejects one-byte drift in SyncOperation.java
+PASS published services/core/java/com/android/server/content/SyncManager.java 8ca34edba2e0e495a43d33df1fbcaef9ca005c7e
+PASS published services/core/java/com/android/server/content/SyncOperation.java 78fb7add1a22723e0e566ffb5deb43ddc4c4be64
+PASS rejects one-byte drift in SyncManagerTest.java
+PASS published services/core/java/com/android/server/content/SyncManager.java 8ca34edba2e0e495a43d33df1fbcaef9ca005c7e
+PASS published services/core/java/com/android/server/content/SyncOperation.java 78fb7add1a22723e0e566ffb5deb43ddc4c4be64
+PASS published services/tests/servicestests/src/com/android/server/content/SyncManagerTest.java 0e4db0eaca3347f3cf64fb141f6126149d05cf26
+PASS rejects one-byte drift in SyncOperationTest.java
+SKIP final sync blobs: sync8/combined-after-reconnect.patch is absent
+# PASS behavioral comparisons
+PASS local sparse synthetic commit map for full host smoke
+PASS published source drift rejected

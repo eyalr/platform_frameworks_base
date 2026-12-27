@@ -111,11 +111,21 @@ def handoff_fixture(fixtures, work):
     return mirror / "replay.py"
 
 
+def verify_final_sync(fixtures, framework, reconnect, perf, work):
+    try:
+        patch = deliver(fixtures, "sync8", "combined-after-reconnect.patch")
+    except FileNotFoundError:
+        print("SKIP final sync blobs: sync8/combined-after-reconnect.patch is absent", flush=True)
+        return
+    verify_patch(framework, reconnect, perf, patch, work)
+
+
 def smoke(args, work):
     fw, launcher = args.framework, args.launcher
     perf, lists = revision(fw, args.framework_perf), revision(fw, args.list_perf)
     launch_perf = revision(launcher, LAUNCHER_PERF)
     sync_perf = revision(fw, SYNC4)
+    verify_final_sync(args.fixtures, fw, sync_perf, perf, work / "sync8")
 
     def fixture(name, filename):
         return deliver(args.fixtures, name, filename)
