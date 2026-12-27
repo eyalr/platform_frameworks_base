@@ -1,0 +1,267 @@
+diff --git a/services/core/java/com/android/server/content/SyncManager.java b/services/core/java/com/android/server/content/SyncManager.java
+index 481e5b9606fc2d4b91c78d7cb72b90ac5b80d52d..a6f3fbbcc612cd2b21d958337910e69993f67e01 100644
+--- a/services/core/java/com/android/server/content/SyncManager.java
++++ b/services/core/java/com/android/server/content/SyncManager.java
+@@ -82,6 +82,7 @@ import android.os.HandlerThread;
+ import android.os.IBinder;
+ import android.os.Looper;
+ import android.os.Message;
++import android.os.PersistableBundle;
+ import android.os.PowerManager;
+ import android.os.Process;
+ import android.os.RemoteCallback;
+@@ -293,16 +294,24 @@ public class SyncManager {
+     }
+ 
+     private List<SyncOperation> getAllPendingSyncs() {
++        return getAllPendingSyncs(false /* excludePeriodic */);
++    }
++
++    private List<SyncOperation> getAllPendingSyncs(boolean excludePeriodic) {
+         verifyJobScheduler();
+         List<JobInfo> pendingJobs = mJobScheduler.getAllPendingJobs();
+         final int numJobs = pendingJobs.size();
+         final List<SyncOperation> pendingSyncs = new ArrayList<>(numJobs);
+         for (int i = 0; i < numJobs; ++i) {
+             final JobInfo job = pendingJobs.get(i);
+-            SyncOperation op = SyncOperation.maybeCreateFromJobExtras(job.getExtras());
++            final PersistableBundle extras = job.getExtras();
++            final boolean filterPeriodic = excludePeriodic && job.isPeriodic();
++            final SyncOperation op = filterPeriodic
++                    ? SyncOperation.maybeCreateFromJobExtras(extras, true /* skipPeriodic */)
++                    : SyncOperation.maybeCreateFromJobExtras(extras);
+             if (op != null) {
+                 pendingSyncs.add(op);
+-            } else {
++            } else if (!filterPeriodic || !SyncOperation.isPeriodicSyncJob(extras)) {
+                 Slog.wtf(TAG, "Non-sync job inside of SyncManager's namespace");
+             }
+         }
+@@ -1639,7 +1648,7 @@ public class SyncManager {
+     private void rescheduleSyncs(EndPoint target, String why, boolean preserveRunningAdapters) {
+         mLogger.log("rescheduleSyncs() ep=", target, " why=", why);
+ 
+-        List<SyncOperation> ops = getAllPendingSyncs();
++        List<SyncOperation> ops = getAllPendingSyncs(true /* excludePeriodic */);
+         int count = 0;
+         for (SyncOperation op: ops) {
+             if (!op.isPeriodic && op.target.matchesSpec(target)
+@@ -1776,7 +1785,7 @@ public class SyncManager {
+             int duplicatesCount = 0;
+             long now = SystemClock.elapsedRealtime();
+             syncOperation.expectedRuntime = now + minDelay;
+-            List<SyncOperation> pending = getAllPendingSyncs();
++            List<SyncOperation> pending = getAllPendingSyncs(true /* excludePeriodic */);
+             SyncOperation syncToRun = syncOperation;
+             for (SyncOperation op : pending) {
+                 if (op.isPeriodic) {
+@@ -1815,19 +1824,21 @@ public class SyncManager {
+                 }
+             }
+ 
+-            // Cancel all other duplicate syncs.
+-            for (SyncOperation op : pending) {
+-                if (op.isPeriodic) {
+-                    continue;
+-                }
+-                if (op.key.equals(syncOperation.key)) {
+-                    if (op != syncToRun) {
+-                        if (isLoggable) {
+-                            Slog.v(TAG, "Cancelling duplicate sync " + op);
++            if (duplicatesCount != 0) {
++                // Cancel all other duplicate syncs.
++                for (SyncOperation op : pending) {
++                    if (op.isPeriodic) {
++                        continue;
++                    }
++                    if (op.key.equals(syncOperation.key)) {
++                        if (op != syncToRun) {
++                            if (isLoggable) {
++                                Slog.v(TAG, "Cancelling duplicate sync " + op);
++                            }
++                            inheritedSyncExemptionFlag =
++                                    Math.max(inheritedSyncExemptionFlag, op.syncExemptionFlag);
++                            cancelJob(op, "scheduleSyncOperationH-duplicate");
+                         }
+-                        inheritedSyncExemptionFlag =
+-                                Math.max(inheritedSyncExemptionFlag, op.syncExemptionFlag);
+-                        cancelJob(op, "scheduleSyncOperationH-duplicate");
+                     }
+                 }
+             }
+diff --git a/services/core/java/com/android/server/content/SyncOperation.java b/services/core/java/com/android/server/content/SyncOperation.java
+index 00284a0d24897c706af78281f3e697986016145f..417922d7f43d80f07a1e92908bddf71c2e335386 100644
+--- a/services/core/java/com/android/server/content/SyncOperation.java
++++ b/services/core/java/com/android/server/content/SyncOperation.java
+@@ -297,6 +297,17 @@ public class SyncOperation {
+      * contain a valid sync operation.
+      */
+     static SyncOperation maybeCreateFromJobExtras(PersistableBundle jobExtras) {
++        return maybeCreateFromJobExtras(jobExtras, false /* skipPeriodic */);
++    }
++
++    // Distinguishes an intentionally filtered operation from a foreign job record.
++    static boolean isPeriodicSyncJob(PersistableBundle jobExtras) {
++        return jobExtras != null && jobExtras.getBoolean("SyncManagerJob", false)
++                && jobExtras.getBoolean("isPeriodic", false);
++    }
++
++    static SyncOperation maybeCreateFromJobExtras(PersistableBundle jobExtras,
++            boolean skipPeriodic) {
+         if (jobExtras == null) {
+             return null;
+         }
+@@ -350,13 +361,22 @@ public class SyncOperation {
+         Account account = new Account(accountName, accountType);
+         SyncStorageEngine.EndPoint target =
+                 new SyncStorageEngine.EndPoint(account, provider, userId);
++        final int jobId = jobExtras.getInt("jobId");
++        final long expectedRuntime = jobExtras.getLong("expectedRuntime");
++        final int retries = jobExtras.getInt("retries");
++        final boolean downgraded = jobExtras.getBoolean("ejDowngradedToRegular");
++        if (skipPeriodic && isPeriodic) {
++            // The payload has been read and account entries validated. The selected caller
++            // does not need an operation, its defensive extras copy, or its string key.
++            return null;
++        }
+         SyncOperation op = new SyncOperation(target, owningUid, owningPackage, reason, source,
+                 extras, allowParallelSyncs, isPeriodic, initiatedBy, periodMillis, flexMillis,
+                 syncExemptionFlag);
+-        op.jobId = jobExtras.getInt("jobId");
+-        op.expectedRuntime = jobExtras.getLong("expectedRuntime");
+-        op.retries = jobExtras.getInt("retries");
+-        op.scheduleEjAsRegularJob = jobExtras.getBoolean("ejDowngradedToRegular");
++        op.jobId = jobId;
++        op.expectedRuntime = expectedRuntime;
++        op.retries = retries;
++        op.scheduleEjAsRegularJob = downgraded;
+         return op;
+     }
+ 
+diff --git a/services/tests/servicestests/src/com/android/server/content/SyncManagerTest.java b/services/tests/servicestests/src/com/android/server/content/SyncManagerTest.java
+index 7c2019b50baaeddd8fd546adff640ef6096c41ad..0e4db0eaca3347f3cf64fb141f6126149d05cf26 100644
+--- a/services/tests/servicestests/src/com/android/server/content/SyncManagerTest.java
++++ b/services/tests/servicestests/src/com/android/server/content/SyncManagerTest.java
+@@ -46,7 +46,10 @@ import android.content.Context;
+ import android.content.ISyncAdapter;
+ import android.content.pm.UserInfo;
+ import android.content.pm.UserProperties;
++import android.net.ConnectivityManager;
+ import android.os.Bundle;
++import android.os.Handler;
++import android.os.SystemClock;
+ import android.os.UserManager;
+ import android.provider.ContactsContract;
+ 
+@@ -143,6 +146,10 @@ public class SyncManagerTest extends TestCase {
+         when(mJobSchedulerInternal.getPersistStats())
+                 .thenReturn(new JobSchedulerInternal.JobStorePersistStats());
+         mContext = spy(ApplicationProvider.getApplicationContext());
++        // Drive the reconnect fixture explicitly instead of receiving the sticky broadcast.
++        doReturn(null).when(mContext).registerReceiver(any(),
++                argThat(filter -> filter.hasAction(ConnectivityManager.CONNECTIVITY_ACTION)),
++                any(), any(Handler.class));
+         when(mContext.getSystemService(Context.USER_SERVICE)).thenReturn(mUserManager);
+         doNothing().when(mAccountManagerInternal).addOnAppPermissionChangeListener(any());
+         mSyncManager = spy(new SyncManagerWithMockedServices(mContext, true,
+@@ -338,8 +345,7 @@ public class SyncManagerTest extends TestCase {
+         final SyncOperation periodic = makeReconnectOperation(103, "periodic", true);
+ 
+         final JobScheduler defaultScheduler = mock(JobScheduler.class);
+-        when(mContext.getSystemService(Context.JOB_SCHEDULER_SERVICE))
+-                .thenReturn(defaultScheduler);
++        doReturn(defaultScheduler).when(mContext).getSystemService(Context.JOB_SCHEDULER_SERVICE);
+         when(defaultScheduler.forNamespace("SyncManager")).thenReturn(mJobScheduler);
+         when(defaultScheduler.getAllPendingJobs()).thenReturn(Collections.emptyList());
+         when(mJobScheduler.getAllPendingJobs()).thenReturn(List.of(
+@@ -395,9 +401,48 @@ public class SyncManagerTest extends TestCase {
+         if (op.isPeriodic) {
+             builder.setPeriodic(op.periodMillis, op.flexMillis);
+         } else {
+-            builder.setMinimumLatency(op.expectedRuntime);
++            builder.setMinimumLatency(30_000L);
+         }
+         return builder.build();
+     }
+ 
++    public void testDuplicateScanUsesSerializedFlagWhenJobInfoDisagrees() {
++        final SyncOperation requested = makeReconnectOperation(301, "same-authority", false);
++        final SyncOperation earlier = makeReconnectOperation(302, "same-authority", false);
++        earlier.expectedRuntime = 0;
++        final JobInfo misleadingPeriodic = new JobInfo.Builder(earlier.jobId,
++                new ComponentName(mContext, SyncJobService.class))
++                .setExtras(earlier.toJobInfoExtras())
++                .setPeriodic(86_400_000L, 3_600_000L)
++                .build();
++        mockPendingSyncJob(misleadingPeriodic);
++
++        mSyncManager.scheduleSyncOperationH(requested, 1);
++        verify(mJobScheduler, never()).scheduleAsPackage(any(), anyString(), anyInt(), anyString());
++        verify(mJobScheduler, never()).cancel(earlier.jobId);
++    }
++
++    public void testDuplicateScanRetainsExemptionFromReplacedOneShot() {
++        final SyncOperation requested = makeReconnectOperation(303, "same-authority", false);
++        final SyncOperation later = makeReconnectOperation(304, "same-authority", false);
++        later.expectedRuntime = SystemClock.elapsedRealtime() + 60_000L;
++        later.syncExemptionFlag = ContentResolver.SYNC_EXEMPTION_PROMOTE_BUCKET;
++        mockPendingSyncJob(makeReconnectJob(later));
++        when(mJobScheduler.scheduleAsPackage(any(), anyString(), anyInt(), anyString()))
++                .thenReturn(JobScheduler.RESULT_SUCCESS);
++
++        mSyncManager.scheduleSyncOperationH(requested, 0);
++        verify(mJobScheduler).cancel(later.jobId);
++        verify(mJobScheduler).scheduleAsPackage(any(), anyString(), anyInt(), anyString());
++        assertEquals(ContentResolver.SYNC_EXEMPTION_PROMOTE_BUCKET, requested.syncExemptionFlag);
++    }
++
++    private void mockPendingSyncJob(JobInfo job) {
++        final JobScheduler defaultScheduler = mock(JobScheduler.class);
++        doReturn(defaultScheduler).when(mContext).getSystemService(Context.JOB_SCHEDULER_SERVICE);
++        when(defaultScheduler.forNamespace("SyncManager")).thenReturn(mJobScheduler);
++        when(defaultScheduler.getAllPendingJobs()).thenReturn(Collections.emptyList());
++        when(mJobScheduler.getAllPendingJobs()).thenReturn(List.of(job));
++    }
++
+ }
+diff --git a/services/tests/servicestests/src/com/android/server/content/SyncOperationTest.java b/services/tests/servicestests/src/com/android/server/content/SyncOperationTest.java
+index 7de12c9f456625f46d0ed26ad7c7856fc9737399..cd93cb19505e42e721ec6c6ba101883822a4322f 100644
+--- a/services/tests/servicestests/src/com/android/server/content/SyncOperationTest.java
++++ b/services/tests/servicestests/src/com/android/server/content/SyncOperationTest.java
+@@ -512,5 +512,36 @@ public class SyncOperationTest {
+                 || result.contains("badKey:<error>"));
+         assertFalse(result.endsWith(" ]"));
+     }
++
++    @Test
++    public void testPeriodicFilteringReadsAndValidatesSerializedOperation() {
++        final SyncOperation periodic = new SyncOperation(
++                new SyncStorageEngine.EndPoint(mDummy, mAuthority, 0),
++                1000, "pkg", 0, 0, mEmpty, false /* allowParallelSyncs */,
++                true /* isPeriodic */, SyncOperation.NO_JOB_ID, 86_400_000L, 3_600_000L,
++                ContentResolver.SYNC_EXEMPTION_NONE);
++        final PersistableBundle extras = periodic.toJobInfoExtras();
++        assertTrue(SyncOperation.isPeriodicSyncJob(extras));
++        assertTrue(SyncOperation.maybeCreateFromJobExtras(extras).isPeriodic);
++        assertNull(SyncOperation.maybeCreateFromJobExtras(extras, true));
++
++        extras.putBoolean("isPeriodic", false);
++        assertFalse(SyncOperation.isPeriodicSyncJob(extras));
++        assertFalse(SyncOperation.maybeCreateFromJobExtras(extras, true).isPeriodic);
++
++        extras.putBoolean("isPeriodic", true);
++        extras.remove("accountName");
++        try {
++            SyncOperation.maybeCreateFromJobExtras(extras, true);
++            fail("An invalid account must still be rejected");
++        } catch (IllegalArgumentException expected) {
++            // The filtered parser still validates the payload.
++        }
++
++        extras.putBoolean("SyncManagerJob", false);
++        assertFalse(SyncOperation.isPeriodicSyncJob(extras));
++        assertNull(SyncOperation.maybeCreateFromJobExtras(extras, true));
++    }
++
+ }
+ 

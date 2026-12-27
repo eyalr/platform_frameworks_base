@@ -1,0 +1,205 @@
+diff --git a/services/core/java/com/android/server/content/SyncManager.java b/services/core/java/com/android/server/content/SyncManager.java
+index a6f3fbbcc612cd2b21d958337910e69993f67e01..3e9c994eb18ba84b04aab42731bbcac8ad273cf1 100644
+--- a/services/core/java/com/android/server/content/SyncManager.java
++++ b/services/core/java/com/android/server/content/SyncManager.java
+@@ -298,6 +298,11 @@ public class SyncManager {
+     }
+ 
+     private List<SyncOperation> getAllPendingSyncs(boolean excludePeriodic) {
++        return getAllPendingSyncs(excludePeriodic, null /* matchingKey */);
++    }
++
++    private List<SyncOperation> getAllPendingSyncs(boolean excludePeriodic,
++            @Nullable String matchingKey) {
+         verifyJobScheduler();
+         List<JobInfo> pendingJobs = mJobScheduler.getAllPendingJobs();
+         final int numJobs = pendingJobs.size();
+@@ -306,12 +311,12 @@ public class SyncManager {
+             final JobInfo job = pendingJobs.get(i);
+             final PersistableBundle extras = job.getExtras();
+             final boolean filterPeriodic = excludePeriodic && job.isPeriodic();
+-            final SyncOperation op = filterPeriodic
+-                    ? SyncOperation.maybeCreateFromJobExtras(extras, true /* skipPeriodic */)
+-                    : SyncOperation.maybeCreateFromJobExtras(extras);
++            final SyncOperation op = SyncOperation.maybeCreateFromJobExtras(
++                    extras, filterPeriodic, matchingKey);
++            // A null result for a SyncManager job means it was intentionally filtered.
+             if (op != null) {
+                 pendingSyncs.add(op);
+-            } else if (!filterPeriodic || !SyncOperation.isPeriodicSyncJob(extras)) {
++            } else if (!SyncOperation.isSyncJob(extras)) {
+                 Slog.wtf(TAG, "Non-sync job inside of SyncManager's namespace");
+             }
+         }
+@@ -1785,7 +1790,8 @@ public class SyncManager {
+             int duplicatesCount = 0;
+             long now = SystemClock.elapsedRealtime();
+             syncOperation.expectedRuntime = now + minDelay;
+-            List<SyncOperation> pending = getAllPendingSyncs(true /* excludePeriodic */);
++            List<SyncOperation> pending =
++                    getAllPendingSyncs(true /* excludePeriodic */, syncOperation.key);
+             SyncOperation syncToRun = syncOperation;
+             for (SyncOperation op : pending) {
+                 if (op.isPeriodic) {
+diff --git a/services/core/java/com/android/server/content/SyncOperation.java b/services/core/java/com/android/server/content/SyncOperation.java
+index 417922d7f43d80f07a1e92908bddf71c2e335386..f5c525d6649dd3f9e5b3d33d5d4df5198009de33 100644
+--- a/services/core/java/com/android/server/content/SyncOperation.java
++++ b/services/core/java/com/android/server/content/SyncOperation.java
+@@ -20,6 +20,7 @@ import static android.text.TextUtils.trimToSize;
+ 
+ import android.accounts.Account;
+ import android.annotation.Hide;
++import android.annotation.Nullable;
+ import android.app.job.JobInfo;
+ import android.content.ContentResolver;
+ import android.content.ContentResolver.SyncExemption;
+@@ -301,14 +302,18 @@ public class SyncOperation {
+     }
+ 
+     // Distinguishes an intentionally filtered operation from a foreign job record.
+-    static boolean isPeriodicSyncJob(PersistableBundle jobExtras) {
+-        return jobExtras != null && jobExtras.getBoolean("SyncManagerJob", false)
+-                && jobExtras.getBoolean("isPeriodic", false);
++    static boolean isSyncJob(PersistableBundle jobExtras) {
++        return jobExtras != null && jobExtras.getBoolean("SyncManagerJob", false);
+     }
+ 
+     static SyncOperation maybeCreateFromJobExtras(PersistableBundle jobExtras,
+             boolean skipPeriodic) {
+-        if (jobExtras == null) {
++        return maybeCreateFromJobExtras(jobExtras, skipPeriodic, null /* matchingKey */);
++    }
++
++    static SyncOperation maybeCreateFromJobExtras(PersistableBundle jobExtras,
++            boolean skipPeriodic, @Nullable String matchingKey) {
++        if (!isSyncJob(jobExtras)) {
+             return null;
+         }
+         String accountName, accountType;
+@@ -322,10 +327,6 @@ public class SyncOperation {
+         long periodMillis, flexMillis;
+         int syncExemptionFlag;
+ 
+-        if (!jobExtras.getBoolean("SyncManagerJob", false)) {
+-            return null;
+-        }
+-
+         accountName = jobExtras.getString("accountName");
+         accountType = jobExtras.getString("accountType");
+         provider = jobExtras.getString("provider");
+@@ -359,17 +360,18 @@ public class SyncOperation {
+         }
+ 
+         Account account = new Account(accountName, accountType);
+-        SyncStorageEngine.EndPoint target =
+-                new SyncStorageEngine.EndPoint(account, provider, userId);
+         final int jobId = jobExtras.getInt("jobId");
+         final long expectedRuntime = jobExtras.getLong("expectedRuntime");
+         final int retries = jobExtras.getInt("retries");
+         final boolean downgraded = jobExtras.getBoolean("ejDowngradedToRegular");
+-        if (skipPeriodic && isPeriodic) {
++        if ((skipPeriodic && isPeriodic)
++                || (matchingKey != null && !hasKeyPrefix(matchingKey, provider, account.name))) {
+             // The payload has been read and account entries validated. The selected caller
+             // does not need an operation, its defensive extras copy, or its string key.
+             return null;
+         }
++        SyncStorageEngine.EndPoint target =
++                new SyncStorageEngine.EndPoint(account, provider, userId);
+         SyncOperation op = new SyncOperation(target, owningUid, owningPackage, reason, source,
+                 extras, allowParallelSyncs, isPeriodic, initiatedBy, periodMillis, flexMillis,
+                 syncExemptionFlag);
+@@ -417,12 +419,29 @@ public class SyncOperation {
+         return JobInfo.BIAS_DEFAULT;
+     }
+ 
++    private static final String KEY_PROVIDER = "provider: ";
++    private static final String KEY_ACCOUNT_NAME = " account {name=";
++    private static final String KEY_USER = ", user=";
++
++    private static boolean hasKeyPrefix(String key, String provider, String accountName) {
++        // Test a necessary literal prefix shared with toKey(). Field values can contain the
++        // delimiters, so this is only a rejection check and callers still compare full keys.
++        final String providerText = String.valueOf(provider);
++        final int providerEnd = KEY_PROVIDER.length() + providerText.length();
++        final int nameStart = providerEnd + KEY_ACCOUNT_NAME.length();
++        return key.startsWith(KEY_PROVIDER)
++                && key.startsWith(providerText, KEY_PROVIDER.length())
++                && key.startsWith(KEY_ACCOUNT_NAME, providerEnd)
++                && key.startsWith(accountName, nameStart)
++                && key.startsWith(KEY_USER, nameStart + accountName.length());
++    }
++
+     private String toKey() {
+         final Bundle extras = mImmutableExtras;
+         StringBuilder sb = new StringBuilder();
+-        sb.append("provider: ").append(target.provider);
+-        sb.append(" account {name=" + target.account.name
+-                + ", user="
++        sb.append(KEY_PROVIDER).append(target.provider);
++        sb.append(KEY_ACCOUNT_NAME + target.account.name
++                + KEY_USER
+                 + target.userId
+                 + ", type="
+                 + target.account.type
+diff --git a/services/tests/servicestests/src/com/android/server/content/SyncOperationTest.java b/services/tests/servicestests/src/com/android/server/content/SyncOperationTest.java
+index cd93cb19505e42e721ec6c6ba101883822a4322f..d55c7f25e9c0e8449fbaddc890df738b1a6d3d4b 100644
+--- a/services/tests/servicestests/src/com/android/server/content/SyncOperationTest.java
++++ b/services/tests/servicestests/src/com/android/server/content/SyncOperationTest.java
+@@ -521,12 +521,11 @@ public class SyncOperationTest {
+                 true /* isPeriodic */, SyncOperation.NO_JOB_ID, 86_400_000L, 3_600_000L,
+                 ContentResolver.SYNC_EXEMPTION_NONE);
+         final PersistableBundle extras = periodic.toJobInfoExtras();
+-        assertTrue(SyncOperation.isPeriodicSyncJob(extras));
++        assertTrue(SyncOperation.isSyncJob(extras));
+         assertTrue(SyncOperation.maybeCreateFromJobExtras(extras).isPeriodic);
+         assertNull(SyncOperation.maybeCreateFromJobExtras(extras, true));
+ 
+         extras.putBoolean("isPeriodic", false);
+-        assertFalse(SyncOperation.isPeriodicSyncJob(extras));
+         assertFalse(SyncOperation.maybeCreateFromJobExtras(extras, true).isPeriodic);
+ 
+         extras.putBoolean("isPeriodic", true);
+@@ -539,9 +538,41 @@ public class SyncOperationTest {
+         }
+ 
+         extras.putBoolean("SyncManagerJob", false);
+-        assertFalse(SyncOperation.isPeriodicSyncJob(extras));
++        assertFalse(SyncOperation.isSyncJob(extras));
+         assertNull(SyncOperation.maybeCreateFromJobExtras(extras, true));
+     }
+ 
++    @Test
++    public void testDuplicatePrefixChecksLiteralProviderAndAccount() {
++        final SyncOperation requested = makeKeyPrefixOperation("provider", "a10");
++        assertNull(SyncOperation.maybeCreateFromJobExtras(
++                makeKeyPrefixOperation("provider", "a1").toJobInfoExtras(), false, requested.key));
++        assertNull(SyncOperation.maybeCreateFromJobExtras(
++                makeKeyPrefixOperation("provider2", "a10").toJobInfoExtras(), false, requested.key));
++        assertEquals(requested.key, SyncOperation.maybeCreateFromJobExtras(
++                requested.toJobInfoExtras(), false, requested.key).key);
++
++        final SyncOperation delimiterInName =
++                makeKeyPrefixOperation("p", "x account {name=y");
++        final SyncOperation delimiterInProvider =
++                makeKeyPrefixOperation("p account {name=x", "y");
++        assertEquals(delimiterInName.key, delimiterInProvider.key);
++        assertEquals(delimiterInName.key, SyncOperation.maybeCreateFromJobExtras(
++                delimiterInProvider.toJobInfoExtras(), false, delimiterInName.key).key);
++
++        final SyncOperation nullProvider = makeKeyPrefixOperation(null, "name, user=4");
++        final SyncOperation textProvider = makeKeyPrefixOperation("null", "name, user=4");
++        assertEquals(nullProvider.key, textProvider.key);
++        assertEquals(nullProvider.key, SyncOperation.maybeCreateFromJobExtras(
++                textProvider.toJobInfoExtras(), false, nullProvider.key).key);
++    }
++
++    private SyncOperation makeKeyPrefixOperation(String provider, String account) {
++        return new SyncOperation(new SyncStorageEngine.EndPoint(
++                new Account(account, mDummy.type), provider, 0), 1000, "pkg", 0, 0, mEmpty,
++                false /* allowParallelSyncs */, false /* isPeriodic */, SyncOperation.NO_JOB_ID,
++                0L, 0L, ContentResolver.SYNC_EXEMPTION_NONE);
++    }
++
+ }
+ 
