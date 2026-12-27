@@ -24,18 +24,26 @@ import static com.google.common.truth.Truth.assertThat;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import android.accounts.Account;
 import android.accounts.AccountManagerInternal;
+import android.app.job.JobInfo;
 import android.app.job.JobScheduler;
+import android.content.ComponentName;
 import android.content.ContentResolver;
 import android.content.Context;
+import android.content.ISyncAdapter;
 import android.content.pm.UserInfo;
 import android.content.pm.UserProperties;
 import android.os.Bundle;
@@ -56,7 +64,9 @@ import org.junit.Before;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.List;
 
 /**
  * Tests for SyncManager.
@@ -315,6 +325,79 @@ public class SyncManagerTest extends TestCase {
         mSyncManager.scheduleSyncOperationH(op, /* minDelay= */ 0L);
 
         verify(mJobScheduler).scheduleAsPackage(any(), anyString(), anyInt(), anyString());
+    }
+
+    public void testReconnectRetainsBoundSyncAndRepostsOtherJobs() {
+        final SyncOperation bound = makeReconnectOperation(101, "bound", false);
+        // The host prefilter comparison also exercises these colliding IDs.
+        final SyncOperation queued = makeReconnectOperation(165, "queued", false);
+        final SyncOperation unbound = makeReconnectOperation(229, "unbound", false);
+        final SyncOperation old = makeReconnectOperation(102, "replacement", false);
+        final SyncOperation replacement = makeReconnectOperation(102, "replacement", false);
+        replacement.expectedRuntime = old.expectedRuntime + 1;
+        final SyncOperation periodic = makeReconnectOperation(103, "periodic", true);
+
+        final JobScheduler defaultScheduler = mock(JobScheduler.class);
+        when(mContext.getSystemService(Context.JOB_SCHEDULER_SERVICE))
+                .thenReturn(defaultScheduler);
+        when(defaultScheduler.forNamespace("SyncManager")).thenReturn(mJobScheduler);
+        when(defaultScheduler.getAllPendingJobs()).thenReturn(Collections.emptyList());
+        when(mJobScheduler.getAllPendingJobs()).thenReturn(List.of(
+                makeReconnectJob(bound), makeReconnectJob(queued), makeReconnectJob(unbound),
+                makeReconnectJob(replacement), makeReconnectJob(periodic)));
+        doNothing().when(mSyncManager).postScheduleSyncMessage(any(), anyLong());
+
+        final List<SyncManager.ActiveSyncContext> contexts = new ArrayList<>();
+        try {
+            for (SyncOperation op : List.of(bound, unbound, old)) {
+                final SyncManager.ActiveSyncContext context =
+                        mSyncManager.new ActiveSyncContext(op, 0, op.owningUid);
+                contexts.add(context);
+                if (op != unbound) {
+                    context.mSyncAdapter = mock(ISyncAdapter.class);
+                }
+                mSyncManager.mActiveSyncContexts.add(context);
+            }
+            mSyncManager.clearAllBackoffs("network reconnect");
+            verify(mJobScheduler, never()).cancel(bound.jobId);
+            verify(mJobScheduler, never()).cancel(periodic.jobId);
+            verify(mSyncManager, never()).postScheduleSyncMessage(
+                    argThat(op -> op.jobId == bound.jobId || op.jobId == periodic.jobId), anyLong());
+            for (SyncOperation op : List.of(queued, unbound, replacement)) {
+                verify(mJobScheduler).cancel(op.jobId);
+                verify(mSyncManager).postScheduleSyncMessage(
+                        argThat(repost -> repost.jobId == op.jobId
+                                && repost.expectedRuntime == op.expectedRuntime), eq(0L));
+            }
+        } finally {
+            for (SyncManager.ActiveSyncContext context : contexts) {
+                mSyncManager.mActiveSyncContexts.remove(context);
+                context.close();
+            }
+        }
+    }
+
+    private static SyncOperation makeReconnectOperation(int id, String authority, boolean periodic) {
+        final SyncStorageEngine.EndPoint target = new SyncStorageEngine.EndPoint(
+                new Account("test", "test_type"), authority, 0);
+        final SyncOperation op = new SyncOperation(target, 1000, "pkg", 0, 0, new Bundle(),
+                false /* allowParallelSyncs */, periodic, SyncOperation.NO_JOB_ID,
+                86_400_000L /* periodMillis */, 3_600_000L /* flexMillis */,
+                ContentResolver.SYNC_EXEMPTION_NONE);
+        op.jobId = id;
+        op.expectedRuntime = 30_000;
+        return op;
+    }
+
+    private JobInfo makeReconnectJob(SyncOperation op) {
+        final JobInfo.Builder builder = new JobInfo.Builder(op.jobId,
+                new ComponentName(mContext, SyncJobService.class)).setExtras(op.toJobInfoExtras());
+        if (op.isPeriodic) {
+            builder.setPeriodic(op.periodMillis, op.flexMillis);
+        } else {
+            builder.setMinimumLatency(op.expectedRuntime);
+        }
+        return builder.build();
     }
 
 }
