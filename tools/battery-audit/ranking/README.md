@@ -44,4 +44,8 @@ Across the 18 workloads, the median of three independent JVM results reduced CPU
 | one-change | 256 | 20% | 144.15 → 70.06 | 60,360 → 4,000 |
 | one-change | 256 | 100% | 185.06 → 89.28 | 86,576 → 4,000 |
 
+### Repeat with CPU affinity
+
+In a [second three-process run](benchmark-affinity.txt) restricted to one logical CPU, CPU time fell 38–56% across the 18 workloads. The 64-record, 20% nonempty, one-change workload took 21.95 µs before and 10.92 µs after the patch. The allocation counts were again 15,088 and 1,184 bytes. Absolute timings vary substantially across runs. The direction of improvement agreed in every workload. To repeat on Linux, prefix the benchmark command above with `taskset -c 3`, substituting an available logical CPU.
+
 The regression tests and measurements were run on x86-64 OpenJDK 21. Android builds, ART performance, and Pixel energy remain unverified.

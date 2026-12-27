@@ -1,0 +1,2 @@
+PASS stock and patched source blobs and git apply --check
+PASS stable order, dispatch/repost, cancellation, cursor/pool invariants and 150,000 random operations

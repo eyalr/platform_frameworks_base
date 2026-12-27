@@ -1,0 +1,177 @@
+import java.lang.management.ManagementFactory;
+import java.util.*;
+import java.util.function.Consumer;
+
+class CallbackQueueFixture {
+    @interface UnsupportedAppUsage {
+        int maxTargetSdk() default 0;
+        long trackingBug() default 0;
+    }
+    static class Build { static class VERSION_CODES { static final int R = 30; } }
+    interface FrameCallback { void doFrame(long time); }
+    interface VsyncCallback { void onVsync(FrameData data); }
+    static class FrameData {
+        void setInCallback(boolean active) {}
+        long getFrameTimeNanos() { return 0; }
+    }
+    static final Object FRAME_CALLBACK_TOKEN = new Object();
+    static final Object VSYNC_CALLBACK_TOKEN = new Object();
+
+    // Distinct objects can compare equal, so an equals-based cancellation is detectable.
+    record Label(int value) {}
+    record Entry(long time, Object action, Object token) {
+        @Override public boolean equals(Object other) {
+            return other instanceof Entry entry && time == entry.time
+                    && action == entry.action && token == entry.token;
+        }
+        @Override public int hashCode() {
+            return Long.hashCode(time) ^ System.identityHashCode(action) ^ System.identityHashCode(token);
+        }
+    }
+
+    interface Engine {
+        void add(Entry entry);
+        void cancel(Object action, Object token);
+        boolean hasDue(long cutoff);
+        void dispatch(long cutoff, Consumer<Entry> callback);
+        List<Entry> pending();
+        long burst(long[] times, Object[] actions, long cutoff, boolean cancelFirst);
+    }
+
+    static class Oracle implements Engine {
+        final List<Entry> entries = new ArrayList<>();
+        public void add(Entry entry) {
+            entries.add(entry);
+            entries.sort(Comparator.comparingLong(Entry::time));
+        }
+        public void cancel(Object action, Object token) {
+            entries.removeIf(entry -> (action == null || entry.action == action)
+                    && (token == null || entry.token == token));
+        }
+        public boolean hasDue(long cutoff) {
+            return !entries.isEmpty() && entries.getFirst().time <= cutoff;
+        }
+        public void dispatch(long cutoff, Consumer<Entry> callback) {
+            List<Entry> batch = new ArrayList<>();
+            while (hasDue(cutoff)) batch.add(entries.removeFirst());
+            batch.forEach(callback);
+        }
+        public List<Entry> pending() { return List.copyOf(entries); }
+        public long burst(long[] times, Object[] actions, long cutoff, boolean cancelFirst) {
+            throw new AssertionError();
+        }
+    }
+
+    // INSERT_STOCK
+    // INSERT_PATCHED
+
+    static void equal(Object expected, Object actual, String message) {
+        if (!Objects.equals(expected, actual)) {
+            throw new AssertionError(message + " expected=" + expected + " actual=" + actual);
+        }
+    }
+
+    static final Object[] ACTIONS = {
+        new Label(0), new Label(0), new Label(1), new Label(2), new Label(3), new Label(4)
+    };
+    static final Object[] TOKENS = {new Label(0), new Label(0), new Label(1)};
+
+    static List<Entry> drain(Engine engine, long cutoff) {
+        var result = new ArrayList<Entry>();
+        engine.dispatch(cutoff, result::add);
+        return result;
+    }
+
+    static void reentrant(Engine engine) {
+        var a = new Entry(10, ACTIONS[0], TOKENS[0]);
+        var b = new Entry(10, ACTIONS[1], TOKENS[0]);
+        var future = new Entry(Long.MAX_VALUE, ACTIONS[3], TOKENS[2]);
+        var repost = new Entry(10, ACTIONS[2], TOKENS[1]);
+        var delayed = new Entry(50, ACTIONS[3], TOKENS[2]);
+        engine.add(future);
+        engine.add(a);
+        engine.add(b);
+        engine.add(new Entry(30, ACTIONS[4], TOKENS[2]));
+        engine.cancel(ACTIONS[4], null);
+        List<Entry> dispatched = new ArrayList<>();
+        engine.dispatch(10, entry -> {
+            dispatched.add(entry);
+            if (entry.equals(a)) {
+                engine.cancel(b.action, null);
+                engine.cancel(null, future.token);
+                engine.add(repost);
+                engine.add(delayed);
+                equal(List.of(repost, delayed), engine.pending(), "reentrant queue");
+            }
+        });
+        equal(List.of(a, b), dispatched, "detached batch unaffected by cancellation and repost");
+        equal(List.of(repost), drain(engine, 10), "reposted callback runs on next extraction");
+        equal(List.of(delayed), drain(engine, 50), "future callback remains linked");
+        engine.add(new Entry(Long.MIN_VALUE, ACTIONS[5], TOKENS[0]));
+        engine.add(a);
+        engine.cancel(null, null);
+        equal(List.of(), engine.pending(), "wildcard clears queue");
+        engine.add(b);
+        equal(List.of(b), drain(engine, Long.MAX_VALUE), "reuse after complete detachment");
+    }
+
+    static long time(Random random) {
+        return switch (random.nextInt(8)) {
+            case 0 -> Long.MIN_VALUE;
+            case 1 -> Long.MAX_VALUE;
+            case 2 -> 1_000_000_000;
+            case 3, 4 -> 25;
+            default -> random.nextInt(70) - 10;
+        };
+    }
+
+    static void randomized(int seed) {
+        Random random = new Random(seed);
+        Engine stock = new Stock.Adapter();
+        Engine patched = new Patched.Adapter();
+        Engine oracle = new Oracle();
+        List<Engine> engines = List.of(oracle, stock, patched);
+        for (int step = 0; step < 1_500; step++) {
+            switch (random.nextInt(8)) {
+                case 0, 1, 2, 3, 4 -> {
+                    var item = new Entry(time(random), ACTIONS[random.nextInt(ACTIONS.length)],
+                            TOKENS[random.nextInt(TOKENS.length)]);
+                    engines.forEach(engine -> engine.add(item));
+                }
+                case 5, 6 -> {
+                    int a = random.nextInt(ACTIONS.length + 1);
+                    int t = random.nextInt(TOKENS.length + 1);
+                    engines.forEach(engine -> engine.cancel(
+                            a == ACTIONS.length ? null : ACTIONS[a],
+                            t == TOKENS.length ? null : TOKENS[t]));
+                }
+                default -> {
+                    long cutoff = time(random);
+                    List<Entry> expected = drain(oracle, cutoff);
+                    equal(expected, drain(stock, cutoff), "stock dispatch");
+                    equal(expected, drain(patched, cutoff), "patched dispatch");
+                }
+            }
+            List<Entry> expected = oracle.pending();
+            equal(expected, stock.pending(), "stock pending");
+            equal(expected, patched.pending(), "patched pending");
+            long due = time(random);
+            equal(oracle.hasDue(due), patched.hasDue(due), "has due");
+        }
+        List<Entry> expected = drain(oracle, Long.MAX_VALUE);
+        equal(expected, drain(stock, Long.MAX_VALUE), "final stock dispatch");
+        equal(expected, drain(patched, Long.MAX_VALUE), "final patched dispatch");
+        equal(List.of(), patched.pending(), "empty at finish");
+    }
+
+    // INSERT_BENCHMARK
+
+    public static void main(String[] args) {
+        reentrant(new Oracle());
+        reentrant(new Stock.Adapter());
+        reentrant(new Patched.Adapter());
+        for (int seed = 0; seed < 100; seed++) randomized(seed);
+        System.out.println("PASS stable order, dispatch/repost, cancellation, cursor/pool invariants and 150,000 random operations");
+        if (Arrays.asList(args).contains("--benchmark")) benchmark();
+    }
+}

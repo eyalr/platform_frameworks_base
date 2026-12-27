@@ -1,0 +1,324 @@
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Locale;
+
+public class AnimatorReplay {
+    static final long MS = 1_000_000L;
+    static final long NEVER = Long.MAX_VALUE;
+    static long now;
+
+    static class Looper {
+        static Object myLooper() { return Looper.class; }
+    }
+
+    static class AndroidRuntimeException extends RuntimeException {
+        AndroidRuntimeException(String text) { super(text); }
+    }
+
+    static class Trace {
+        static final long TRACE_TAG_VIEW = 8;
+        static boolean isTagEnabled(long tag) { return false; }
+        static void asyncTraceBegin(long tag, String name, int id) {}
+        static void asyncTraceEnd(long tag, String name, int id) {}
+    }
+
+    static class Log {
+        static void wtf(String tag, String message, Throwable error) { throw new AssertionError(error); }
+    }
+
+    static class AnimationUtils {
+        static long currentAnimationTimeMillis() { return now / MS; }
+    }
+
+    enum AnimatorCaller { ON_CANCEL, ON_REPEAT }
+
+    record Observation(long time, String animator, String type, int fractionBits) {
+        Observation(long time, String animator, String type) { this(time, animator, type, 0); }
+    }
+
+    // Minimal Animator backing state and observer behavior used by the exact methods.
+    static class Animator {
+        final Loop loop;
+        final String name;
+        boolean mPaused;
+        boolean mStartListenersCalled;
+
+        Animator(Loop loop, String name) { this.loop = loop; this.name = name; }
+        boolean isStarted() { return false; }
+
+        public void pause() {
+            if ((isStarted() || mStartListenersCalled) && !mPaused) {
+                mPaused = true;
+                emit("pause");
+            }
+        }
+
+        public void resume() {
+            if (mPaused) {
+                mPaused = false;
+                emit("resume");
+            }
+        }
+
+        void emit(String type) { loop.observations.add(new Observation(now, name, type)); }
+
+        void completeEndAnimation(boolean reverse, String label) {
+            emit("end");
+            mStartListenersCalled = false;
+        }
+    }
+
+    static final class ValueAnimator extends Animator {
+        static final boolean sPostNotifyEndListenerEnabled = false;
+        static final boolean sIsTraceNameRequired = false;
+        static final String TAG = "ValueAnimator";
+        static final int INFINITE = -1;
+        static final int RESTART = 1;
+        static final int REVERSE = 2;
+        final int mRepeatCount = 0;
+        final int mRepeatMode = RESTART;
+        final long mStartDelay;
+        final long mDuration = 83;
+        final Object mListeners = new Object();
+        String mTraceName;
+        boolean mReversing, mSuppressSelfPulseRequested, mSelfPulse, mStarted, mRunning;
+        boolean mAnimationEndRequested, mResumed;
+        long mPauseTime, mStartTime = -1, mFirstFrameTime = -1, mLastFrameTime = -1;
+        float mSeekFraction = -1, mOverallFraction;
+
+        ValueAnimator(Loop loop, String name, long delay) { super(loop, name); mStartDelay = delay; }
+
+        boolean isStarted() { return mStarted; }
+        float resolveDurationScale() { return 1; }
+        String getNameForTrace() { return "test"; }
+        void initAnimation() {}
+        boolean consumePendingEndListeners(boolean notify) { return false; }
+        void notifyEndListenersFromEndAnimation(boolean reverse, boolean deferred) {
+            if (deferred) throw new AssertionError("deferred listeners create separate callbacks");
+            completeEndAnimation(reverse, "end");
+        }
+
+        void notifyStartListeners(boolean reverse) {
+            if (!mStartListenersCalled) emit("start");
+            mStartListenersCalled = true;
+        }
+
+        void notifyListeners(AnimatorCaller type, boolean reverse) { emit(type.name()); }
+
+        void animateValue(float fraction) {
+            loop.observations.add(new Observation(now, name, "update", Float.floatToIntBits(fraction)));
+        }
+
+        void addAnimationCallback(long delay) {
+            if (mSelfPulse && delay == 0) loop.add(this);
+            else if (delay != 0) throw new AssertionError("outside scoped handler behavior");
+        }
+
+        void removeAnimationCallback() {
+            if (mSelfPulse) loop.callbacks.remove(this);
+        }
+
+        boolean noOpAt(long frameMs) {
+            return mSelfPulse && mStarted && !mRunning && !mReversing && !mPaused && !mResumed
+                    && mLastFrameTime == -1 && mSeekFraction == -1 && mStartTime > frameMs;
+        }
+
+    /* INSERT_EXACT_METHODS */
+    }
+
+    record Action(long time, String kind) {}
+    record Stats(int requests, int handlerFrames, int handlerOnly, int dueAnyway, int timers,
+                 int timerFires, int timerCancels, int skippedNoOps, int missedDue) {}
+
+    static final class Loop {
+        final int hz;
+        final boolean gated, mixed;
+        final long late;
+        final List<ValueAnimator> callbacks = new ArrayList<>();
+        final List<Observation> observations = new ArrayList<>();
+        final ValueAnimator target;
+        final ArrayList<Action> actions;
+        boolean pendingRequest, triedParking;
+        long timer = NEVER;
+        int requests, handlerFrames, handlerOnly, dueAnyway, timers, timerFires, timerCancels;
+        int skippedNoOps, missedDue;
+        int refreshHz;
+
+        Loop(int hz, long delay, boolean gated, String scenario) {
+            this.hz = hz;
+            refreshHz = hz;
+            this.gated = gated;
+            mixed = scenario.equals("mixed");
+            late = scenario.equals("late") ? 65 * MS : 0;
+            target = new ValueAnimator(this, "delayed", delay);
+            long interrupt = (25 + delay / 3) * MS;
+            actions = new ArrayList<>();
+            actions.add(new Action(0, "start"));
+            switch (scenario) {
+                case "seek", "cancel", "competitor", "refresh" ->
+                        actions.add(new Action(interrupt, scenario));
+                case "active_neighbor" -> actions.add(new Action(0, "competitor"));
+                case "pause" -> {
+                    actions.add(new Action(interrupt, "pause"));
+                    actions.add(new Action(interrupt + 50 * MS, "resume"));
+                }
+                default -> {}
+            }
+            actions.sort(Comparator.comparingLong(Action::time));
+        }
+
+        void add(ValueAnimator animator) {
+            if (callbacks.contains(animator)) return;
+            boolean empty = callbacks.isEmpty();
+            callbacks.add(animator);
+            if (empty) post();
+        }
+
+        void post() {
+            if (!pendingRequest) {
+                pendingRequest = true;
+                ++requests;
+            }
+        }
+
+        void fireTimer() {
+            timer = NEVER;
+            ++timerFires;
+            if (!callbacks.isEmpty()) post();
+        }
+
+        void handleAction(String kind) {
+            boolean wasParked = timer != NEVER;
+            if (!kind.equals("start")) triedParking = true;
+            if (wasParked) {
+                timer = NEVER;
+                ++timerCancels;
+            }
+            switch (kind) {
+                case "start" -> target.start();
+                case "seek" -> target.setCurrentFraction(.34f);
+                case "pause" -> target.pause();
+                case "resume" -> target.resume();
+                case "cancel" -> target.cancel();
+                case "competitor" -> new ValueAnimator(this, "immediate", 0).start();
+                case "refresh" -> refreshHz = hz == 60 ? 120 : 60;
+                default -> throw new AssertionError(kind);
+            }
+            if (wasParked && !callbacks.isEmpty()) post();
+        }
+
+        void frame(boolean external) {
+            long frameMs = now / MS;
+            if (!pendingRequest) {
+                if (timer != NEVER) {
+                    if (target.noOpAt(frameMs)) ++skippedNoOps;
+                    else ++missedDue;
+                }
+                return;
+            }
+            pendingRequest = false;
+            ++handlerFrames;
+            if (external) ++dueAnyway;
+            else ++handlerOnly;
+
+            List<ValueAnimator> current = List.copyOf(callbacks);
+            for (ValueAnimator animator : current) {
+                if (callbacks.contains(animator)) animator.doAnimationFrame(frameMs);
+            }
+            if (callbacks.isEmpty()) return;
+
+            if (gated && !triedParking && callbacks.size() == 1 && callbacks.get(0) == target
+                    && target.noOpAt(frameMs)) {
+                long period = (1_000_000_000L + refreshHz - 1) / refreshHz;
+                long wake = target.mStartTime * MS - 2 * period;
+                triedParking = true;
+                if (wake > now + period) {
+                    timer = wake + late;
+                    ++timers;
+                    return;
+                }
+            }
+            post();
+        }
+
+        Stats run() {
+            now = 0;
+            long nextSlot = (1_000_000_000L + hz - 1) / hz;
+            int slot = 0, action = 0;
+            while (nextSlot <= 850 * MS) {
+                long nextAction = action < actions.size() ? actions.get(action).time() : NEVER;
+                if (nextAction <= timer && nextAction <= nextSlot) {
+                    now = nextAction;
+                    handleAction(actions.get(action++).kind());
+                } else if (timer <= nextSlot) {
+                    now = timer;
+                    fireTimer();
+                } else {
+                    now = nextSlot;
+                    frame(mixed && slot % 2 == 0);
+                    ++slot;
+                    nextSlot += (1_000_000_000L + refreshHz - 1) / refreshHz;
+                }
+            }
+            if (!callbacks.isEmpty() || pendingRequest || timer != NEVER) {
+                throw new AssertionError("unfinished replay");
+            }
+            return new Stats(requests, handlerFrames, handlerOnly, dueAnyway,
+                             timers, timerFires, timerCancels, skippedNoOps, missedDue);
+        }
+    }
+
+    static long firstStart(List<Observation> observations) {
+        return observations.stream()
+                .filter(o -> o.animator().equals("delayed") && o.type().equals("start"))
+                .mapToLong(Observation::time).findFirst().orElse(-1);
+    }
+
+    public static void main(String[] args) {
+        System.out.println("scenario,hz,delay_ms,base_requests,gated_requests,base_handler_only,"
+                + "gated_handler_only,base_due_anyway,gated_due_anyway,timers_armed,timers_fired,"
+                + "timers_canceled,skipped_noop_slots,missed_due_slots,observations_equal,"
+                + "first_start_shift_ms");
+        int fallbackCounterexamples = 0;
+        int comparisons = 0;
+        for (int hz : new int[]{60, 120}) {
+            for (long delay : new long[]{40, 150, 350}) {
+                for (String scenario : List.of("idle", "mixed", "seek", "pause", "cancel",
+                        "competitor", "active_neighbor", "refresh", "late")) {
+                    Loop old = new Loop(hz, delay, false, scenario);
+                    Loop next = new Loop(hz, delay, true, scenario);
+                    Stats a = old.run();
+                    Stats b = next.run();
+                    boolean equal = old.observations.equals(next.observations);
+                    ++comparisons;
+                    if (!equal && !scenario.equals("late")) {
+                        throw new AssertionError("visible mismatch: " + scenario + " " + hz + " " + delay
+                                + "\n" + old.observations + "\n" + next.observations);
+                    }
+                    if (!equal) ++fallbackCounterexamples;
+                    if (scenario.equals("active_neighbor")
+                            && (b.timers() != 0 || a.requests() != b.requests())) {
+                        throw new AssertionError("must not park a handler with two initial animators");
+                    }
+                    if ((b.missedDue() == 0) != equal) {
+                        throw new AssertionError("a missed due frame should change the observations");
+                    }
+                    if (a.requests() != a.handlerFrames() || b.requests() != b.handlerFrames()) {
+                        throw new AssertionError("unaccounted callback");
+                    }
+                    long shift = firstStart(next.observations) - firstStart(old.observations);
+                    System.out.printf(Locale.ROOT,
+                            "%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%b,%.3f%n",
+                            scenario, hz, delay, a.requests(), b.requests(), a.handlerOnly(),
+                            b.handlerOnly(), a.dueAnyway(), b.dueAnyway(), b.timers(),
+                            b.timerFires(), b.timerCancels(), b.skippedNoOps(), b.missedDue(), equal,
+                            shift / (double) MS);
+                }
+            }
+        }
+        if (fallbackCounterexamples == 0) throw new AssertionError("late wake case never failed");
+        System.err.println(comparisons + " deterministic comparisons passed, including "
+                + fallbackCounterexamples + " deliberate late-wake counterexamples.");
+    }
+}

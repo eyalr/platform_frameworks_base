@@ -1,0 +1,53 @@
+diff --git a/core/java/android/view/Choreographer.java b/core/java/android/view/Choreographer.java
+index 7e583c5814eb8aeb13739ca001432ad23b1031fe..d10602b368e8a5fef53c19a63bdd849b176a267c 100644
+--- a/core/java/android/view/Choreographer.java
++++ b/core/java/android/view/Choreographer.java
+@@ -1923,6 +1923,8 @@ public final class Choreographer {
+ 
+     private final class CallbackQueue {
+         private CallbackRecord mHead;
++        // A queued record from which a later insertion can resume its search.
++        private CallbackRecord mLastInserted;
+ 
+         public boolean hasDueCallbacksLocked(long now) {
+             return mHead != null && mHead.dueTime <= now;
+@@ -1935,6 +1937,10 @@ public final class Choreographer {
+             }
+ 
+             CallbackRecord last = callbacks;
++            if (mLastInserted != null && mLastInserted.dueTime <= now) {
++                last = mLastInserted;
++                mLastInserted = null;
++            }
+             CallbackRecord next = last.next;
+             while (next != null) {
+                 if (next.dueTime > now) {
+@@ -1951,6 +1957,8 @@ public final class Choreographer {
+         @UnsupportedAppUsage
+         public void addCallbackLocked(long dueTime, Object action, Object token) {
+             CallbackRecord callback = obtainCallbackLocked(dueTime, action, token);
++            final CallbackRecord previousInsertion = mLastInserted;
++            mLastInserted = callback;
+             CallbackRecord entry = mHead;
+             if (entry == null) {
+                 mHead = callback;
+@@ -1961,6 +1969,9 @@ public final class Choreographer {
+                 mHead = callback;
+                 return;
+             }
++            if (previousInsertion != null && previousInsertion.dueTime <= dueTime) {
++                entry = previousInsertion;
++            }
+             while (entry.next != null) {
+                 if (dueTime < entry.next.dueTime) {
+                     callback.next = entry.next;
+@@ -1982,6 +1993,9 @@ public final class Choreographer {
+                     } else {
+                         mHead = next;
+                     }
++                    if (callback == mLastInserted) {
++                        mLastInserted = predecessor;
++                    }
+                     recycleCallbackLocked(callback);
+                 } else {
+                     predecessor = callback;

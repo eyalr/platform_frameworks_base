@@ -1,0 +1,82 @@
+static volatile long blackhole;
+static final List<String> PATTERNS = List.of("equal", "ascending", "descending", "random",
+        "future-first", "mixed-partial", "cancel-miss-post");
+
+record Workload(long[] times, Object[] actions, long cutoff, boolean cancelFirst) {
+    static Workload make(String pattern, int count) {
+        boolean futureFirst = pattern.equals("future-first");
+        long[] clocks = new long[count + (futureFirst ? 1 : 0)];
+        Object[] actions = new Object[clocks.length];
+        Random random = new Random(31);
+        for (int i = 0; i < clocks.length; i++) {
+            actions[i] = new Object();
+            clocks[i] = switch (pattern) {
+                case "ascending" -> i;
+                case "descending" -> clocks.length - i;
+                case "random" -> random.nextInt(clocks.length * 2);
+                case "future-first" -> i == 0 ? 1_000_000 : 0;
+                case "mixed-partial" -> i % 3 == 0 ? 1_000_000 : 0;
+                default -> 0;
+            };
+        }
+        return new Workload(clocks, actions,
+                futureFirst || pattern.equals("mixed-partial") ? 0 : Long.MAX_VALUE,
+                pattern.equals("cancel-miss-post"));
+    }
+
+    void run(Engine engine, int iterations) {
+        long checksum = 0;
+        for (int i = 0; i < iterations; i++) checksum += engine.burst(times, actions, cutoff, cancelFirst);
+        blackhole = checksum;
+    }
+}
+
+static double[] measure(com.sun.management.ThreadMXBean bean, Engine engine,
+        Workload workload, int iterations) {
+    long tid = Thread.currentThread().threadId();
+    long bytes = bean.getThreadAllocatedBytes(tid);
+    long cpu = bean.getCurrentThreadCpuTime();
+    workload.run(engine, iterations);
+    return new double[] {(bean.getCurrentThreadCpuTime() - cpu) / (double) iterations,
+            (bean.getThreadAllocatedBytes(tid) - bytes) / (double) iterations};
+}
+
+static double median(double[][] measurements, int column) {
+    return Arrays.stream(measurements).mapToDouble(row -> row[column]).sorted()
+            .toArray()[measurements.length / 2];
+}
+
+static void benchmark() {
+    var bean = (com.sun.management.ThreadMXBean) ManagementFactory.getThreadMXBean();
+    bean.setThreadAllocatedMemoryEnabled(true);
+    bean.setThreadCpuTimeEnabled(true);
+    for (String pattern : PATTERNS) {
+        Workload workload = Workload.make(pattern, 32);
+        workload.run(new Stock.Adapter(), 8_000);
+        workload.run(new Patched.Adapter(), 8_000);
+    }
+    System.out.println("pattern,size,stock_ns,patched_ns,stock_bytes,patched_bytes");
+    for (int size : new int[] {1, 2, 4, 16, 64, 256, 1024}) {
+        for (String pattern : PATTERNS) {
+            Workload workload = Workload.make(pattern, size);
+            int iterations = Math.max(100, 100_000 / size);
+            Engine stock = new Stock.Adapter();
+            Engine patched = new Patched.Adapter();
+            workload.run(stock, iterations * 2);
+            workload.run(patched, iterations * 2);
+            var baseline = new double[5][];
+            var next = new double[5][];
+            for (int sample = 0; sample < baseline.length; sample++) {
+                if (sample % 2 == 0) {
+                    baseline[sample] = measure(bean, stock, workload, iterations);
+                    next[sample] = measure(bean, patched, workload, iterations);
+                } else {
+                    next[sample] = measure(bean, patched, workload, iterations);
+                    baseline[sample] = measure(bean, stock, workload, iterations);
+                }
+            }
+            System.out.printf(Locale.ROOT, "%s,%d,%.1f,%.1f,%.1f,%.1f%n", pattern, size,
+                    median(baseline, 0), median(next, 0), median(baseline, 1), median(next, 1));
+        }
+    }
+}

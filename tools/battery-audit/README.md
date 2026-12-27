@@ -4,7 +4,7 @@
 
 This review uses public Android 17 QPR2 sources. No retail phone was connected, no device settings were changed and no Android image was built. The source changes are on [the framework branch](https://github.com/eyalr/platform_frameworks_base/tree/perf/android17-battery) and [the Launcher3 branch](https://github.com/eyalr/platform_packages_apps_Launcher3/tree/perf/android17-battery). The public launcher is Launcher3 with Quickstep. Google's [proprietary Pixel Launcher](https://9to5google.com/2022/07/19/lawnchair-takes-pixel-launcher-code/) and the shipping device's runtime configuration could differ.
 
-Both branches already contain the five original changes across Launcher3, ranking transport, SystemUI, JobScheduler and alarm delivery. The framework branch also includes [compact notification ranking keys](https://github.com/eyalr/platform_frameworks_base/commit/e298ade4654dcc31dc8820d87a19bd4f016b57e4). The patch files here are test inputs. Run the verifiers on the clean source revisions listed below. The separate experiment branches each start directly at the same framework revision so each change can be evaluated on its own.
+Together, the two branches contain the five original changes across Launcher3, ranking transport, SystemUI, JobScheduler and alarm delivery. The framework branch also includes [compact notification ranking keys](https://github.com/eyalr/platform_frameworks_base/commit/e298ade4654dcc31dc8820d87a19bd4f016b57e4). The patch files here are test inputs. Run the verifiers on the clean source revisions listed below. The separate experiment branches each start directly at the same framework revision so each change can be evaluated on its own.
 
 ## Algorithm experiments
 
@@ -14,12 +14,14 @@ With a single priority change in a list of 64 and a 20% probability of nonempty 
 
 | Separate test | What the replay found | Decision |
 | --- | --- | --- |
+| [Frame callback queue](choreographer/README.md) · [branch](https://github.com/eyalr/platform_frameworks_base/tree/experiment/android17-frame-callbacks) | A checked pointer reduces the work to post a burst of equal deadlines from quadratic to linear. At 64 callbacks, CPU fell 74% in the initial test and 82% in a repeat restricted to one logical CPU. | Keep experimental. Several small and reverse-ordered queues slowed down. Measure callback counts per frame on a phone before deciding. |
+| [Delayed animations](animation/README.md) | With a 350 ms delay at 120 Hz, an isolated animator requested 14 frame callbacks and one timer in place of 53 callbacks. An active neighbor eliminated the benefit. | Keep the timer change in replay only. A 65 ms late timer changed the animation in five out of six stress cases. |
 | [Vulkan repaint probe](sparse/README.md) · [branch](https://github.com/eyalr/platform_frameworks_base/tree/experiment/android17-vulkan-damage-trace) | The original and instrumented damage calculations agreed in 16,013 host cases. Two disjoint areas covered just 129 of 3,078 pixels in one test. | Measure real frame history first. The opt-in trace leaves drawing and presentation unchanged. |
 | [Automatic brightness](display/README.md) · [branch](https://github.com/eyalr/platform_frameworks_base/tree/experiment/android17-ambient-lux) | With no further sensor readings, timer callbacks fell from 450 to 4 in 30 minutes. With 2,000 noisy readings they fell from 3,092 to 3,084. | Keep stock behavior. A late callback can change the light estimate. Handler callbacks do not count device wakes. |
 | [SIEVE XML cache](xmlcache/README.md) · [branch](https://github.com/eyalr/platform_frameworks_base/tree/experiment/android17-xml-sieve) | The [NSDI 2024 policy](https://www.usenix.org/conference/nsdi24/presentation/zhang-yazhuo) saved one open out of 159 over [172 requests derived from 59 layouts](xmltraces/README.md). A synthetic adverse sequence increased opens from 2,404 to 3,804. | Keep the four-slot FIFO default. |
 | [Network batching simulator](radio/README.md) | A policy based on [2026 research on online acknowledgment](https://arxiv.org/abs/2604.13428) reduced modeled cold launches from 12 to 9 in the mixed workload. The 95th percentile wait rose from 41 to 53 seconds. | Keep current scheduling. The result depends on assumed radio activity and uses synthetic jobs. The paper's performance bound does not extend to this replay. |
 
-## Check whether the first finding applies
+## Check whether cellular batching affects this phone
 
 On a computer with Python 3.10+ and Android SDK Platform Tools, connect the phone through an authorized ADB session. Run the following from this directory after a representative mix of use. USB is fine for this first read.
 

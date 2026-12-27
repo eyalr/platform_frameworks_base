@@ -1,0 +1,79 @@
+static class ENGINE_NAME {
+    private CallbackRecord mCallbackPool;
+    private final CallbackQueue queue = new CallbackQueue();
+
+    // INSERT_RECORD
+    // INSERT_QUEUE
+    // INSERT_POOL
+
+    static class Adapter implements Engine {
+        final ENGINE_NAME owner = new ENGINE_NAME();
+
+        public void add(Entry entry) {
+            owner.queue.addCallbackLocked(entry.time(), entry.action(), entry.token());
+        }
+
+        public void cancel(Object action, Object token) {
+            owner.queue.removeCallbacksLocked(action, token);
+        }
+
+        public boolean hasDue(long cutoff) { return owner.queue.hasDueCallbacksLocked(cutoff); }
+
+        public void dispatch(long cutoff, Consumer<Entry> callback) {
+            CallbackRecord callbacks = owner.queue.extractDueCallbacksLocked(cutoff);
+            try {
+                for (CallbackRecord current = callbacks; current != null; current = current.next) {
+                    callback.accept(new Entry(current.dueTime, current.action, current.token));
+                }
+            } finally {
+                while (callbacks != null) {
+                    final CallbackRecord next = callbacks.next;
+                    owner.recycleCallbackLocked(callbacks);
+                    callbacks = next;
+                }
+            }
+        }
+
+        public List<Entry> pending() {
+            List<Entry> entries = new ArrayList<>();
+            Set<CallbackRecord> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+            for (CallbackRecord current = owner.queue.mHead; current != null; current = current.next) {
+                if (!seen.add(current)) throw new AssertionError("queue cycle");
+                entries.add(new Entry(current.dueTime, current.action, current.token));
+            }
+            // INSERT_INVARIANT
+            for (CallbackRecord current = owner.mCallbackPool; current != null; current = current.next) {
+                if (!seen.add(current)) throw new AssertionError("pool/queue alias or pool cycle");
+                if (current.action != null || current.token != null) {
+                    throw new AssertionError("pooled record still retains a callback");
+                }
+            }
+            return entries;
+        }
+
+        public long burst(long[] times, Object[] actions, long cutoff, boolean cancelFirst) {
+            for (int i = 0; i < times.length; i++) {
+                if (cancelFirst) owner.queue.removeCallbacksLocked(actions[i], null);
+                owner.queue.addCallbackLocked(times[i], actions[i], null);
+            }
+            long result = consume(cutoff);
+            if (cutoff != Long.MAX_VALUE) result += consume(Long.MAX_VALUE);
+            return result;
+        }
+
+        private long consume(long cutoff) {
+            final CallbackRecord callbacks = owner.queue.extractDueCallbacksLocked(cutoff);
+            long result = 0;
+            for (CallbackRecord current = callbacks; current != null; current = current.next) {
+                result += current.dueTime;
+            }
+            CallbackRecord current = callbacks;
+            while (current != null) {
+                final CallbackRecord next = current.next;
+                owner.recycleCallbackLocked(current);
+                current = next;
+            }
+            return result;
+        }
+    }
+}
