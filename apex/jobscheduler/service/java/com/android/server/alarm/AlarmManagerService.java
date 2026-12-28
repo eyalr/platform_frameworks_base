@@ -3889,8 +3889,14 @@ public class AlarmManagerService extends SystemService {
     @GuardedBy("mLock")
     private void removeAlarmsInternalLocked(Predicate<Alarm> whichAlarms, int reason,
             boolean reschedule) {
-        final long nowRtc = mInjector.getCurrentTimeMillis();
-        final long nowElapsed = mInjector.getElapsedRealtimeMillis();
+        if (mAlarmStore.size() == 0 && mPendingBackgroundAlarms.size() == 0
+                && mPendingNonWakeupAlarms.isEmpty()) {
+            return;
+        }
+        // Replacements, including automatic repeats, do not enter the removal history.
+        final boolean logRemoval = RemovedAlarm.isLoggable(reason);
+        final long nowRtc = logRemoval ? mInjector.getCurrentTimeMillis() : 0;
+        final long nowElapsed = logRemoval ? mInjector.getElapsedRealtimeMillis() : 0;
 
         final ArrayList<Alarm> removedAlarms = mAlarmStore.remove(whichAlarms);
         final boolean removedFromStore = !removedAlarms.isEmpty();
@@ -3920,7 +3926,7 @@ public class AlarmManagerService extends SystemService {
             if (removed.listener != null) {
                 removed.listener.asBinder().unlinkToDeath(mListenerDeathRecipient, 0);
             }
-            if (!RemovedAlarm.isLoggable(reason)) {
+            if (!logRemoval) {
                 continue;
             }
             if (isTimeTickAlarm(removed)) {
