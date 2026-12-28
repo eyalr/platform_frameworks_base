@@ -1,0 +1,8 @@
+scenario,version,downloads,cellular_downloads,cellular_payload_bytes,native_injections,download_wake_lock_acquires,event_wake_lock_acquires,cold_occupied_ms,warm_extension_ms
+boot_demand_already_fulfilled,upstream,2,1,65536,2,2,2,4200,450
+reconnect_dequeued_before_success,upstream,2,1,65536,2,2,2,4200,450
+boot_demand_already_fulfilled,previous,2,1,65536,2,2,2,4200,450
+reconnect_dequeued_before_success,previous,2,1,65536,2,2,2,4200,450
+boot_demand_already_fulfilled,candidate,1,0,0,1,1,1,0,0
+reconnect_dequeued_before_success,candidate,1,0,0,1,1,2,0,0
+PASS: 12 scenarios per version

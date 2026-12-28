@@ -5,6 +5,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.function.Supplier;
 
 @interface Nullable {}
@@ -19,10 +20,24 @@ class FrameworkStatsLog {
     static void write(int event, int type) { Fixture.current.logged.add(type); }
 }
 class SparseArray<T> {
-    private final Map<Integer, T> map = new HashMap<>();
+    private final Map<Integer, T> map = new TreeMap<>();
     T get(int key) { return map.get(key); }
     void put(int key, T value) { map.put(key, value); }
     void remove(int key) { map.remove(key); }
+    int size() { return map.size(); }
+    int keyAt(int index) { return new ArrayList<>(map.keySet()).get(index); }
+}
+class SparseBooleanArray {
+    private final Set<Integer> values = new HashSet<>();
+    boolean get(int key) { return values.contains(key); }
+    void put(int key, boolean value) {
+        if (value) {
+            values.add(key);
+        } else {
+            values.remove(key);
+        }
+    }
+    void delete(int key) { values.remove(key); }
 }
 final class GnssPsdsDownloader {
     static final int LONG_TERM_PSDS_SERVER_INDEX = 1;
@@ -36,6 +51,7 @@ final class GnssPsdsDownloader {
         int bytes = plan == null || plan.isEmpty() ? 65_536 : plan.removeFirst();
         if (bytes < 0) return null;
         fixture.payloadBytes += bytes;
+        fixture.transfers.add(new Fixture.Transfer(fixture.now, fixture.transport, bytes));
         return new byte[bytes];
     }
 }
@@ -62,9 +78,13 @@ class Connection {
     boolean isDataNetworkConnected() { return connected; }
 }
 class WakeLock {
+    final long expectedTimeout;
     int held, acquires, releases;
+    WakeLock(long expectedTimeout) {
+        this.expectedTimeout = expectedTimeout;
+    }
     void acquire(long timeout) {
-        if (timeout != 60_000) throw new AssertionError("timeout changed");
+        if (timeout != expectedTimeout) throw new AssertionError("timeout changed");
         held++;
         acquires++;
     }
@@ -87,6 +107,7 @@ class NetworkTimeHelper {
 
 abstract class Fixture {
     record Entry(long due, Runnable callback, Object token) {}
+    record Transfer(long elapsed, String transport, int bytes) {}
     static Fixture current;
     static final String TAG = "PsdsHost";
     static final String FEATURE_WATCH = "watch";
@@ -94,7 +115,8 @@ abstract class Fixture {
     final Object mLock = new Object();
     final Set<Integer> mPendingDownloadPsdsTypes = new HashSet<>();
     final Set<Integer> mDownloadInProgressPsdsTypes = new HashSet<>();
-    final WakeLock mDownloadPsdsWakeLock = new WakeLock();
+    final WakeLock mDownloadPsdsWakeLock = new WakeLock(60_000);
+    final WakeLock mWakeLock = new WakeLock(30_000);
     final Object mPsdsPeriodicDownloadToken = new Object();
     final GnssNative mGnssNative = new GnssNative();
     final Context mContext = new Context();
@@ -103,25 +125,24 @@ abstract class Fixture {
     final NetworkTimeHelper mNetworkTimeHelper = new NetworkTimeHelper();
     final Handler mHandler = new Handler();
     final List<Integer> downloads = new ArrayList<>();
+    final List<Transfer> transfers = new ArrayList<>();
     final List<Integer> injected = new ArrayList<>();
     final List<Integer> logged = new ArrayList<>();
     final Map<Integer, ArrayDeque<Integer>> outcomes = new HashMap<>();
     final ArrayDeque<Runnable> workers = new ArrayDeque<>();
     long now, payloadBytes;
+    String transport = "wifi";
     boolean mSupportsPsds = true;
 
     abstract void reconnect();
     abstract void onRequestPsdsDownload(int type);
+    abstract boolean isPendingDownload(int type);
+    abstract void seedBootDownload();
 
     void plan(int type, int... choices) {
         ArrayDeque<Integer> plan = new ArrayDeque<>();
         for (int choice : choices) plan.add(choice);
         outcomes.put(type, plan);
-    }
-
-    void postWithWakeLockHeld(Runnable task) {
-        // The framework provider's event-posting lock is outside the extracted path.
-        mHandler.post(task);
     }
 
     void begin(int type) {
@@ -157,7 +178,15 @@ abstract class Fixture {
     final class Handler {
         final List<Entry> queue = new ArrayList<>();
         int removals;
-        void post(Runnable action) { postDelayed(action, null, 0); }
+        boolean rejectNextPost;
+        boolean post(Runnable action) {
+            if (rejectNextPost) {
+                rejectNextPost = false;
+                return false;
+            }
+            postDelayed(action, null, 0);
+            return true;
+        }
         void postDelayed(Runnable action, long delay) { postDelayed(action, null, delay); }
         void postDelayed(Runnable action, Object token, long delay) {
             queue.add(new Entry(now + delay, action, token));
@@ -214,6 +243,8 @@ public class PsdsHost {
                 "wake release accounting");
         require(psds.mDownloadPsdsWakeLock.held == 0 && psds.mDownloadInProgressPsdsTypes.isEmpty(),
                 "in-flight state leak");
+        require(psds.mWakeLock.held == 0 && psds.mWakeLock.acquires == psds.mWakeLock.releases,
+                "message wake lock leaked");
         require(psds.logged.equals(psds.injected), "injection/stats logging changed");
     }
 
@@ -285,7 +316,7 @@ public class PsdsHost {
         psds.now = FIRST_RETRY;
         psds.connected(false);
         old.callback().run();
-        require(psds.mPendingDownloadPsdsTypes.contains(LONG_TERM) != patched, "offline stale callback");
+        require(psds.isPendingDownload(LONG_TERM) != patched, "offline stale callback");
         psds.connected(true);
         psds.advance(FIRST_RETRY);
         require(psds.downloads.size() == (patched ? 2 : 3), "wrong reconnect invocation count");
@@ -304,9 +335,9 @@ public class PsdsHost {
         psds.connected(false);
         psds.mHandler.take(FIRST_RETRY).callback().run();
         if (explicitOfflineRequest) psds.begin(REALTIME);
-        require(psds.mPendingDownloadPsdsTypes.contains(REALTIME), "lost live offline pending work");
+        require(psds.isPendingDownload(REALTIME), "lost live offline pending work");
         psds.worker();
-        require(psds.mPendingDownloadPsdsTypes.contains(REALTIME), "cleared undifferentiated offline work");
+        require(psds.isPendingDownload(REALTIME), "cleared undifferentiated offline work");
         psds.connected(true);
         psds.advance(FIRST_RETRY);
         require(psds.downloads.equals(List.of(REALTIME, REALTIME, REALTIME)), "converted reconnect handling");
@@ -319,7 +350,7 @@ public class PsdsHost {
         psds.worker();
         psds.connected(false);
         psds.advance(FIRST_RETRY);
-        require(psds.mPendingDownloadPsdsTypes.contains(NORMAL), "lost offline retry");
+        require(psds.isPendingDownload(NORMAL), "lost offline retry");
         require(psds.downloads.equals(List.of(NORMAL)), "tried HTTP while offline");
         psds.connected(true);
         psds.advance(FIRST_RETRY + 1);

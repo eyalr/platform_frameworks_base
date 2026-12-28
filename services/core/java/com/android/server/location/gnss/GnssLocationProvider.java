@@ -108,6 +108,7 @@ import android.text.format.DateUtils;
 import android.util.Log;
 import android.util.Pair;
 import android.util.SparseArray;
+import android.util.SparseBooleanArray;
 import android.util.TimeUtils;
 
 import com.android.internal.annotations.GuardedBy;
@@ -299,8 +300,12 @@ public class GnssLocationProvider extends AbstractLocationProvider implements
     private final Object mPsdsPeriodicDownloadToken = new Object();
     @GuardedBy("mLock")
     private final PowerManager.WakeLock mDownloadPsdsWakeLock;
+    // The value identifies the latest demand deferred until a network is available.
     @GuardedBy("mLock")
-    private final Set<Integer> mPendingDownloadPsdsTypes = new HashSet<>();
+    private final SparseArray<Object> mPendingPsdsDownloads = new SparseArray<>();
+    // A queued callback can service newer demand that arrives before it runs.
+    @GuardedBy("mLock")
+    private final SparseBooleanArray mPostedPsdsReconnects = new SparseBooleanArray();
     @GuardedBy("mLock")
     private final Set<Integer> mDownloadInProgressPsdsTypes = new HashSet<>();
     // Each type's retries share a token until a download of that type succeeds.
@@ -482,7 +487,7 @@ public class GnssLocationProvider extends AbstractLocationProvider implements
                 emergencyCallCallback,
                 mSuplEsEnabled);
         // Trigger PSDS data download when the network comes up after booting.
-        mPendingDownloadPsdsTypes.add(GnssPsdsDownloader.LONG_TERM_PSDS_SERVER_INDEX);
+        mPendingPsdsDownloads.put(GnssPsdsDownloader.LONG_TERM_PSDS_SERVER_INDEX, new Object());
         mNetworkConnectivityHandler = new GnssNetworkConnectivityHandler(context,
                 GnssLocationProvider.this::onNetworkAvailable,
                 mHandler.getLooper(), mNIHandler);
@@ -678,10 +683,14 @@ public class GnssLocationProvider extends AbstractLocationProvider implements
         // Download only if supported, (prevents an unnecessary on-boot download)
         if (mSupportsPsds) {
             synchronized (mLock) {
-                for (int psdsType : mPendingDownloadPsdsTypes) {
-                    postWithWakeLockHeld(() -> handleDownloadPsdsData(psdsType));
+                for (int i = 0; i < mPendingPsdsDownloads.size(); i++) {
+                    final int psdsType = mPendingPsdsDownloads.keyAt(i);
+                    if (!mPostedPsdsReconnects.get(psdsType)
+                            && postWithWakeLockHeld(() -> handleDownloadPsdsData(psdsType,
+                                    null /* retryToken */, true /* fromReconnect */))) {
+                        mPostedPsdsReconnects.put(psdsType, true);
+                    }
                 }
-                mPendingDownloadPsdsTypes.clear();
             }
         }
     }
@@ -766,25 +775,38 @@ public class GnssLocationProvider extends AbstractLocationProvider implements
     }
 
     private void handleDownloadPsdsData(int psdsType) {
-        handleDownloadPsdsData(psdsType, null);
+        handleDownloadPsdsData(psdsType, null /* retryToken */, false /* fromReconnect */);
     }
 
-    private void handleDownloadPsdsData(int psdsType, @Nullable Object retryToken) {
-        if (!mSupportsPsds) {
-            // native code reports psds not supported, don't try
-            Log.d(TAG, "handleDownloadPsdsData() called when PSDS not supported");
-            return;
-        }
-        final boolean connected = mNetworkConnectivityHandler.isDataNetworkConnected();
+    private void handleDownloadPsdsData(int psdsType, @Nullable Object retryToken,
+            boolean fromReconnect) {
+        final boolean connected = mSupportsPsds
+                && mNetworkConnectivityHandler.isDataNetworkConnected();
+        final Object pendingAtStart;
         synchronized (mLock) {
+            if (fromReconnect) {
+                mPostedPsdsReconnects.delete(psdsType);
+                if (mPendingPsdsDownloads.get(psdsType) == null) {
+                    return;
+                }
+                if (!mSupportsPsds || connected) {
+                    mPendingPsdsDownloads.remove(psdsType);
+                }
+            }
+            if (!mSupportsPsds) {
+                Log.d(TAG, "handleDownloadPsdsData() called when PSDS not supported");
+                return;
+            }
             // Removing callbacks cannot stop one that has already been dequeued.
             if (retryToken != null && (mPsdsRetryTokens == null
                     || mPsdsRetryTokens.get(psdsType) != retryToken)) {
                 return;
             }
             if (!connected) {
-                // try again when network is up
-                mPendingDownloadPsdsTypes.add(psdsType);
+                // A reconnect callback can arrive before the default network is usable.
+                if (!fromReconnect) {
+                    mPendingPsdsDownloads.put(psdsType, new Object());
+                }
                 return;
             }
             if (mDownloadInProgressPsdsTypes.contains(psdsType)) {
@@ -794,6 +816,7 @@ public class GnssLocationProvider extends AbstractLocationProvider implements
                 }
                 return;
             }
+            pendingAtStart = mPendingPsdsDownloads.get(psdsType);
             // hold wake lock while task runs
             mDownloadPsdsWakeLock.acquire(DOWNLOAD_PSDS_DATA_TIMEOUT_MS);
             mDownloadInProgressPsdsTypes.add(psdsType);
@@ -804,6 +827,14 @@ public class GnssLocationProvider extends AbstractLocationProvider implements
                     mGnssConfiguration.getProperties());
             byte[] data = psdsDownloader.downloadPsdsData(psdsType);
             if (data != null) {
+                if (pendingAtStart != null) {
+                    synchronized (mLock) {
+                        // A request deferred after this attempt began still needs service.
+                        if (mPendingPsdsDownloads.get(psdsType) == pendingAtStart) {
+                            mPendingPsdsDownloads.remove(psdsType);
+                        }
+                    }
+                }
                 // Retire retries before clearing the in-progress state for this type.
                 // The asynchronous injection callback can run after a newer failure.
                 cancelPsdsRetries(psdsType);
@@ -865,7 +896,8 @@ public class GnssLocationProvider extends AbstractLocationProvider implements
             }
             retryToken = token;
         }
-        mHandler.postDelayed(() -> handleDownloadPsdsData(psdsType, retryToken),
+        mHandler.postDelayed(() -> handleDownloadPsdsData(psdsType, retryToken,
+                        false /* fromReconnect */),
                 retryToken, backoffMillis);
     }
 
@@ -1717,7 +1749,7 @@ public class GnssLocationProvider extends AbstractLocationProvider implements
         }
     }
 
-    private void postWithWakeLockHeld(Runnable runnable) {
+    private boolean postWithWakeLockHeld(Runnable runnable) {
         // hold a wake lock until this message is delivered
         // note that this assumes the message will not be removed from the queue before
         // it is handled (otherwise the wake lock would be leaked).
@@ -1732,6 +1764,7 @@ public class GnssLocationProvider extends AbstractLocationProvider implements
         if (!success) {
             mWakeLock.release();
         }
+        return success;
     }
 
     @Override

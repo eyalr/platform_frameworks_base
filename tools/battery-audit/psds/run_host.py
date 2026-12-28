@@ -28,23 +28,43 @@ def body(source, signature, optional=False):
 def extract(source, name):
     parts = [
         body(source, r"public void onRequestPsdsDownload\(int psdsType\)"),
+        body(source, r"private (?:void|boolean) postWithWakeLockHeld\(Runnable runnable\)"),
         body(source, r"private void onNetworkAvailable\(\)"),
         body(source, r"private void handleDownloadPsdsData\(int psdsType\)"),
         body(source, r"private void handleDownloadPsdsData\(int psdsType, @Nullable Object retryToken\)", True),
+        body(source, r"private void handleDownloadPsdsData\(int psdsType, @Nullable Object retryToken,\n"
+                     r"            boolean fromReconnect\)", True),
         body(source, r"private void schedulePsdsRetry\(int psdsType\)", True),
         body(source, r"private void cancelPsdsRetries\(int psdsType\)", True),
     ]
     constants = re.findall(r"^    private static final long (?:RETRY_INTERVAL|MAX_RETRY_INTERVAL|"
-                           r"DOWNLOAD_PSDS_DATA_TIMEOUT_MS) = [^;]+;", source, re.M)
+                           r"DOWNLOAD_PSDS_DATA_TIMEOUT_MS|WAKELOCK_TIMEOUT_MILLIS) = [^;]+;",
+                           source, re.M)
     backoff = re.search(r"^    private final ExponentialBackOff mPsdsBackOff = [^;]+;", source, re.M)
-    if len(constants) != 3 or backoff is None:
+    if len(constants) != 4 or backoff is None:
         raise ValueError("Pinned PSDS retry configuration not found.")
+    pending_field = re.search(r"^    private final SparseArray<Object> "
+                              r"mPendingPsdsDownloads = [^;]+;", source, re.M)
+    posted_field = re.search(r"^    private final SparseBooleanArray mPostedPsdsReconnects = [^;]+;",
+                             source, re.M)
+    retry_field = re.search(r"^    private SparseArray<Object> mPsdsRetryTokens;", source, re.M)
+    seed = re.search(r"^        mPending(?:DownloadPsdsTypes|PsdsDownloads)\."
+                     r"(?:add|put)\(GnssPsdsDownloader\.LONG_TERM_PSDS_SERVER_INDEX[^;]*;",
+                     source, re.M)
+    if seed is None or bool(pending_field) != bool(posted_field):
+        raise ValueError("PSDS pending initialization not found.")
+    pending = ("mPendingPsdsDownloads.get(type) != null" if pending_field
+               else "mPendingDownloadPsdsTypes.contains(type)")
     return "\n".join([
         f"class {name} extends Fixture {{",
         *constants,
         backoff[0],
-        "    private SparseArray<Object> mPsdsRetryTokens;" if name == "Candidate" else "",
+        retry_field[0] if retry_field else "",
+        pending_field[0] if pending_field else "",
+        posted_field[0] if posted_field else "",
         "    void reconnect() { onNetworkAvailable(); }",
+        f"    boolean isPendingDownload(int type) {{ return {pending}; }}",
+        f"    void seedBootDownload() {{\n{seed[0]}\n    }}",
         *parts, "}",
     ])
 
