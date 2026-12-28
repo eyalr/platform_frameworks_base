@@ -2069,6 +2069,48 @@ public class ConnectivityControllerTest {
         }
     }
 
+    @Test
+    public void testFreshNetworkActivityOffersRecurringPeriodicJobWithinFlex() {
+        mSetFlagsRule.enableFlags(FLAG_BATCH_CONNECTIVITY_JOBS_PER_NETWORK);
+        final ActivationFixture fixture = new ActivationFixture();
+        final long now = JobSchedulerService.sElapsedRealtimeClock.millis();
+        final long latest = now + JobInfo.getMinFlexMillis();
+        final JobStatus firstRun = createJobStatus(createJob(11)
+                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                .setPeriodic(JobInfo.getMinPeriodMillis()), now, latest);
+        final JobStatus previousRun = createJobStatus(createJob(12)
+                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                .setPeriodic(JobInfo.getMinPeriodMillis()), now, latest);
+        final JobStatus recurring = new JobStatus(previousRun, now, latest,
+                0 /* numFailures */, 0 /* numAbandonedFailures */, 0 /* numSystemStops */,
+                1 /* lastSuccessfulRunTime */, 0 /* lastFailedRunTime */,
+                0 /* cumulativeExecutionTimeMs */);
+        fixture.track(firstRun, fixture.cellular);
+        fixture.track(recurring, fixture.cellular);
+
+        fixture.defaultNetwork.getValue().onAvailable(fixture.cellular);
+        fixture.activity.getValue().onNetworkActive();
+        waitForNonDelayedMessagesProcessed();
+        verify(mService, never()).onNetworkActiveJob(any(), any());
+
+        fixture.setOpportunisticChecks(true);
+        fixture.activity.getValue().onNetworkActive();
+        waitForNonDelayedMessagesProcessed();
+        final ArgumentCaptor<BooleanSupplier> validation =
+                ArgumentCaptor.forClass(BooleanSupplier.class);
+        verify(mService).onNetworkActiveJob(eq(recurring), validation.capture());
+        verify(mService, never()).onNetworkActiveJob(eq(firstRun), any());
+        synchronized (fixture.controller.mLock) {
+            assertTrue(validation.getValue().getAsBoolean());
+            recurring.setTimingDelayConstraintSatisfied(now, true);
+            // JobSchedulerService validates again after evaluating timing.
+            assertTrue(validation.getValue().getAsBoolean());
+            fixture.defaultNetwork.getValue().onAvailable(fixture.wifi);
+            fixture.defaultNetwork.getValue().onAvailable(fixture.cellular);
+            assertFalse(validation.getValue().getAsBoolean());
+        }
+    }
+
     private final class ActivationFixture {
         final ArgumentCaptor<NetworkCallback> defaultNetwork =
                 ArgumentCaptor.forClass(NetworkCallback.class);
@@ -2103,9 +2145,11 @@ public class ConnectivityControllerTest {
         }
 
         JobStatus track(JobInfo.Builder builder, Network network, long earliest) {
-            final JobStatus job = createJobStatus(
-                    builder.setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY),
-                    earliest, Long.MAX_VALUE);
+            return track(createJobStatus(builder.setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY),
+                    earliest, Long.MAX_VALUE), network);
+        }
+
+        JobStatus track(JobStatus job, Network network) {
             synchronized (controller.mLock) {
                 controller.maybeStartTrackingJobLocked(job, null);
             }

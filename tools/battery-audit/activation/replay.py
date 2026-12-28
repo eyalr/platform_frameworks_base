@@ -29,6 +29,7 @@ def connectivity(name, source):
         "private boolean isNetworkInStateForJobRunLocked(@NonNull Network network,",
         "private boolean isFreshNetworkActivationLocked(",
         "private static boolean isWaitingForElapsedTimingDelay(",
+        "private static boolean isRecurringPeriodicJobInOpenWindow(",
         "private boolean canDispatchJobOnActiveNetwork(",
         "private void maybeReevaluateElapsedNetworkJobsLocked(",
     ]
@@ -61,28 +62,19 @@ def connectivity(name, source):
     }}"""
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("upstream", type=Path, help="pinned upstream frameworks/base tree")
-    parser.add_argument("prior", type=Path, help="prior battery branch frameworks/base tree")
-    parser.add_argument("updated", type=Path, help="updated battery branch frameworks/base tree")
-    parser.add_argument("--cpu", action="store_true", help="also run thread CPU samples")
-    inputs = parser.parse_args()
-    template = (HERE / "ActivationReplay.java.in").read_text()
-    for tree in (inputs.upstream, inputs.prior, inputs.updated):
-        if not re.search(r"updateAlarmWithListenerLocked\(DELAY_TAG,\s*"
-                         r"AlarmManager\.ELAPSED_REALTIME,", (tree / TIME).read_text()):
-            raise ValueError(f"Unexpected job.delay alarm type in {tree / TIME}")
-    controllers = "\n".join(connectivity(name, (tree / CONTROLLER).read_text()) for name, tree
-                            in [("Upstream", inputs.upstream), ("Prior", inputs.prior),
-                                ("Updated", inputs.updated)])
-    service = (inputs.updated / SERVICE / "JobSchedulerService.java").read_text()
+def build_fixture(upstream, prior, updated, service, time, template=None):
+    if template is None:
+        template = (HERE / "ActivationReplay.java.in").read_text()
+    if not re.search(r"updateAlarmWithListenerLocked\(DELAY_TAG,\s*"
+                     r"AlarmManager\.ELAPSED_REALTIME,", time):
+        raise ValueError("Unexpected job.delay alarm type")
+    controllers = "\n".join(connectivity(name, source) for name, source in
+                            [("Upstream", upstream), ("Prior", prior), ("Updated", updated)])
     service_methods = "\n".join(member(service, signature) for signature in [
         "public void onNetworkActiveJob(",
         "private void queueJobForExecutionLocked(",
         "boolean isReadyToBeExecutedLocked(JobStatus job, boolean rejectActive)",
     ])
-    time = (inputs.updated / TIME).read_text()
     time_signatures = [
         "public void evaluateStateLocked(JobStatus job)",
         "private boolean isDelayAlarmDelayed()",
@@ -96,12 +88,32 @@ def main():
         if signature in time:
             time_signatures.append(signature)
     time_methods = "\n".join(member(time, signature) for signature in time_signatures)
+    return (template.replace("/* CONTROLLERS */", controllers)
+            .replace("/* SERVICE METHODS */", service_methods)
+            .replace("/* TIME METHODS */", time_methods))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("upstream", type=Path, help="pinned upstream frameworks/base tree")
+    parser.add_argument("prior", type=Path, help="prior battery branch frameworks/base tree")
+    parser.add_argument("updated", type=Path, help="updated battery branch frameworks/base tree")
+    parser.add_argument("--cpu", action="store_true", help="also run thread CPU samples")
+    inputs = parser.parse_args()
+    for tree in (inputs.upstream, inputs.prior, inputs.updated):
+        if not re.search(r"updateAlarmWithListenerLocked\(DELAY_TAG,\s*"
+                         r"AlarmManager\.ELAPSED_REALTIME,", (tree / TIME).read_text()):
+            raise ValueError(f"Unexpected job.delay alarm type in {tree / TIME}")
+    fixture = build_fixture(
+        *((tree / CONTROLLER).read_text() for tree in
+          (inputs.upstream, inputs.prior, inputs.updated)),
+        (inputs.updated / SERVICE / "JobSchedulerService.java").read_text(),
+        (inputs.updated / TIME).read_text(),
+    )
     with tempfile.TemporaryDirectory(prefix="network-activation-") as tmp:
         out = Path(tmp)
         source_file = out / "ActivationReplay.java"
-        source_file.write_text(template.replace("/* CONTROLLERS */", controllers)
-                               .replace("/* SERVICE METHODS */", service_methods)
-                               .replace("/* TIME METHODS */", time_methods))
+        source_file.write_text(fixture)
         subprocess.run(["javac", "-d", tmp, str(source_file)], check=True)
         subprocess.run(["java", "-Xbatch", "-XX:-TieredCompilation", "-cp", tmp,
                         "ActivationReplay"] + (["cpu"] if inputs.cpu else []), check=True)

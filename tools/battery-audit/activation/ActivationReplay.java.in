@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -87,13 +88,34 @@ class ActivationReplay {
     static class JobStatus {
         static final int CONSTRAINT_DEADLINE = 8,
                 CONSTRAINT_TIMING_DELAY = ActivationReplay.CONSTRAINT_TIMING_DELAY;
+        static final int OVERRIDE_NONE = 0;
+        static final int TRACKING_TIME = 1;
+        static final long NO_LATEST_RUNTIME = Long.MAX_VALUE;
         Network network = CELL;
         long earliest = SIGNAL - 1, latest = Long.MAX_VALUE;
+        long originalLatest = Long.MAX_VALUE, lastSuccess, lastFailure;
+        long interval = 900_000, flex = 300_000;
+        Object persistedUtcTimes;
         long startedAt = -1, duration = 1_000;
         boolean delay, flexible = true, idle = true, quota = true, doze = true,
                 allowed = true, connected = true, userStarted = true, component = true,
-                periodic, prefetch, restrictedBucket, startDisabled, deadline, removedFromTimer;
-        int attempts;
+                periodic, prefetch, restrictedBucket, startDisabled, deadline, removedFromTimer,
+                trackedByTime;
+        int attempts, overrideState, uid = 10001;
+
+        JobStatus() {}
+        JobStatus(JobStatus prior, long earliest, long latest, int failures, int abandoned,
+                int stops, long lastSuccess, long lastFailure, long cumulativeRunTime) {
+            this.earliest = earliest;
+            this.latest = originalLatest = latest;
+            this.lastSuccess = lastSuccess;
+            this.lastFailure = lastFailure;
+            periodic = prior.periodic;
+            network = prior.network;
+            interval = prior.interval;
+            flex = prior.flex;
+            uid = prior.uid;
+        }
 
         boolean isReady() { return delay && flexible && otherConstraintsMet(); }
         boolean wouldBeReadyWithConstraint(int constraint) {
@@ -118,14 +140,25 @@ class ActivationReplay {
         JobStatus getJob() { return this; }
         long getEarliestRunTime() { return earliest; }
         long getLatestRunTimeElapsed() { return latest; }
+        long getOriginalLatestRunTimeElapsed() { return originalLatest; }
+        long getLastSuccessfulRunTime() { return lastSuccess; }
+        long getLastFailedRunTime() { return lastFailure; }
+        Object getPersistedUtcTimes() { return persistedUtcTimes; }
         boolean hasTimingDelayConstraint() { return earliest != 0; }
         boolean hasDeadlineConstraint() { return latest != Long.MAX_VALUE; }
         boolean hasFlexibilityConstraint() { return true; }
         int getNumPreviousAttempts() { return attempts; }
-        int getSourceUid() { return 10001; }
-        int getUid() { return startDisabled ? 10002 : 10001; }
+        long getIntervalMillis() { return interval; }
+        long getFlexMillis() { return flex; }
+        int getSourceUid() { return uid; }
+        int getUid() { return startDisabled ? 10002 : uid; }
         String getSourcePackageName() { return "test.app"; }
         String toShortString() { return "test"; }
+        boolean clearTrackingController(int controller) {
+            boolean wasTracked = trackedByTime;
+            trackedByTime = false;
+            return wasTracked;
+        }
         void setTimingDelayConstraintSatisfied(long now, boolean state) {
             require(now >= earliest || now >= latest, "marked timing delay early");
             delay = state;
@@ -210,12 +243,16 @@ class ActivationReplay {
 
     static class TimeController {
         final Service mService, mStateChangedListener;
+        final Object mLock;
         final Set<JobStatus> mTrackedJobs = new HashSet<>();
         long mNextDelayExpiredElapsedMillis = SIGNAL - 1;
         long mNextJobExpiredElapsedMillis = Long.MAX_VALUE;
         JobStatus mNextDeadlineJob, mSecondDeadlineJob, mDeadlineAlarmWindowHead;
 
-        TimeController(Service service) { mService = mStateChangedListener = service; }
+        TimeController(Service service) {
+            mService = mStateChangedListener = service;
+            mLock = service.controller.mLock;
+        }
         boolean wouldBeReadyWithConstraintLocked(JobStatus job, int constraint) {
             return job.wouldBeReadyWithConstraint(constraint);
         }
@@ -235,7 +272,7 @@ class ActivationReplay {
     static class Service {
         final Controller controller;
         final Object mLock;
-        final TimeController time = new TimeController(this);
+        final TimeController time;
         final Service mJobPackageTracker = this, mConcurrencyManager = this;
         final Map<Integer, Boolean> mBackingUpUids = new HashMap<>() {
             @Override
@@ -260,7 +297,11 @@ class ActivationReplay {
         static class ActivityManagerInternal {
             boolean isAppStartModeDisabled(int uid, String pkg) { return uid == 10002; }
         }
-        Service(Controller controller) { this.controller = controller; mLock = controller.mLock; }
+        Service(Controller controller) {
+            this.controller = controller;
+            mLock = controller.mLock;
+            time = new TimeController(this);
+        }
         void onRunJobNow(JobStatus job) {
             mHandler.post(() -> {
                 if (isReadyToBeExecutedLocked(job, true)) {

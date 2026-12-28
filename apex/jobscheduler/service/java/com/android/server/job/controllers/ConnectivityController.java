@@ -1812,7 +1812,7 @@ public final class ConnectivityController extends RestrictingController implemen
     }
 
     private static boolean isWaitingForElapsedTimingDelay(JobStatus job, long nowElapsed) {
-        // Keep the normal cadence for periodic jobs, retries and jobs with an elapsed deadline.
+        // Keep retries and jobs outside their execution window on the ordinary path.
         return job.hasTimingDelayConstraint()
                 && !job.isConstraintSatisfied(CONSTRAINT_TIMING_DELAY)
                 && job.getEarliestRunTime() <= nowElapsed
@@ -1820,12 +1820,27 @@ public final class ConnectivityController extends RestrictingController implemen
                 && (!job.hasFlexibilityConstraint()
                         || job.isConstraintSatisfied(CONSTRAINT_FLEXIBLE))
                 && job.getLatestRunTimeElapsed() > nowElapsed
-                && !job.getJob().isPeriodic()
                 && !job.getJob().isPrefetch()
                 && job.getNumPreviousAttempts() == 0
+                && (!job.getJob().isPeriodic()
+                        || isRecurringPeriodicJobInOpenWindow(job, nowElapsed))
                 && job.isConstraintSatisfied(CONSTRAINT_CONNECTIVITY)
                 && job.wouldBeReadyWithConstraint(CONSTRAINT_TIMING_DELAY)
                 && job.getEffectiveStandbyBucket() != RESTRICTED_INDEX;
+    }
+
+    private static boolean isRecurringPeriodicJobInOpenWindow(JobStatus job, long nowElapsed) {
+        final long latest = job.getLatestRunTimeElapsed();
+        // Use the scheduler's effective window, which can be shorter than the requested flex.
+        return job.getLastSuccessfulRunTime() > 0
+                && job.getLastSuccessfulRunTime() >= job.getLastFailedRunTime()
+                && job.getPersistedUtcTimes() == null
+                && job.overrideState == JobStatus.OVERRIDE_NONE
+                && job.getNumPreviousAttempts() == 0
+                && job.getEarliestRunTime() <= nowElapsed
+                && latest != JobStatus.NO_LATEST_RUNTIME
+                && latest == job.getOriginalLatestRunTimeElapsed()
+                && latest - nowElapsed > MAX_NETWORK_ACTIVITY_JOB_CHECK_DELAY_MS;
     }
 
     private boolean canDispatchJobOnActiveNetwork(JobStatus job, Network network,
@@ -1839,6 +1854,8 @@ public final class ConnectivityController extends RestrictingController implemen
                     && network.equals(job.network)
                     && job.isConstraintSatisfied(CONSTRAINT_CONNECTIVITY)
                     && job.getLatestRunTimeElapsed() > nowElapsed
+                    && (!job.getJob().isPeriodic()
+                            || isRecurringPeriodicJobInOpenWindow(job, nowElapsed))
                     && isFreshNetworkActivationLocked(network, metadata, signalElapsed, generation,
                             nowElapsed)
                     && job.getEffectiveStandbyBucket() != RESTRICTED_INDEX;

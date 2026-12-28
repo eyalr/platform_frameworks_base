@@ -1,0 +1,262 @@
+import java.util.ArrayList;
+import java.util.List;
+
+class PeriodicActivityReplay extends ActivationReplay {
+    static final long ORIGIN = SIGNAL - 25_000, ORDINARY = SIGNAL + 39_000;
+    static final long MINUTE = 60_000, MAX_ALLOWED_PERIOD_MS = 365 * 24 * 60 * MINUTE;
+    static final long PERIODIC_JOB_WINDOW_BUFFER = 30 * MINUTE;
+    static final Tick sSystemClock = sElapsedRealtimeClock;
+
+    static class JobInfo {
+        static long getMinPeriodMillis() { return 15 * MINUTE; }
+        static long getMinFlexMillis() { return 5 * MINUTE; }
+    }
+
+    /* PERIODIC RESCHEDULE */
+
+    static Controller setup(String arm, Network network, boolean optedIn) {
+        sElapsedRealtimeClock.now = SIGNAL;
+        Flags.enabled = true;
+        Controller controller = switch (arm) {
+            case "upstream" -> new Upstream();
+            case "fork" -> new Prior();
+            case "candidate" -> new Updated();
+            default -> throw new AssertionError(arm);
+        };
+        for (Network available : List.of(CELL, WIFI, VPN)) controller.available(available);
+        controller.setDefault(network);
+        controller.mCcConfig.mOpportunisticNetworkJobReevaluation = optedIn;
+        return controller;
+    }
+
+    static JobStatus recurring(Network network, int uid, long earliest) {
+        JobStatus job = new JobStatus();
+        job.network = network;
+        job.uid = uid;
+        job.periodic = true;
+        job.lastSuccess = earliest - 14 * MINUTE;
+        job.earliest = earliest;
+        job.latest = job.originalLatest = earliest + job.flex;
+        return job;
+    }
+
+    static void register(Controller controller, JobStatus job) {
+        controller.track(job);
+        Service service = controller.mService;
+        service.time.mTrackedJobs.add(job);
+        job.trackedByTime = true;
+        if (service.time.mTrackedJobs.size() == 1) {
+            service.time.mNextDelayExpiredElapsedMillis = job.earliest;
+        } else {
+            service.time.mNextDelayExpiredElapsedMillis = Math.min(job.earliest,
+                    service.time.mNextDelayExpiredElapsedMillis);
+        }
+        service.time.checkExpiredDeadlinesAndResetAlarm();
+    }
+
+    static void tick(long now) { sElapsedRealtimeClock.now = now; }
+
+    static void signal(Controller controller, Network network, long now) {
+        tick(now);
+        controller.signal(network);
+    }
+
+    static void record(String name, String arm, long start, int duration, int bytes) {
+        System.out.printf("%s,%s,%d,%d,%d,network%n", name, arm, start - ORIGIN, duration, bytes);
+    }
+
+    static void trace(String arm, Network network, String caseName) {
+        boolean optedIn = !caseName.equals("disabled");
+        Controller controller = setup(arm, network, optedIn);
+        if (caseName.equals("flag_off")) Flags.enabled = false;
+        String name = (network.equals(CELL) ? "cell_periodic_" : "wifi_periodic_") + caseName;
+        var service = controller.mService;
+        var jobs = new ArrayList<JobStatus>();
+        for (int i = 0; i < 3; i++) {
+            var job = recurring(network, 10010 + i, SIGNAL - 180 + 40 * i);
+            if (caseName.equals("first_run")) job.lastSuccess = 0;
+            if (caseName.equals("before_release")) job.earliest = SIGNAL + 200;
+            jobs.add(job);
+            register(controller, job);
+        }
+
+        // Application A already transfers on this network. The scheduler receives the signal
+        // shortly after traffic begins.
+        record(name, arm, SIGNAL, 240, 42_000);
+        signal(controller, network, SIGNAL + 20);
+        if (caseName.equals("expired") || caseName.equals("refreshed")) {
+            tick(SIGNAL + 1_020);
+        } else {
+            tick(SIGNAL + 45);
+        }
+        controller.drainController();
+        if (caseName.equals("refreshed")) {
+            record(name, arm, SIGNAL + 1_300, 200, 28_000);
+            signal(controller, network, SIGNAL + 1_320);
+            controller.drainController();
+            tick(SIGNAL + 1_355);
+        } else if (!caseName.equals("expired")) {
+            tick(SIGNAL + 70);
+        }
+        service.drain();
+
+        // Simulated original delay delivery, with independently renewed eligibility in the
+        // normal batching policy (there is less than half the 31-min maximum to the deadline).
+        // In this case, another app is also going to use the network at the ordinary start.
+        if (caseName.equals("later_warm") || caseName.equals("split_burst")) {
+            record(name, arm, ORDINARY + 100, 2_700, 67_000);
+        }
+        tick(ORDINARY);
+        for (var job : jobs) service.deliverOrdinaryDelayAndRelease(job);
+        require(service.radio.job.size() == jobs.size(), "lost or duplicate periodic work " + name);
+        boolean early = arm.equals("candidate") && optedIn && Flags.enabled
+                && List.of("delayed", "refreshed", "startup_lag", "later_warm", "split_burst")
+                        .contains(caseName);
+        for (int i = 0; i < jobs.size(); i++) {
+            long expected = early ? (caseName.equals("refreshed") ? SIGNAL + 1_355 : SIGNAL + 70)
+                    : ORDINARY;
+            require(jobs.get(i).startedAt == expected, name + "/" + arm + " start "
+                    + jobs.get(i).startedAt + ", expected " + expected);
+            int lag = 90 + 135 * i;
+            if (caseName.equals("startup_lag") || caseName.equals("split_burst")) lag += 1700;
+            record(name, arm, jobs.get(i).startedAt + lag, 115 + i * 25, 45_000 + 12_000 * i);
+        }
+    }
+
+    static void beforeDispatch(String mode) {
+        Controller controller = setup("candidate", CELL, true);
+        var service = controller.mService;
+        var job = recurring(CELL, 10010, SIGNAL - 150);
+        if (mode.equals("near_deadline")) job.latest = job.originalLatest = SIGNAL + 1_000;
+        if (mode.equals("deadline_moves_near")) job.latest = job.originalLatest = SIGNAL + 1_050;
+        if (mode.equals("original_bound")) job.originalLatest = job.latest + 1;
+        if (mode.equals("no_latest")) job.latest = job.originalLatest = Long.MAX_VALUE;
+        if (mode.equals("retry")) job.attempts = 1;
+        if (mode.equals("latest_failed")) job.lastFailure = job.lastSuccess + 1;
+        if (mode.equals("uncorrected_rtc")) job.persistedUtcTimes = new Object();
+        if (mode.equals("restricted")) job.restrictedBucket = true;
+        if (mode.equals("flex")) job.flexible = false;
+        if (mode.equals("override")) job.overrideState = 2;
+        if (mode.equals("vpn")) job.network = VPN;
+        if (mode.equals("quota")) job.quota = false;
+        if (mode.equals("background_restriction")) job.startDisabled = true;
+        register(controller, job);
+        signal(controller, CELL, SIGNAL);
+        controller.drainController();
+        switch (mode) {
+            case "flag_lost" -> Flags.enabled = false;
+            case "config_lost" -> controller.mCcConfig.mOpportunisticNetworkJobReevaluation = false;
+            case "retry_after_offer" -> job.attempts = 1;
+            case "handoff" -> controller.setDefault(WIFI);
+            case "return_default" -> {
+                controller.setDefault(WIFI);
+                controller.setDefault(CELL);
+            }
+            case "replace_metadata" -> controller.available(CELL);
+            case "changed_job_network" -> job.network = WIFI;
+            case "lost_network" -> job.connected = false;
+            case "cancelled" -> {
+                service.mJobs.remove(job);
+                service.time.maybeStopTrackingJobLocked(job, null);
+            }
+            case "expiry_during_check" ->
+                    service.postEvaluate = () -> tick(SIGNAL + SECOND_IN_MILLIS);
+            default -> { }
+        }
+        tick(SIGNAL + 80);
+        service.drain();
+        require(job.startedAt < 0, mode + " must keep ordinary dispatch");
+        if (mode.equals("expiry_during_check")) {
+            require(job.delay && service.changedEvents == 1,
+                    "reevaluated delay must be offered to the ordinary batching policy");
+        }
+        if (mode.equals("cancelled")) {
+            require(!service.time.mTrackedJobs.contains(job)
+                            && service.time.mNextJobExpiredElapsedMillis == Long.MAX_VALUE,
+                    "cancelled job must leave both timing paths");
+        }
+    }
+
+    static void cadence() {
+        Controller controller = setup("candidate", CELL, true);
+        var service = controller.mService;
+        var cadence = new PeriodicActivityReplay();
+        var current = recurring(CELL, 10010, SIGNAL - 150);
+        register(controller, current);
+        for (int cycle = 0; cycle < 4; cycle++) {
+            signal(controller, CELL, current.earliest - 1);
+            controller.drainController();
+            service.drain();
+            require(current.startedAt < 0, "periodic start before effective window");
+            signal(controller, CELL, current.earliest + 80);
+            controller.drainController();
+            signal(controller, CELL, current.earliest + 100);
+            controller.drainController();
+            service.drain();
+            require(current.startedAt == current.earliest + 100, "missed fresh activity");
+            require(service.time.mTrackedJobs.contains(current) && !current.deadline,
+                    "start must leave existing periodic deadline until completion");
+            tick(current.startedAt + 500);
+            var next = cadence.getRescheduleJobForPeriodic(current);
+            service.time.maybeStopTrackingJobLocked(current, next);
+            require(service.time.mNextJobExpiredElapsedMillis == Long.MAX_VALUE
+                    && service.time.mNextDelayExpiredElapsedMillis == Long.MAX_VALUE,
+                    "completion cancels the original deadline and delay alarms");
+            service.mJobs.remove(current);
+            controller.mTrackedJobs.get(0).remove(current);
+            require(next.latest == current.latest + current.interval
+                    && next.earliest == next.latest - current.flex, "cadence changed");
+            current = next;
+            register(controller, current);
+        }
+        require(service.radio.job.size() == 4, "one transfer per periodic window");
+    }
+
+    static void correctedRtc() {
+        Controller controller = setup("candidate", CELL, true);
+        var service = controller.mService;
+        var provisional = recurring(CELL, 10010, SIGNAL - 150);
+        provisional.persistedUtcTimes = new Object();
+        register(controller, provisional);
+        signal(controller, CELL, SIGNAL);
+        controller.drainController();
+        service.drain();
+        require(service.offers == 0 && provisional.startedAt < 0, "provisional window used");
+
+        service.time.maybeStopTrackingJobLocked(provisional, null);
+        service.mJobs.remove(provisional);
+        controller.mTrackedJobs.get(0).remove(provisional);
+        // JobStore replaces the status and carries forward the last execution outcome.
+        var corrected = new JobStatus(provisional, SIGNAL - 100, SIGNAL + 300_000,
+                0, 0, 0, provisional.lastSuccess, provisional.lastFailure, 0);
+        register(controller, corrected);
+        signal(controller, CELL, SIGNAL + 250);
+        controller.drainController();
+        service.drain();
+        require(corrected.startedAt == SIGNAL + 250 && provisional.startedAt < 0,
+                "corrected window did not receive a fresh offer");
+    }
+
+    public static void main(String[] args) {
+        for (String mode : List.of("near_deadline", "deadline_moves_near", "original_bound",
+                "no_latest", "retry", "latest_failed", "uncorrected_rtc", "restricted", "flex",
+                "override", "vpn",
+                "quota", "background_restriction", "flag_lost", "config_lost", "retry_after_offer",
+                "handoff", "return_default", "replace_metadata", "changed_job_network",
+                "lost_network", "cancelled", "expiry_during_check")) {
+            beforeDispatch(mode);
+        }
+        cadence();
+        correctedRtc();
+        System.out.println("scenario,arm,time_ms,duration_ms,bytes,kind");
+        for (String arm : List.of("upstream", "fork", "candidate")) {
+            for (Network network : List.of(CELL, WIFI)) {
+                for (String mode : List.of("delayed", "refreshed", "expired", "disabled",
+                        "flag_off", "first_run", "before_release", "startup_lag", "later_warm",
+                        "split_burst")) {
+                    trace(arm, network, mode);
+                }
+            }
+        }
+    }
+}
