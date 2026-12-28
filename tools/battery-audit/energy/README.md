@@ -176,6 +176,8 @@ Missing rows and charge channels with two zero readings provide no charge estima
 
 ### Count kernel suspend cycles and selected alarm deliveries
 
+For separate per-tag deltas covering audio, notification timeouts, widgets, the ambient display and five Doze alarms, use the [framework alarm diagnostic](frameworkalarms/README.md). See the [packet overlap replay](frameworkmix/README.md) for sensitivity to unrelated activity.
+
 Add `--wake-details` at both endpoints and in every arm of a study. For example, use these commands for a window on a build without a readable rail meter.
 
 ```sh

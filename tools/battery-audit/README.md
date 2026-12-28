@@ -1,5 +1,7 @@
 # Where Android could save battery on a Pixel
 
+See [framework wakeups](framework-wakeups.md) for audio checks, Doze motion alarms, notification expiry, gesture registration and always-on display refreshes.
+
 Start with the [mixed workload rerun](mixed-workloads.md) for a comparison of the isolated tests, shared wakeups, captured traffic and the limits of the energy estimates. The [phone protocol](energy/README.md#counterbalanced-phone-study) checks work completed and order effects when comparing three builds.
 
 **Both platform scroll directions now reuse the last hardware recording during a stationary stretch.** In an isolated one-second hold at 120 Hz, the host replay needed 2 recordings instead of 120. The performance branch also preserves a matching bound content sync when connectivity returns. No Pixel battery-life improvement has been measured.

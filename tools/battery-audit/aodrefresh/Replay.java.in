@@ -1,0 +1,314 @@
+import java.util.ArrayList;
+import java.util.Calendar;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.PriorityQueue;
+import java.util.Set;
+
+public final class Replay {
+    private static final DozeMachine.State DOZE = DozeMachine.State.DOZE;
+    private static final DozeMachine.State DOZE_AOD = DozeMachine.State.DOZE_AOD;
+    private static final DozeMachine.State DOZE_AOD_PAUSED = DozeMachine.State.DOZE_AOD_PAUSED;
+    private static final DozeMachine.State DOZE_AOD_PAUSING = DozeMachine.State.DOZE_AOD_PAUSING;
+    private static final DozeMachine.State DOZE_AOD_DOCKED = DozeMachine.State.DOZE_AOD_DOCKED;
+    private static final DozeMachine.State DOZE_SUSPEND_TRIGGERS =
+            DozeMachine.State.DOZE_SUSPEND_TRIGGERS;
+    private static final DozeMachine.State FINISH = DozeMachine.State.FINISH;
+    private static long now;
+
+    @interface AnyThread {}
+    @interface MainThread {}
+    @interface VisibleForTesting {}
+    @interface Inject {}
+    @interface Main {}
+    @interface Background {}
+
+    static class Context {}
+    static class SystemClock {
+        static long elapsedRealtime() { return now; }
+    }
+    static class System {
+        static long currentTimeMillis() { return 60_000 + now; }
+    }
+    static class Formatter {
+        static String formatShortElapsedTime(Context context, long delay) {
+            return Long.toString(delay);
+        }
+    }
+    static class Log {
+        static void e(String tag, String message) { throw new AssertionError(message); }
+    }
+    static class DozeMachine {
+        static final String TAG = "DozeMachine";
+        enum State {
+            DOZE, DOZE_AOD, DOZE_AOD_DOCKED, DOZE_AOD_PAUSED, DOZE_AOD_PAUSING,
+            DOZE_SUSPEND_TRIGGERS, DOZE_REQUEST_PULSE, DOZE_PULSING,
+            DOZE_PULSING_BRIGHT, DOZE_PULSING_WITHOUT_UI, DOZE_PULSING_AUTH_UI,
+            DOZE_PULSE_DONE, INITIALIZED, FINISH
+        }
+        interface Part {
+            void transitionTo(State oldState, State newState);
+            void setDozeMachine(DozeMachine machine);
+            default void destroy() {}
+        }
+        void requestState(State state) {}
+        int getPulseReason() { return 0; }
+    }
+    static class DozeParameters {
+        boolean getDisplayNeedsBlanking() { return false; }
+        boolean getAlwaysOn() { return true; }
+    }
+    static class DozeLog {
+        static final int PULSE_REASON_SENSOR_WAKE_REACH = 1;
+        static final int REASON_SENSOR_QUICK_PICKUP = 2;
+        static final int REASON_SENSOR_UDFPS_LONG_PRESS = 3;
+        static final int PULSE_REASON_FINGERPRINT_PULSE_SHOW_AUTH_UI = 4;
+        void tracePendingUnscheduleTimeTick(boolean pending, boolean scheduled) {}
+        void traceTimeTickIgnored(DozeMachine.State state) {}
+        void traceTimeTickScheduled(long start, long end) {}
+        void traceMissedTick(String delay) { throw new AssertionError(delay); }
+    }
+    static class DozeHost {
+        final List<Long> ticks = new ArrayList<>();
+        boolean failRefresh;
+        interface PulseCallback {
+            void onPulseStarted();
+            void onPulseFinished();
+        }
+        void pulseWhileDozing(PulseCallback callback, int reason) {}
+        void dozeTimeTick() {
+            ticks.add(now);
+            if (failRefresh && ticks.size() == 2) {
+                throw new IllegalStateException("simulated render failure");
+            }
+        }
+        void startDozing() {}
+        void stopDozing() {}
+        void setAnimateWakeup(boolean animate) {}
+    }
+
+    record Work(long due, long order, Handler handler, Runnable runnable) {}
+    static class EventLoop {
+        long nextOrder;
+        final PriorityQueue<Work> queue = new PriorityQueue<>(
+                Comparator.comparingLong(Work::due).thenComparingLong(Work::order));
+
+        void advanceTo(long target) {
+            while (!queue.isEmpty() && queue.element().due() <= target) {
+                Work event = queue.remove();
+                now = event.due();
+                event.runnable().run();
+            }
+            now = target;
+        }
+    }
+    static class Handler {
+        final EventLoop loop;
+        boolean reject;
+        Handler(EventLoop loop) { this.loop = loop; }
+        boolean post(Runnable runnable) { return postDelayed(runnable, 0); }
+        boolean postDelayed(Runnable runnable, long delay) {
+            if (reject) {
+                return false;
+            }
+            loop.queue.add(new Work(now + delay, loop.nextOrder++, this, runnable));
+            return true;
+        }
+        void removeCallbacks(Runnable runnable) {
+            loop.queue.removeIf(work -> work.handler() == this && work.runnable() == runnable);
+        }
+    }
+    interface DelayableExecutor {
+        void execute(Runnable runnable);
+    }
+    static class AlarmManager {
+        int scheduled;
+    }
+    static class AlarmTimeout {
+        static final int MODE_RESCHEDULE_IF_SCHEDULED = 1;
+        final AlarmManager alarm;
+        final Handler handler;
+        final Runnable callback;
+
+        AlarmTimeout(AlarmManager alarm, Runnable callback, String tag, Handler handler) {
+            this.alarm = alarm;
+            this.callback = callback;
+            this.handler = handler;
+        }
+        boolean schedule(long delay, int mode) {
+            cancel();
+            alarm.scheduled++;
+            return handler.postDelayed(callback, delay);
+        }
+        void cancel() { handler.removeCallbacks(callback); }
+    }
+
+    interface WakeLock {
+        void acquire(String reason);
+        void release(String reason);
+        Runnable wrap(Runnable task);
+        /* WakeLock */
+    }
+    static class DelayedWakeLock implements WakeLock {
+        final Handler mHandler;
+        final WakeLock mInner;
+        DelayedWakeLock(Handler handler, WakeLock inner) {
+            mHandler = handler;
+            mInner = inner;
+        }
+        /* DelayedWakeLock */
+    }
+    static class MeasuredWakeLock implements WakeLock {
+        final Map<String, Integer> reasons = new HashMap<>();
+        int count;
+        long changedAt;
+        long heldMs;
+        long referenceMs;
+
+        void updateTime() {
+            if (count > 0) {
+                heldMs += now - changedAt;
+                referenceMs += (now - changedAt) * count;
+            }
+            changedAt = now;
+        }
+        public void acquire(String reason) {
+            updateTime();
+            reasons.merge(reason, 1, Integer::sum);
+            count++;
+        }
+        public void release(String reason) {
+            updateTime();
+            int matching = reasons.getOrDefault(reason, 0);
+            if (matching == 0) {
+                throw new AssertionError("unmatched release for " + reason);
+            }
+            reasons.put(reason, matching - 1);
+            count--;
+        }
+        public Runnable wrap(Runnable task) { return WakeLock.wrapImpl(this, task); }
+    }
+
+    /* DozeUi */
+
+    static class Fixture {
+        final EventLoop loop = new EventLoop();
+        final Handler ui = new Handler(loop);
+        final Handler background = new Handler(loop);
+        final AlarmManager alarm = new AlarmManager();
+        final DozeHost host = new DozeHost();
+        final MeasuredWakeLock lock = new MeasuredWakeLock();
+        final DozeUi instance = new DozeUi(new Context(), alarm,
+                new DelayedWakeLock(background, lock), host, ui, background,
+                new DozeParameters(), background::post, new DozeLog());
+
+        Fixture() { now = 0; }
+
+        void state(DozeMachine.State previous, DozeMachine.State next) {
+            instance.transitionTo(previous, next);
+        }
+
+        void check(String scenario, long end, List<Long> ticks, long heldMs, long referenceMs,
+                int pendingRefs, int alarms) {
+            loop.advanceTo(end);
+            lock.updateTime();
+            expect(host.ticks, ticks, "tick times");
+            expect(lock.heldMs, heldMs, "held duration");
+            expect(lock.referenceMs, referenceMs, "acquired reference duration");
+            expect(lock.count, pendingRefs, "outstanding references");
+            expect(alarm.scheduled, alarms, "minute ticker arms");
+            java.lang.System.out.printf("%s\t%d\t%s\t%d\t%d\t%d\t%d%n",
+                    scenario, host.ticks.size(), host.ticks.toString().replace(" ", ""),
+                    lock.heldMs, lock.referenceMs, lock.count, alarm.scheduled);
+        }
+    }
+    static void expect(Object actual, Object expected, String metric) {
+        if (!Objects.equals(actual, expected)) {
+            throw new AssertionError(metric + ": expected " + expected + ", got " + actual);
+        }
+    }
+    public static void main(String[] args) {
+        boolean candidate = args[0].equals("candidate");
+        java.lang.System.out.println("scenario\tcallbacks\tcallback_times_ms\t"
+                + "nominal_lock_held_ms\tlock_reference_ms\trefs_at_end\tminute_arms");
+        Fixture f = new Fixture();
+        f.state(DOZE, DOZE_AOD);
+        f.check("visible_aod_and_minute_tick", 60_100, List.of(0L, 500L, 60_000L),
+                700L, 700L, 0, 2);
+
+        f = new Fixture();
+        f.state(DOZE_AOD_PAUSED, DOZE_AOD_DOCKED);
+        f.loop.advanceTo(150);
+        f.state(DOZE_AOD_DOCKED, DOZE_AOD_PAUSING);
+        f.check("pausing_keeps_visible_followup", 1000, List.of(0L, 500L),
+                600L, 600L, 0, 1);
+
+        for (DozeMachine.State hidden : List.of(DOZE, DOZE_AOD_PAUSED, DOZE_SUSPEND_TRIGGERS,
+                FINISH)) {
+            f = new Fixture();
+            f.state(DOZE, DOZE_AOD);
+            f.loop.advanceTo(150);
+            f.state(DOZE_AOD, hidden);
+            f.check("invalid_" + hidden.name().toLowerCase(java.util.Locale.ROOT), 1000,
+                    candidate ? List.of(0L) : List.of(0L, 500L),
+                    candidate ? 250L : 600L, candidate ? 250L : 600L, 0, 1);
+        }
+
+        f = new Fixture();
+        f.state(DOZE, DOZE_AOD);
+        f.loop.advanceTo(150);
+        f.state(DOZE_AOD, DOZE_AOD_PAUSED);
+        f.loop.advanceTo(175);
+        f.state(DOZE_AOD_PAUSED, DOZE_AOD);
+        f.check("rapid_reentry_during_release_grace", 1000,
+                candidate ? List.of(0L, 175L, 675L) : List.of(0L, 175L, 500L, 675L),
+                775L, candidate ? 850L : 1200L, 0, 2);
+
+        f = new Fixture();
+        f.state(DOZE, DOZE_AOD);
+        f.loop.advanceTo(150);
+        f.state(DOZE_AOD, DOZE_AOD_PAUSED);
+        f.loop.advanceTo(300);
+        f.state(DOZE_AOD_PAUSED, DOZE_AOD);
+        f.check("reentry_after_release_grace", 1000,
+                candidate ? List.of(0L, 300L, 800L) : List.of(0L, 300L, 500L, 800L),
+                candidate ? 850L : 900L, candidate ? 850L : 1200L, 0, 2);
+
+        f = new Fixture();
+        f.state(DOZE, DOZE_AOD);
+        f.loop.advanceTo(500);
+        f.state(DOZE_AOD, FINISH);
+        f.check("invalidate_after_callback", 1000, List.of(0L, 500L),
+                600L, 600L, 0, 1);
+
+        f = new Fixture();
+        f.state(DOZE, DOZE_AOD);
+        f.loop.advanceTo(150);
+        f.instance.destroy();
+        f.instance.destroy();
+        f.check("destroy_with_pending_refresh", 1000,
+                candidate ? List.of(0L) : List.of(0L, 500L),
+                candidate ? 250L : 600L, candidate ? 250L : 600L, 0, 1);
+
+        f = new Fixture();
+        f.host.failRefresh = true;
+        f.state(DOZE, DOZE_AOD);
+        try {
+            f.loop.advanceTo(500);
+            throw new AssertionError("expected simulated render failure");
+        } catch (IllegalStateException e) {
+            expect(e.getMessage(), "simulated render failure", "expected render failure");
+        }
+        f.check("render_failure_releases_reference", 1000,
+                List.of(0L, 500L), 600L, 600L, 0, 1);
+
+        f = new Fixture();
+        f.ui.reject = true;
+        f.state(DOZE, DOZE_AOD);
+        f.check("handler_rejects_delayed_post", 1000, List.of(0L),
+                candidate ? 100L : 1000L, candidate ? 100L : 1000L, candidate ? 0 : 1, 1);
+    }
+}

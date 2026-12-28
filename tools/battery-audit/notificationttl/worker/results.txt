@@ -1,0 +1,2 @@
+Passed 12 scenarios with nmRemoveMustHaveFlags=false
+Passed 12 scenarios with nmRemoveMustHaveFlags=true

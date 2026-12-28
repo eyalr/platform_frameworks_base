@@ -1,0 +1,726 @@
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.IntStream;
+
+final class Replay {
+    private static final long MINUTE = 60_000L;
+    private static final int SAFE_ROUTE = 4;
+    private static final int SPEAKER = 2;
+    private static final int SAFE_INDEX = 70;
+    private static boolean candidate;
+
+    static void equal(long actual, long expected, String message) {
+        if (actual != expected) {
+            throw new AssertionError(message + ": expected " + expected + ", got " + actual);
+        }
+    }
+
+    static final class SystemClock {
+        static long now;
+
+        static long elapsedRealtime() {
+            return now;
+        }
+    }
+
+    record Intent(String action, Map<String, Long> extras) {
+        Intent(String action) {
+            this(action, new HashMap<>());
+        }
+
+        Intent putExtra(String name, long value) {
+            extras.put(name, value);
+            return this;
+        }
+
+        long getLongExtra(String name, long fallback) {
+            return extras.getOrDefault(name, fallback);
+        }
+    }
+
+    record PendingIntent(int code, Intent intent, Context owner, boolean oneShot) {
+        static final int FLAG_IMMUTABLE = 1;
+        static final int FLAG_UPDATE_CURRENT = 2;
+        static final int FLAG_ONE_SHOT = 4;
+        static final int FLAG_NO_CREATE = 8;
+        static final int FLAG_CANCEL_CURRENT = 16;
+
+        static PendingIntent getBroadcast(Context context, int code, Intent intent, int flags) {
+            equal(flags & FLAG_IMMUTABLE, FLAG_IMMUTABLE, "pending-intent immutability");
+            if ((flags & FLAG_NO_CREATE) != 0) {
+                PendingIntent found = context.token;
+                if (context.afterTokenLookup != null) {
+                    context.afterTokenLookup.run();
+                }
+                return found;
+            }
+            if (context.token == null || (flags & FLAG_CANCEL_CURRENT) != 0) {
+                context.token = new PendingIntent(code, intent, context, (flags & FLAG_ONE_SHOT) != 0);
+            }
+            return context.token;
+        }
+
+        void send() {
+            if (owner.token != this) {
+                throw new AssertionError("Attempted to send cancelled token");
+            }
+            if (oneShot) {
+                owner.token = null;
+            }
+        }
+    }
+
+    static final class AlarmManager {
+        static final int ELAPSED_REALTIME_WAKEUP = 2;
+        static final int ELAPSED_REALTIME = 3;
+        long due;
+        boolean wakeup;
+        PendingIntent pending;
+        int armed;
+        int wakeupArms;
+        int cancelCalls;
+        int pendingCancellations;
+        int delivered;
+        int wakeupDeliveries;
+        int noLegacyStateWork;
+        int streamQueries;
+        long lastDelivery;
+        AudioService service;
+
+        void setExactAndAllowWhileIdle(int type, long deadline, PendingIntent operation) {
+            if (type != ELAPSED_REALTIME_WAKEUP && type != ELAPSED_REALTIME) {
+                throw new AssertionError("Unexpected elapsed-realtime alarm type " + type);
+            }
+            equal(operation.code(), 1, "pending-intent request code");
+            if (!operation.intent().action().equals(SoundDoseHelper.ACTION_CHECK_MUSIC_ACTIVE)) {
+                throw new AssertionError("Unexpected alarm action");
+            }
+            if (pending != null) {
+                throw new AssertionError("Expected explicit cancellation before replacement");
+            }
+            armed++;
+            wakeup = type == ELAPSED_REALTIME_WAKEUP;
+            if (wakeup) {
+                wakeupArms++;
+            }
+            pending = operation;
+            due = deadline;
+        }
+
+        void cancel(PendingIntent operation) {
+            cancelCalls++;
+            if (operation == pending) {
+                pending = null;
+                pendingCancellations++;
+            }
+        }
+
+        void advanceTo(long time) {
+            advanceTo(time, true);
+        }
+
+        void sleepTo(long time) {
+            advanceTo(time, false);
+        }
+
+        private void advanceTo(long time, boolean awake) {
+            if (time < SystemClock.now) {
+                throw new AssertionError("Time moved backwards");
+            }
+            while (pending != null && due <= time && (awake || wakeup)) {
+                SystemClock.now = Math.max(SystemClock.now, due);
+                sendPending().run();
+            }
+            SystemClock.now = time;
+        }
+
+        Runnable sendPending() {
+            PendingIntent operation = pending;
+            pending = null;
+            operation.send();
+            delivered++;
+            if (wakeup) {
+                wakeupDeliveries++;
+            }
+            lastDelivery = SystemClock.now;
+            return () -> {
+                int lookups = service.routeLookups;
+                service.receive(operation.intent());
+                if (lookups == service.routeLookups) {
+                    noLegacyStateWork++;
+                }
+            };
+        }
+
+        void report(String name) {
+            System.out.printf("%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d%n",
+                    name, armed, wakeupArms, cancelCalls, pendingCancellations, delivered,
+                    wakeupDeliveries,
+                    streamQueries, noLegacyStateWork, service.routeLookups,
+                    service.handler.accountingWrites, service.mSoundDoseHelper.enforcements,
+                    pending == null ? 0 : 1);
+        }
+    }
+
+    record AudioAttributes(int usage) {
+        static final int USAGE_UNKNOWN = 0;
+        static final int USAGE_MEDIA = 1;
+        static final int USAGE_VOICE_COMMUNICATION = 2;
+        static final int USAGE_VOICE_COMMUNICATION_SIGNALLING = 3;
+        static final int USAGE_GAME = 14;
+        static final int USAGE_ASSISTANT = 16;
+
+        int getUsage() {
+            return usage;
+        }
+    }
+
+    record AudioPlaybackConfiguration(AudioAttributes attributes, boolean active) {
+        boolean isActive() {
+            return active;
+        }
+
+        AudioAttributes getAudioAttributes() {
+            return attributes;
+        }
+    }
+
+    static final class AudioSystem {
+        static final int STREAM_MUSIC = 3;
+        final AudioService service;
+
+        AudioSystem(AudioService service) {
+            this.service = service;
+        }
+
+        boolean isStreamActive(int stream, int delay) {
+            equal(stream, STREAM_MUSIC, "stream");
+            equal(delay, 0, "stream lookback");
+            service.alarm.streamQueries++;
+            return service.streamActive;
+        }
+    }
+
+    static final class AudioService {
+        /* AUDIO_SERVICE_CONSTANTS */
+        static final String ACTION_CHECK_MUSIC_ACTIVE = SoundDoseHelper.ACTION_CHECK_MUSIC_ACTIVE;
+        final AlarmManager alarm;
+        final SoundDoseHelper mSoundDoseHelper;
+        final AudioSystem mAudioSystem = new AudioSystem(this);
+        final Handler handler = new Handler();
+        boolean streamActive;
+        int device = SPEAKER;
+        int volume = SAFE_INDEX + 10;
+        int routeLookups;
+        boolean muted;
+
+        final Monitor mPlaybackMonitor = new Monitor();
+        final Monitor mRecordMonitor = new Monitor();
+        final LoudnessCodecHelper mLoudnessCodecHelper = new LoudnessCodecHelper();
+        final DeviceBroker mDeviceBroker = new DeviceBroker();
+
+        AudioService(AlarmManager alarm, int state) {
+            this.alarm = alarm;
+            mSoundDoseHelper = new SoundDoseHelper(this, state);
+        }
+
+        void player(int usage, boolean playing) {
+            streamActive = playing;
+            onPlaybackConfigChange(List.of(
+                    new AudioPlaybackConfiguration(new AudioAttributes(usage), playing)));
+        }
+
+        void receive(Intent intent) {
+            String action = intent.action();
+            /* AUDIO_SERVICE_RECEIVER_BRANCH */
+        }
+
+        int getDeviceForStream(int stream) {
+            equal(stream, AudioSystem.STREAM_MUSIC, "route stream");
+            routeLookups++;
+            return device;
+        }
+
+        Pair<Integer, Boolean> getVolumeForDevice(int stream, int output) {
+            equal(stream, AudioSystem.STREAM_MUSIC, "volume stream");
+            equal(output, device, "volume route");
+            return new Pair<>(volume, muted);
+        }
+
+        Object getContentResolver() { return this; }
+        void postUpdateContextualVolumes() {}
+        void updateAudioModeHandlers(List<AudioPlaybackConfiguration> configs, Object recording) {}
+        void onSetStreamVolume(int stream, int index, int flags, int device,
+                               String caller, boolean modifySettings, boolean changeMute) {}
+
+        /* AUDIO_SERVICE_METHODS */
+    }
+
+    static final class Monitor {
+        int[] getPlaybackActiveUids() { return new int[0]; }
+        int[] getRecordingActiveUids() { return new int[0]; }
+    }
+
+    static final class LoudnessCodecHelper {
+        void updateCodecParameters(List<AudioPlaybackConfiguration> configs) {}
+    }
+
+    static final class DeviceBroker {
+        void postUpdateActiveUids(int[] uids) {}
+    }
+
+    static final class SoundDoseHelper {
+        static final int SAFE_MEDIA_VOLUME_MSG_START = AudioService.SAFE_MEDIA_VOLUME_MSG_START;
+        static final int[] MAX_STREAM_VOLUME = {0, 0, 0, 15};
+        final Object mSafeMediaVolumeStateLock = new Object();
+        final Context mContext = new Context();
+        final SettingsAdapter mSettings = new SettingsAdapter();
+        final AudioService mAudioService;
+        final AlarmManager mAlarmManager;
+        final Handler mAudioHandler;
+        final AtomicBoolean mEnableCsd = new AtomicBoolean(false);
+        final SparseIntArray mSafeMediaVolumeDevices = new SparseIntArray();
+        PendingIntent mMusicActiveIntent;
+        StreamVolumeCommand mPendingVolumeCommand;
+        int mSafeMediaVolumeState;
+        int mMusicActiveMs;
+        long mLastMusicActiveTimeMs;
+        int enforcements;
+
+        SoundDoseHelper(AudioService service, int state) {
+            mAudioService = service;
+            mAlarmManager = service.alarm;
+            mAudioHandler = service.handler;
+            mSafeMediaVolumeState = state;
+            mSafeMediaVolumeDevices.values.put(SAFE_ROUTE, SAFE_INDEX);
+        }
+
+        void enforceSafeMediaVolume(String caller) { enforcements++; }
+
+        /* SOUND_DOSE_METHODS */
+    }
+
+    static final class Handler {
+        int accountingWrites;
+        int lastPersistedMs;
+        int lastConfiguredState;
+
+        Message obtainMessage(int id, int arg1, int arg2) {
+            return obtainMessage(id, arg1, arg2, null);
+        }
+
+        Message obtainMessage(int id, int arg1, int arg2, Object obj) {
+            return new Message(this, id, arg1);
+        }
+
+        void sendMessage(Message message) {
+            if (message.id == SoundDoseHelper.MSG_PERSIST_MUSIC_ACTIVE_MS) {
+                accountingWrites++;
+                lastPersistedMs = message.arg1;
+            } else if (message.id == SoundDoseHelper.MSG_PERSIST_SAFE_VOLUME_STATE) {
+                lastConfiguredState = message.arg1;
+            } else {
+                throw new AssertionError("Unexpected message " + message.id);
+            }
+        }
+    }
+
+    record Message(Handler target, int id, int arg1) {
+        void sendToTarget() { target.sendMessage(this); }
+    }
+
+    static final class Context {
+        final Resources resources = new Resources();
+        PendingIntent token;
+        Runnable afterTokenLookup;
+        Resources getResources() { return resources; }
+    }
+
+    static final class Resources {
+        boolean legacyEnabled = true;
+        boolean getBoolean(int value) { return legacyEnabled; }
+    }
+
+    static final class com {
+        static final class android {
+            static final class internal {
+                static final class R {
+                    static final class bool {
+                        static final int config_safe_media_volume_enabled = 1;
+                    }
+                }
+            }
+        }
+    }
+
+    static final class Settings {
+        static final class Secure {
+            static final String UNSAFE_VOLUME_MUSIC_ACTIVE_MS = "unsafe_volume_music_active_ms";
+        }
+    }
+
+    static final class SettingsAdapter {
+        int restoredMs;
+
+        int getSecureIntForUser(Object resolver, String key, int fallback, int user) {
+            if (!Objects.equals(key, Settings.Secure.UNSAFE_VOLUME_MUSIC_ACTIVE_MS)) {
+                throw new AssertionError("Unexpected setting " + key);
+            }
+            return restoredMs;
+        }
+    }
+
+    static final class MathUtils {
+        static int constrain(int value, int min, int max) {
+            return Math.max(min, Math.min(max, value));
+        }
+    }
+
+    static final class SystemProperties {
+        static boolean getBoolean(String key, boolean fallback) { return fallback; }
+    }
+
+    static final class UserHandle {
+        static final int USER_CURRENT = -2;
+    }
+
+    static final class Slog {
+        static void i(String tag, String message) {}
+    }
+
+    static final class Binder {
+        static long clearCallingIdentity() { return 0; }
+        static void restoreCallingIdentity(long identity) {}
+    }
+
+    @interface GuardedBy { String value(); }
+
+    static final class Pair<A, B> {
+        A first;
+        B second;
+        Pair(A first, B second) {
+            this.first = first;
+            this.second = second;
+        }
+    }
+
+    static final class SparseIntArray {
+        final Map<Integer, Integer> values = new HashMap<>();
+        int get(int key, int fallback) { return values.getOrDefault(key, fallback); }
+        int get(int key) { return get(key, 0); }
+    }
+
+    static final class StreamVolumeCommand {
+        int mStreamType;
+        int mIndex;
+        int mFlags;
+        int mDevice;
+    }
+
+    static AlarmManager start(int state) {
+        SystemClock.now = 1000;
+        AlarmManager alarm = new AlarmManager();
+        alarm.service = new AudioService(alarm, state);
+        return alarm;
+    }
+
+    static void burst(String name, int state, long gap, int expectedDeliveries,
+                      int expectedRouteLookups) {
+        AlarmManager alarm = start(state);
+        long first = SystemClock.now;
+        for (int i = 0; i < 10; i++) {
+            long playbackStart = first + i * gap;
+            alarm.advanceTo(playbackStart);
+            alarm.service.player(AudioAttributes.USAGE_MEDIA, true);
+            equal(alarm.due, playbackStart + MINUTE, "scheduled wake deadline");
+            alarm.advanceTo(playbackStart + 1000);
+            alarm.service.player(AudioAttributes.USAGE_MEDIA, false);
+            if (alarm.pending == null) {
+                throw new AssertionError("Playback stop unexpectedly cleared the alarm");
+            }
+        }
+        alarm.advanceTo(first + 9 * gap + MINUTE);
+        equal(alarm.armed, 10, "alarm calls");
+        equal(alarm.wakeupArms, candidate && state != SoundDoseHelper.SAFE_MEDIA_VOLUME_INACTIVE
+                ? 0 : 10, "wakeup arms");
+        equal(alarm.delivered, expectedDeliveries, "delivered alarms");
+        equal(alarm.noLegacyStateWork, expectedDeliveries - expectedRouteLookups,
+                "deliveries outside inactive state");
+        equal(alarm.pendingCancellations, 10 - expectedDeliveries, "canceled pending alarms");
+        equal(alarm.service.routeLookups, expectedRouteLookups, "route checks");
+        equal(alarm.service.handler.accountingWrites, 0, "accounting messages");
+        equal(alarm.lastDelivery, first + 9 * gap + MINUTE, "last deadline");
+        alarm.report(name);
+    }
+
+    public static void main(String[] args) {
+        candidate = args[0].equals("candidate");
+        System.out.println("scenario\tarms\twakeup_arms\tcancel_calls\tcanceled_pending\t"
+                + "deliveries\twakeup_deliveries\t"
+                + "stream_queries\tno_route_lookup\troute_checks\taccounting_messages\t"
+                + "enforcement_calls\tpending");
+        burst("legacy_disabled_10_clips_120s", SoundDoseHelper.SAFE_MEDIA_VOLUME_DISABLED,
+                120_000, 10, 0);
+        burst("legacy_disabled_10_clips_10s", SoundDoseHelper.SAFE_MEDIA_VOLUME_DISABLED,
+                10_000, 1, 0);
+        burst("legacy_active_10_clips_120s", SoundDoseHelper.SAFE_MEDIA_VOLUME_ACTIVE,
+                120_000, 10, 0);
+        burst("legacy_inactive_speaker_10_clips_120s", SoundDoseHelper.SAFE_MEDIA_VOLUME_INACTIVE,
+                120_000, 10, 10);
+
+        AlarmManager sleeping = start(SoundDoseHelper.SAFE_MEDIA_VOLUME_DISABLED);
+        sleeping.service.player(AudioAttributes.USAGE_MEDIA, true);
+        sleeping.advanceTo(2000);
+        sleeping.service.player(AudioAttributes.USAGE_MEDIA, false);
+        sleeping.sleepTo(121_000);
+        equal(sleeping.wakeupDeliveries, candidate ? 0 : 1, "short clip followed by sleep");
+        equal(sleeping.delivered, candidate ? 0 : 1, "non-wakeup alarm stays deferred in sleep");
+        sleeping.advanceTo(121_000);
+        equal(sleeping.delivered, 1, "unrelated wake allows deferred delivery");
+        sleeping.report("legacy_disabled_clip_sleep_then_unrelated_wake");
+
+        AlarmManager alarm = start(SoundDoseHelper.SAFE_MEDIA_VOLUME_INACTIVE);
+        AudioService service = alarm.service;
+        SoundDoseHelper helper = service.mSoundDoseHelper;
+        service.device = SAFE_ROUTE;
+        helper.mMusicActiveMs = 1;
+        service.player(AudioAttributes.USAGE_GAME, true);
+        alarm.advanceTo(1000 + MINUTE);
+        equal(helper.mMusicActiveMs, 1, "first poll initializes time");
+        service.player(AudioAttributes.USAGE_MEDIA, true);
+        equal(alarm.armed, 2, "still-active config change does not rearm");
+        alarm.advanceTo(1000 + 3 * MINUTE);
+        equal(helper.mMusicActiveMs, 120_001, "ongoing playback counted");
+        equal(service.handler.lastPersistedMs, 120_001, "persisted accounting");
+        service.player(AudioAttributes.USAGE_MEDIA, false);
+        alarm.advanceTo(1000 + 4 * MINUTE);
+        equal(helper.mLastMusicActiveTimeMs, 0, "stopped playback clears last timestamp");
+        equal(alarm.armed, 4, "stopped playback does not rearm at delivery");
+        equal(alarm.delivered, 4, "ongoing and stop deliveries");
+        alarm.report("legacy_inactive_wired_3_polls_then_stop");
+
+        alarm = start(SoundDoseHelper.SAFE_MEDIA_VOLUME_NOT_CONFIGURED);
+        service = alarm.service;
+        helper = service.mSoundDoseHelper;
+        helper.mSettings.restoredMs = 20_001;
+        service.player(AudioAttributes.USAGE_UNKNOWN, true);
+        alarm.advanceTo(31_000);
+        helper.restoreMusicActiveMs();
+        helper.updateSafeMediaVolume_l("replay");
+        equal(helper.mSafeMediaVolumeState, SoundDoseHelper.SAFE_MEDIA_VOLUME_INACTIVE,
+                "configuration restores inactive");
+        equal(service.handler.lastConfiguredState, SoundDoseHelper.SAFE_MEDIA_VOLUME_ACTIVE,
+                "persisted legacy state");
+        equal(alarm.armed, candidate ? 2 : 1, "configuration promotes pending alarm");
+        equal(alarm.due, 61_000, "configuration keeps first deadline");
+        if (!alarm.wakeup) {
+            throw new AssertionError("Restored accounting requires a wakeup alarm");
+        }
+        service.device = SAFE_ROUTE;
+        alarm.advanceTo(61_000);
+        equal(service.handler.lastPersistedMs, 20_001, "previous safe-listening accounting");
+        alarm.advanceTo(121_000);
+        equal(service.handler.lastPersistedMs, 80_001, "accounting resumed through existing alarm");
+        equal(alarm.delivered, 2, "restored-inactive polls");
+        alarm.report("not_configured_to_inactive_before_first_poll");
+
+        alarm = start(SoundDoseHelper.SAFE_MEDIA_VOLUME_DISABLED);
+        service = alarm.service;
+        helper = service.mSoundDoseHelper;
+        service.device = SAFE_ROUTE;
+        service.player(AudioAttributes.USAGE_MEDIA, true);
+        // Simulate an overdue alarm whose delivery is deferred. Time advances without running
+        // an alarm dispatcher, including in the baseline where the alarm can be sent late.
+        SystemClock.now = 71_000;
+        helper.mSettings.restoredMs = 20_001;
+        helper.restoreMusicActiveMs();
+        helper.updateSafeMediaVolume_l("overdue configuration");
+        equal(alarm.due, 61_000, "overdue restore retains original deadline");
+        equal(alarm.wakeupArms, 1, "overdue restore requires wakeup");
+        alarm.advanceTo(71_000);
+        equal(helper.mLastMusicActiveTimeMs, 71_000, "overdue check runs immediately");
+        alarm.advanceTo(131_000);
+        equal(helper.mMusicActiveMs, 80_001, "overdue restore counts following poll");
+        alarm.report("overdue_alarm_at_legacy_restore");
+
+        alarm = start(SoundDoseHelper.SAFE_MEDIA_VOLUME_DISABLED);
+        service = alarm.service;
+        helper = service.mSoundDoseHelper;
+        service.device = SAFE_ROUTE;
+        service.player(AudioAttributes.USAGE_MEDIA, true);
+        SystemClock.now = 61_000;
+        Runnable queuedDelivery = alarm.sendPending();
+        helper.mSettings.restoredMs = 20_001;
+        helper.restoreMusicActiveMs();
+        helper.updateSafeMediaVolume_l("configuration with queued broadcast");
+        equal(alarm.armed, 1, "sent intent is not rearmed before receiver runs");
+        queuedDelivery.run();
+        equal(helper.mLastMusicActiveTimeMs, 61_000, "queued delivery enters accounting");
+        equal(alarm.due, 121_000, "next check follows the queued delivery");
+        alarm.report("already_sent_before_legacy_restore");
+
+        alarm = start(SoundDoseHelper.SAFE_MEDIA_VOLUME_DISABLED);
+        service = alarm.service;
+        helper = service.mSoundDoseHelper;
+        service.device = SAFE_ROUTE;
+        service.player(AudioAttributes.USAGE_MEDIA, true);
+        SystemClock.now = 61_000;
+        Runnable[] competingDelivery = new Runnable[1];
+        AlarmManager raceAlarm = alarm;
+        helper.mContext.afterTokenLookup = () -> competingDelivery[0] = raceAlarm.sendPending();
+        helper.mSettings.restoredMs = 20_001;
+        helper.restoreMusicActiveMs();
+        helper.updateSafeMediaVolume_l("configuration races pending-intent send");
+        if (candidate) {
+            competingDelivery[0].run();
+            equal(service.routeLookups, 0, "older broadcast ignored after wakeup promotion");
+            equal(alarm.due, 61_000, "older broadcast leaves promoted deadline intact");
+        }
+        alarm.advanceTo(61_000);
+        equal(helper.mLastMusicActiveTimeMs, 61_000, "restore race keeps first accounting time");
+        equal(service.handler.accountingWrites, 1, "restore race accounts exactly once");
+        equal(alarm.due, 121_000, "restore race retains next interval");
+        alarm.report("legacy_restore_races_pending_intent_send");
+
+        alarm = start(SoundDoseHelper.SAFE_MEDIA_VOLUME_DISABLED);
+        service = alarm.service;
+        helper = service.mSoundDoseHelper;
+        service.device = SAFE_ROUTE;
+        service.player(AudioAttributes.USAGE_MEDIA, true);
+        SystemClock.now = 61_000;
+        queuedDelivery = alarm.sendPending();
+        service.player(AudioAttributes.USAGE_MEDIA, false);
+        service.player(AudioAttributes.USAGE_MEDIA, true);
+        SystemClock.now = 71_000;
+        helper.mSettings.restoredMs = 20_001;
+        helper.restoreMusicActiveMs();
+        helper.updateSafeMediaVolume_l("configuration after stale broadcast");
+        queuedDelivery.run();
+        equal(alarm.due, candidate ? 121_000 : 131_000, "replacement deadline after older delivery");
+        equal(alarm.wakeup ? 1 : 0, 1, "replacement can still be promoted");
+        alarm.advanceTo(121_000);
+        equal(helper.mLastMusicActiveTimeMs, candidate ? 121_000 : 71_000,
+                "accounting stays on replacement deadline in candidate");
+        equal(service.handler.accountingWrites, 1, "old delivery did not add accounting");
+        alarm.report("sent_check_then_replacement_before_legacy_restore");
+
+        alarm = start(SoundDoseHelper.SAFE_MEDIA_VOLUME_DISABLED);
+        service = alarm.service;
+        helper = service.mSoundDoseHelper;
+        service.device = SAFE_ROUTE;
+        service.player(AudioAttributes.USAGE_MEDIA, true);
+        alarm.advanceTo(61_000);
+        helper.mSettings.restoredMs = 20_001;
+        helper.restoreMusicActiveMs();
+        helper.updateSafeMediaVolume_l("configuration after delivery");
+        if (alarm.pending != null) {
+            throw new AssertionError("Consumed check was revived by configuration");
+        }
+        alarm.report("already_consumed_before_legacy_restore");
+
+        alarm = start(SoundDoseHelper.SAFE_MEDIA_VOLUME_ACTIVE);
+        service = alarm.service;
+        helper = service.mSoundDoseHelper;
+        service.device = SAFE_ROUTE;
+        service.player(AudioAttributes.USAGE_MEDIA, true);
+        alarm.advanceTo(31_000);
+        helper.disableSafeMediaVolume("replay");
+        equal(alarm.armed, 2, "acknowledgment schedules alarm");
+        equal(alarm.pendingCancellations, 1, "acknowledgment replaces pending alarm");
+        equal(alarm.due, 91_000, "acknowledgment establishes new deadline");
+        alarm.advanceTo(91_000);
+        equal(service.handler.accountingWrites, 2, "acknowledgment and first poll enqueue accounting");
+        alarm.report("active_to_inactive_explicit_ack");
+
+        alarm = start(SoundDoseHelper.SAFE_MEDIA_VOLUME_INACTIVE);
+        service = alarm.service;
+        helper = service.mSoundDoseHelper;
+        service.device = SAFE_ROUTE;
+        service.muted = true;
+        service.player(AudioAttributes.USAGE_MEDIA, true);
+        alarm.advanceTo(61_000);
+        equal(alarm.armed, 2, "muted safe-route stream still polls");
+        equal(service.handler.accountingWrites, 0, "muted playback skips accounting");
+        service.muted = false;
+        alarm.advanceTo(121_000);
+        equal(service.handler.accountingWrites, 1, "unmuted playback accounts at next poll");
+        alarm.report("inactive_muted_then_unmuted");
+
+        alarm = start(SoundDoseHelper.SAFE_MEDIA_VOLUME_INACTIVE);
+        service = alarm.service;
+        helper = service.mSoundDoseHelper;
+        service.device = SAFE_ROUTE;
+        service.player(AudioAttributes.USAGE_MEDIA, true);
+        alarm.advanceTo(61_000);
+        helper.mSettings.restoredMs = 350_000;
+        helper.restoreMusicActiveMs();
+        equal(alarm.due, 121_000, "user settings restore leaves poll cadence intact");
+        alarm.advanceTo(121_000);
+        equal(helper.mMusicActiveMs, 410_000, "accounting advances restored time");
+        service.device = SPEAKER;
+        alarm.advanceTo(181_000);
+        equal(helper.mLastMusicActiveTimeMs, 0, "speaker ends safe-route accounting");
+        service.device = SAFE_ROUTE;
+        service.checkMusicActive(SAFE_ROUTE, "reconnect");
+        equal(alarm.due, 241_000, "safe-device connection starts again at legacy cadence");
+        alarm.advanceTo(241_000);
+        equal(helper.mMusicActiveMs, 410_000, "safe-route reconnect starts a fresh interval");
+        alarm.report("inactive_user_restore_speaker_and_safe_reconnect");
+
+        alarm = start(SoundDoseHelper.SAFE_MEDIA_VOLUME_INACTIVE);
+        service = alarm.service;
+        helper = service.mSoundDoseHelper;
+        service.device = SAFE_ROUTE;
+        service.player(AudioAttributes.USAGE_MEDIA, true);
+        alarm.advanceTo(61_000);
+        helper.mEnableCsd.set(true);
+        helper.updateSafeMediaVolume_l("enable CSD");
+        equal(alarm.due, 121_000, "CSD takeover preserves pending deadline");
+        equal(alarm.wakeup ? 1 : 0, candidate ? 0 : 1, "CSD takeover demotes pending check");
+        helper.mSettings.restoredMs = 40_000;
+        helper.restoreMusicActiveMs();
+        helper.mEnableCsd.set(false);
+        helper.updateSafeMediaVolume_l("disable CSD");
+        equal(alarm.due, 121_000, "legacy restoration uses same deadline after a CSD toggle");
+        equal(alarm.wakeup ? 1 : 0, 1, "legacy restoration promotes pending check");
+        alarm.advanceTo(181_000);
+        equal(helper.mMusicActiveMs, 100_000, "CSD round trip resets elapsed timestamp");
+        alarm.report("inactive_csd_toggle_round_trip");
+
+        alarm = start(SoundDoseHelper.SAFE_MEDIA_VOLUME_INACTIVE);
+        service = alarm.service;
+        helper = service.mSoundDoseHelper;
+        service.device = SAFE_ROUTE;
+        helper.mSettings.restoredMs = SoundDoseHelper.UNSAFE_VOLUME_MUSIC_ACTIVE_MS_MAX - 60_000;
+        helper.restoreMusicActiveMs();
+        service.player(AudioAttributes.USAGE_MEDIA, true);
+        alarm.advanceTo(121_000);
+        equal(helper.mMusicActiveMs, SoundDoseHelper.UNSAFE_VOLUME_MUSIC_ACTIVE_MS_MAX,
+                "exact unsafe-time ceiling");
+        equal(helper.enforcements, 0, "ceiling comparison is strict");
+        alarm.advanceTo(181_000);
+        equal(helper.enforcements, 1, "over-ceiling poll enforces safe volume");
+        equal(helper.mMusicActiveMs, 0, "unsafe time resets after enforced cap");
+        equal(helper.mSafeMediaVolumeState, SoundDoseHelper.SAFE_MEDIA_VOLUME_ACTIVE,
+                "safe volume enforcement reactivated");
+        alarm.advanceTo(241_000);
+        equal(alarm.noLegacyStateWork, 1, "trailing alarm outside inactive state");
+        equal(alarm.wakeupArms, candidate ? 3 : 4, "threshold removes trailing wakeup");
+        alarm.report("restored_time_reaches_then_exceeds_20h");
+
+        alarm = start(SoundDoseHelper.SAFE_MEDIA_VOLUME_INACTIVE);
+        service = alarm.service;
+        service.player(AudioAttributes.USAGE_VOICE_COMMUNICATION, true);
+        equal(alarm.armed, 0, "voice-only playback does not arm");
+        service.checkMusicActive(SPEAKER, "replay");
+        equal(alarm.armed, 0, "speaker route check does not arm");
+        service.device = SAFE_ROUTE;
+        service.checkMusicActive(SAFE_ROUTE, "replay");
+        equal(alarm.armed, 1, "safe route check arms");
+        alarm.report("safe_device_trigger_after_voice_only");
+    }
+}

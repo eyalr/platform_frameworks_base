@@ -1,0 +1,25 @@
+upstream (ee15b11bd0c99ecc66848e6e0e5ada122024b6e7)
+timely keys=16 sets=16 already_due_sets=0 cancels=16 deliveries=16 callbacks=16 distinct_callback_keys=16 distinct_callback_times=16 wtf=0
+delayed keys=16 sets=16 already_due_sets=15 cancels=16 deliveries=16 callbacks=16 distinct_callback_keys=16 distinct_callback_times=1 wtf=0
+ties keys=16 sets=1 already_due_sets=0 cancels=1 deliveries=1 callbacks=1 distinct_callback_keys=1 distinct_callback_times=1 wtf=0
+stale_canceled keys=2 sets=2 already_due_sets=0 cancels=2 deliveries=1 callbacks=2 distinct_callback_keys=1 distinct_callback_times=2 wtf=1
+stale_same_key keys=1 sets=2 already_due_sets=0 cancels=2 deliveries=0 callbacks=1 distinct_callback_keys=1 distinct_callback_times=1 wtf=0
+early_active keys=1 sets=1 already_due_sets=0 cancels=1 deliveries=1 callbacks=1 distinct_callback_keys=1 distinct_callback_times=1 wtf=0
+All checks passed.
+baseline (ee15b11bd0c99ecc66848e6e0e5ada122024b6e7)
+timely keys=16 sets=16 already_due_sets=0 cancels=16 deliveries=16 callbacks=16 distinct_callback_keys=16 distinct_callback_times=16 wtf=0
+delayed keys=16 sets=16 already_due_sets=15 cancels=16 deliveries=16 callbacks=16 distinct_callback_keys=16 distinct_callback_times=1 wtf=0
+ties keys=16 sets=1 already_due_sets=0 cancels=1 deliveries=1 callbacks=1 distinct_callback_keys=1 distinct_callback_times=1 wtf=0
+stale_canceled keys=2 sets=2 already_due_sets=0 cancels=2 deliveries=1 callbacks=2 distinct_callback_keys=1 distinct_callback_times=2 wtf=1
+stale_same_key keys=1 sets=2 already_due_sets=0 cancels=2 deliveries=0 callbacks=1 distinct_callback_keys=1 distinct_callback_times=1 wtf=0
+early_active keys=1 sets=1 already_due_sets=0 cancels=1 deliveries=1 callbacks=1 distinct_callback_keys=1 distinct_callback_times=1 wtf=0
+All checks passed.
+candidate (7fa3ae04ecc32285d6bf4ff82c41be262f7836a6)
+timely keys=16 sets=16 already_due_sets=0 cancels=0 deliveries=16 callbacks=16 distinct_callback_keys=16 distinct_callback_times=16 wtf=0
+delayed keys=16 sets=1 already_due_sets=0 cancels=0 deliveries=1 callbacks=16 distinct_callback_keys=16 distinct_callback_times=1 wtf=0
+ties keys=16 sets=1 already_due_sets=0 cancels=0 deliveries=1 callbacks=16 distinct_callback_keys=16 distinct_callback_times=1 wtf=0
+stale_canceled keys=2 sets=2 already_due_sets=0 cancels=1 deliveries=1 callbacks=1 distinct_callback_keys=1 distinct_callback_times=1 wtf=0
+stale_same_key keys=1 sets=2 already_due_sets=0 cancels=1 deliveries=1 callbacks=1 distinct_callback_keys=1 distinct_callback_times=1 wtf=0
+early_active keys=1 sets=2 already_due_sets=0 cancels=0 deliveries=2 callbacks=1 distinct_callback_keys=1 distinct_callback_times=1 wtf=0
+worker_race keys=4 sets=3 already_due_sets=0 cancels=0 deliveries=3 callbacks=5 distinct_callback_keys=4 distinct_callback_times=3 wtf=0
+All checks passed.
