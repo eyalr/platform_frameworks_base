@@ -866,7 +866,8 @@ public class NotificationManagerService extends SystemService {
 
     private NotificationHistoryManager mHistoryManager;
     protected SnoozeHelper mSnoozeHelper;
-    private TimeToLiveHelper mTtlHelper;
+    @VisibleForTesting
+    TimeToLiveHelper mTtlHelper;
     private GroupHelper mGroupHelper;
     private int mAutoGroupAtCount;
     private boolean mIsTelevision;
@@ -2406,33 +2407,22 @@ public class NotificationManagerService extends SystemService {
         }
 
         @Override
-        public void timeoutNotification(String key) {
-            boolean foundNotification = false;
-            int uid = 0;
-            int pid = 0;
-            String packageName = null;
-            String tag = null;
-            int id = 0;
-            int userId = 0;
-
+        public void timeoutNotification(Pair<Long, String> timeout) {
+            final NotificationRecord record;
             synchronized (mNotificationLock) {
-                NotificationRecord record = findNotificationByKeyLocked(key);
-                if (record != null) {
-                    foundNotification = true;
-                    uid = record.getUid();
-                    pid = record.getSbn().getInitialPid();
-                    packageName = record.getSbn().getPackageName();
-                    tag = record.getSbn().getTag();
-                    id = record.getSbn().getId();
-                    userId = record.getUserId();
+                record = findNotificationByKeyLocked(timeout.second);
+                if (record == null) {
+                    mTtlHelper.claimTimeout(timeout);
+                    return;
                 }
             }
-            if (foundNotification) {
-                cancelNotification(uid, pid, packageName, tag, id, 0,
-                        FlagChecker.mustNotHave(FLAG_FOREGROUND_SERVICE | FLAG_USER_INITIATED_JOB
-                                | FLAG_LIFETIME_EXTENDED_BY_DIRECT_REPLY | FLAG_COMPUTER_CONTROL),
-                        true, userId, REASON_TIMEOUT, null);
-            }
+            final StatusBarNotification sbn = record.getSbn();
+            mHandler.scheduleCancelNotification(new CancelNotificationRunnable(record.getUid(),
+                    sbn.getInitialPid(), sbn.getPackageName(), sbn.getTag(), sbn.getId(), 0,
+                    FlagChecker.mustNotHave(FLAG_FOREGROUND_SERVICE | FLAG_USER_INITIATED_JOB
+                            | FLAG_LIFETIME_EXTENDED_BY_DIRECT_REPLY | FLAG_COMPUTER_CONTROL),
+                    true, record.getUserId(), REASON_TIMEOUT, -1, -1, null,
+                    SystemClock.elapsedRealtime(), timeout), 0);
         }
 
          @Override
@@ -11047,6 +11037,8 @@ public class NotificationManagerService extends SystemService {
         private final int mCount;
         private final ManagedServiceInfo mListener;
         private final long mCancellationElapsedTimeMs;
+        @Nullable
+        private final Pair<Long, String> mTimeout;
 
         CancelNotificationRunnable(final int callingUid, final int callingPid,
                 final String pkg, final String tag, final int id,
@@ -11055,6 +11047,17 @@ public class NotificationManagerService extends SystemService {
                 final int userId, final int reason, int rank, int count,
                 final ManagedServiceInfo listener,
                 @ElapsedRealtimeLong long cancellationElapsedTimeMs) {
+            this(callingUid, callingPid, pkg, tag, id, mustHaveFlags, flagChecker, sendDelete,
+                    userId, reason, rank, count, listener, cancellationElapsedTimeMs, null);
+        }
+
+        private CancelNotificationRunnable(final int callingUid, final int callingPid,
+                final String pkg, final String tag, final int id,
+                final int mustHaveFlags, final FlagChecker flagChecker,
+                final boolean sendDelete, final int userId, final int reason, int rank, int count,
+                final ManagedServiceInfo listener,
+                @ElapsedRealtimeLong long cancellationElapsedTimeMs,
+                @Nullable Pair<Long, String> timeout) {
             this.mCallingUid = callingUid;
             this.mCallingPid = callingPid;
             this.mPkg = pkg;
@@ -11069,6 +11072,7 @@ public class NotificationManagerService extends SystemService {
             this.mCount = count;
             this.mListener = listener;
             this.mCancellationElapsedTimeMs = cancellationElapsedTimeMs;
+            this.mTimeout = timeout;
 
             if (nmRemoveMustHaveFlags() && mustHaveFlags != 0) {
                 throw new IllegalArgumentException(
@@ -11086,8 +11090,13 @@ public class NotificationManagerService extends SystemService {
             int packageImportance = getPackageImportanceWithIdentity(mPkg);
 
             synchronized (mNotificationLock) {
+                if (mTimeout != null && !mTtlHelper.claimTimeout(mTimeout)) {
+                    return;
+                }
                 // Look for the notification, searching both the posted and enqueued lists.
-                NotificationRecord r = findNotificationLocked(mPkg, mTag, mId, mUserId);
+                final NotificationRecord r = mTimeout != null
+                        ? findNotificationByKeyLocked(mTimeout.second)
+                        : findNotificationLocked(mPkg, mTag, mId, mUserId);
 
                 if (r != null) {
                     // The notification was found, check if it should be removed.
@@ -11161,7 +11170,7 @@ public class NotificationManagerService extends SystemService {
                         mShortcutHelper.maybeListenForShortcutChangesForBubbles(r,
                                 true /* isRemoved */);
                     }
-                } else {
+                } else if (mTimeout == null) {
                     // No notification was found => maybe it was canceled by forced grouping
                     mGroupHelper.maybeCancelGroupChildrenForCanceledSummary(mPkg, mTag,
                             mId, mUserId, mReason);

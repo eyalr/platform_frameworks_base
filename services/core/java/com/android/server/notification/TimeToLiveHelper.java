@@ -16,11 +16,6 @@
 
 package com.android.server.notification;
 
-import static android.app.PendingIntent.FLAG_CANCEL_CURRENT;
-import static android.app.PendingIntent.FLAG_UPDATE_CURRENT;
-
-import android.annotation.FlaggedApi;
-import android.annotation.NonNull;
 import android.app.AlarmManager;
 import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
@@ -30,19 +25,22 @@ import android.content.IntentFilter;
 import android.net.Uri;
 import android.os.SystemClock;
 import android.util.Pair;
-import android.util.Slog;
+
 import com.android.internal.annotations.GuardedBy;
 import com.android.internal.annotations.VisibleForTesting;
 import com.android.server.pm.PackageManagerService;
 
 import java.io.PrintWriter;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Iterator;
 import java.util.TreeSet;
+import java.util.function.LongSupplier;
 
 /**
  * Handles canceling notifications when their time to live expires
  */
 public class TimeToLiveHelper {
-    private static final String TAG = TimeToLiveHelper.class.getSimpleName();
     private static final String ACTION = "com.android.server.notification.TimeToLiveHelper";
 
     private static final int REQUEST_CODE_TIMEOUT = 1;
@@ -51,6 +49,18 @@ public class TimeToLiveHelper {
     private final Context mContext;
     private final NotificationManagerPrivate mNm;
     private final AlarmManager mAm;
+    private final LongSupplier mElapsedRealtime;
+
+    private record Alarm(long deadline, Uri data, PendingIntent intent) {}
+
+    @GuardedBy("mLock")
+    private Alarm mAlarm;
+    @GuardedBy("mLock")
+    private long mAlarmGeneration;
+
+    // Contains only expirations dispatched to NMS that it has yet to claim.
+    @GuardedBy("mLock")
+    private final HashMap<String, Pair<Long, String>> mDispatchedTimeouts = new HashMap<>();
 
     @VisibleForTesting
     @GuardedBy("mLock")
@@ -58,11 +68,20 @@ public class TimeToLiveHelper {
     final Object mLock = new Object();
 
     public TimeToLiveHelper(NotificationManagerPrivate nm, Context context) {
+        this(nm, context, SystemClock::elapsedRealtime);
+    }
+
+    @VisibleForTesting
+    TimeToLiveHelper(NotificationManagerPrivate nm, Context context, LongSupplier elapsedRealtime) {
         mContext = context;
         mNm = nm;
+        mElapsedRealtime = elapsedRealtime;
         mAm = context.getSystemService(AlarmManager.class);
         synchronized (mLock) {
-            mKeys = new TreeSet<>((left, right) -> Long.compare(left.first, right.first));
+            mKeys = new TreeSet<>((left, right) -> {
+                final int byDeadline = Long.compare(left.first, right.first);
+                return byDeadline != 0 ? byDeadline : left.second.compareTo(right.second);
+            });
         }
 
         IntentFilter timeoutFilter = new IntentFilter(ACTION);
@@ -81,87 +100,80 @@ public class TimeToLiveHelper {
         }
     }
 
-    private @NonNull PendingIntent getAlarmPendingIntent(String nextKey, int flags) {
-        flags |= PendingIntent.FLAG_IMMUTABLE;
-        return PendingIntent.getBroadcast(mContext,
-                REQUEST_CODE_TIMEOUT,
-                new Intent(ACTION)
-                        .setPackage(PackageManagerService.PLATFORM_PACKAGE_NAME)
-                        .setData(new Uri.Builder()
-                                .scheme(SCHEME_TIMEOUT)
-                                .appendPath(nextKey)
-                                .build())
-                        .putExtra(EXTRA_KEY, nextKey)
-                        .addFlags(Intent.FLAG_RECEIVER_FOREGROUND),
-                flags);
-    }
-
     @VisibleForTesting
     void scheduleTimeoutLocked(NotificationRecord record, long currentTime) {
         synchronized (mLock) {
-            removeMatchingEntry(record.getKey());
-
-            final long timeoutAfter = currentTime + record.getNotification().getTimeoutAfter();
-            if (record.getNotification().getTimeoutAfter() > 0) {
-                final Long currentEarliestTime = mKeys.isEmpty() ? null : mKeys.first().first;
-
-                // Maybe replace alarm with an earlier one
-                if (currentEarliestTime == null || timeoutAfter < currentEarliestTime) {
-                    if (currentEarliestTime != null) {
-                        cancelFirstAlarm();
-                    }
-                    mKeys.add(Pair.create(timeoutAfter, record.getKey()));
-                    maybeScheduleFirstAlarm();
-                } else {
-                    mKeys.add(Pair.create(timeoutAfter, record.getKey()));
-                }
+            final String key = record.getKey();
+            final long duration = record.getNotification().getTimeoutAfter();
+            removeTimeout(key);
+            if (duration > 0) {
+                final long deadline = currentTime + Math.min(duration, Long.MAX_VALUE - currentTime);
+                mKeys.add(Pair.create(deadline, key));
             }
+            updateAlarm();
         }
     }
 
     @VisibleForTesting
     void cancelScheduledTimeoutLocked(NotificationRecord record) {
         synchronized (mLock) {
-            removeMatchingEntry(record.getKey());
+            removeTimeout(record.getKey());
+            updateAlarm();
+        }
+    }
+
+    // NMS calls this under its notification lock immediately before acting on the timeout.
+    boolean claimTimeout(Pair<Long, String> timeout) {
+        synchronized (mLock) {
+            if (mDispatchedTimeouts.get(timeout.second) != timeout) {
+                return false;
+            }
+            mDispatchedTimeouts.remove(timeout.second);
+            return true;
         }
     }
 
     @GuardedBy("mLock")
-    private void removeMatchingEntry(String key) {
+    private void removeTimeout(String key) {
+        mDispatchedTimeouts.remove(key);
         if (!mKeys.isEmpty() && key.equals(mKeys.first().second)) {
-            // cancel the first alarm, remove the first entry, maybe schedule the alarm for the new
-            // first entry
-            cancelFirstAlarm();
-            mKeys.remove(mKeys.first());
-            maybeScheduleFirstAlarm();
-        } else {
-            // just remove the entry
-            Pair<Long, String> trackedPair = null;
-            for (Pair<Long, String> entry : mKeys) {
-                if (key.equals(entry.second)) {
-                    trackedPair = entry;
-                    break;
-                }
-            }
-            if (trackedPair != null) {
-                mKeys.remove(trackedPair);
+            mKeys.pollFirst();
+            return;
+        }
+        final Iterator<Pair<Long, String>> entries = mKeys.iterator();
+        while (entries.hasNext()) {
+            if (key.equals(entries.next().second)) {
+                entries.remove();
+                return;
             }
         }
     }
 
     @GuardedBy("mLock")
-    private void cancelFirstAlarm() {
-        final PendingIntent pi = getAlarmPendingIntent(mKeys.first().second, FLAG_CANCEL_CURRENT);
-        mAm.cancel(pi);
-    }
-
-    @GuardedBy("mLock")
-    private void maybeScheduleFirstAlarm() {
-        if (!mKeys.isEmpty()) {
-            final PendingIntent piNewFirst = getAlarmPendingIntent(mKeys.first().second,
-                    FLAG_UPDATE_CURRENT);
-            mAm.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP,
-                    mKeys.first().first, piNewFirst);
+    private void updateAlarm() {
+        final Pair<Long, String> earliest = mKeys.isEmpty() ? null : mKeys.first();
+        if (mAlarm != null) {
+            if (earliest != null && earliest.first == mAlarm.deadline) {
+                return;
+            }
+            mAm.cancel(mAlarm.intent);
+            mAlarm = null;
+        }
+        if (earliest != null) {
+            final Uri data = new Uri.Builder()
+                    .scheme(SCHEME_TIMEOUT)
+                    .appendPath(earliest.second)
+                    .appendPath(Long.toString(++mAlarmGeneration))
+                    .build();
+            final PendingIntent pi = PendingIntent.getBroadcast(mContext, REQUEST_CODE_TIMEOUT,
+                    new Intent(ACTION)
+                            .setPackage(PackageManagerService.PLATFORM_PACKAGE_NAME)
+                            .setData(data)
+                            .putExtra(EXTRA_KEY, earliest.second)
+                            .addFlags(Intent.FLAG_RECEIVER_FOREGROUND),
+                    PendingIntent.FLAG_IMMUTABLE);
+            mAlarm = new Alarm(earliest.first, data, pi);
+            mAm.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, earliest.first, pi);
         }
     }
 
@@ -169,29 +181,33 @@ public class TimeToLiveHelper {
     final BroadcastReceiver mNotificationTimeoutReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
-            String action = intent.getAction();
-            if (action == null) {
+            if (!ACTION.equals(intent.getAction())) {
                 return;
             }
-            if (ACTION.equals(action)) {
-                String timeoutKey = null;
-                synchronized (mLock) {
-                    if (!mKeys.isEmpty()) {
-                        Pair<Long, String> earliest = mKeys.first();
-                        String key = intent.getStringExtra(EXTRA_KEY);
-                        if (!earliest.second.equals(key)) {
-                            Slog.wtf(TAG,
-                                    "Alarm triggered but wasn't the earliest we were tracking");
-                        }
-                        removeMatchingEntry(key);
-                        timeoutKey = earliest.second;
-                    }
+
+            final ArrayList<Pair<Long, String>> expired = new ArrayList<>();
+            synchronized (mLock) {
+                if (mAlarm == null || !mAlarm.data.equals(intent.getData())) {
+                    return;
                 }
-                if (timeoutKey != null) {
-                    mNm.timeoutNotification(timeoutKey);
-                } else {
-                    Slog.wtf(TAG, "Alarm triggered but should have been cleaned up already");
+                final long now = mElapsedRealtime.getAsLong();
+                if (now < mAlarm.deadline) {
+                    mAm.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                            mAlarm.deadline, mAlarm.intent);
+                    return;
                 }
+
+                mAlarm = null;
+                while (!mKeys.isEmpty() && mKeys.first().first <= now) {
+                    final Pair<Long, String> timeout = mKeys.pollFirst();
+                    expired.add(timeout);
+                    mDispatchedTimeouts.put(timeout.second, timeout);
+                }
+                updateAlarm();
+            }
+
+            for (Pair<Long, String> timeout : expired) {
+                mNm.timeoutNotification(timeout);
             }
         }
     };

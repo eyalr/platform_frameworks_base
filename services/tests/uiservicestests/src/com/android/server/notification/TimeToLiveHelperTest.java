@@ -19,9 +19,9 @@ import static com.android.server.notification.TimeToLiveHelper.EXTRA_KEY;
 import static com.google.common.truth.Truth.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
-import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 import android.annotation.SuppressLint;
@@ -31,15 +31,12 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Intent;
-import android.net.Uri;
-import android.os.SystemClock;
 import android.os.UserHandle;
 import android.service.notification.StatusBarNotification;
-import android.testing.TestableLooper;
+import android.util.Pair;
 import androidx.test.filters.SmallTest;
 import androidx.test.runner.AndroidJUnit4;
 import com.android.server.UiServiceTestCase;
-import com.android.server.pm.PackageManagerService;
 
 import org.junit.After;
 import org.junit.Before;
@@ -49,7 +46,6 @@ import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
-import org.mockito.quality.Strictness;
 
 @SmallTest
 @RunWith(AndroidJUnit4.class)
@@ -57,6 +53,7 @@ import org.mockito.quality.Strictness;
 public class TimeToLiveHelperTest extends UiServiceTestCase {
 
     TimeToLiveHelper mHelper;
+    private long mNow = 1;
     @Mock
     NotificationManagerPrivate mNm;
     @Mock
@@ -66,7 +63,7 @@ public class TimeToLiveHelperTest extends UiServiceTestCase {
     public void setUp() {
         MockitoAnnotations.initMocks(this);
         mContext.addMockSystemService(AlarmManager.class, mAm);
-        mHelper = new TimeToLiveHelper(mNm, mContext);
+        mHelper = new TimeToLiveHelper(mNm, mContext, () -> mNow);
     }
 
     @After
@@ -95,96 +92,108 @@ public class TimeToLiveHelperTest extends UiServiceTestCase {
         assertThat(mHelper.mKeys).hasSize(1);
     }
 
+    private Intent getAlarmIntent(long deadline) {
+        final ArgumentCaptor<PendingIntent> alarm = ArgumentCaptor.forClass(PendingIntent.class);
+        verify(mAm).setExactAndAllowWhileIdle(anyInt(), eq(deadline), alarm.capture());
+        return alarm.getValue().getIntent();
+    }
+
+    private void deliver(Intent intent, long time) {
+        mNow = time;
+        mHelper.mNotificationTimeoutReceiver.onReceive(mContext, intent);
+    }
+
     @Test
     public void testTimeoutExpires() {
-        NotificationRecord r = getRecord("testTimeoutExpires", 1);
+        NotificationRecord record = getRecord("testTimeoutExpires", 1);
+        mHelper.scheduleTimeoutLocked(record, mNow);
 
-        mHelper.scheduleTimeoutLocked(r, 1);
-        ArgumentCaptor<PendingIntent> captor = ArgumentCaptor.forClass(PendingIntent.class);
-        verify(mAm).setExactAndAllowWhileIdle(anyInt(), eq(2L), captor.capture());
+        deliver(getAlarmIntent(2), 2);
 
-        mHelper.mNotificationTimeoutReceiver.onReceive(mContext, captor.getValue().getIntent());
-
+        verify(mNm).timeoutNotification(Pair.create(2L, record.getKey()));
         assertThat(mHelper.mKeys).isEmpty();
     }
 
     @Test
-    public void testTimeoutExpiresButNotifEntryGone() {
-        NotificationRecord r = getRecord("testTimeoutExpires", 1);
+    public void testTimeoutExpires_drainsOverdueAndTiedEntries() {
+        NotificationRecord first = getRecord("first", 1);
+        NotificationRecord tied = getRecord("tied", 1);
+        NotificationRecord second = getRecord("second", 2);
+        NotificationRecord future = getRecord("future", 4);
+        mHelper.scheduleTimeoutLocked(first, mNow);
+        mHelper.scheduleTimeoutLocked(tied, mNow);
+        mHelper.scheduleTimeoutLocked(second, mNow);
+        mHelper.scheduleTimeoutLocked(future, mNow);
+        assertThat(mHelper.mKeys).hasSize(4);
 
-        mHelper.scheduleTimeoutLocked(r, 1);
-        ArgumentCaptor<PendingIntent> captor = ArgumentCaptor.forClass(PendingIntent.class);
-        verify(mAm).setExactAndAllowWhileIdle(anyInt(), eq(2L), captor.capture());
+        deliver(getAlarmIntent(2), 4);
 
-        mHelper.mKeys.clear();
-
-        mHelper.mNotificationTimeoutReceiver.onReceive(mContext, captor.getValue().getIntent());
-
-        verify(mNm, never()).timeoutNotification(anyString());
-    }
-
-    @Test
-    public void testTimeoutExpires_twoEntries() {
-        NotificationRecord first = getRecord("testTimeoutFirst", 1);
-        NotificationRecord later = getRecord("testTimeoutSecond", 2);
-
-        mHelper.scheduleTimeoutLocked(first, 1);
-        mHelper.scheduleTimeoutLocked(later, 1);
-
-        ArgumentCaptor<PendingIntent> captorSet = ArgumentCaptor.forClass(PendingIntent.class);
-        verify(mAm).setExactAndAllowWhileIdle(anyInt(), eq(2L), captorSet.capture());
-
-        ArgumentCaptor<PendingIntent> captorNewSet = ArgumentCaptor.forClass(PendingIntent.class);
-        mHelper.mNotificationTimeoutReceiver.onReceive(mContext, captorSet.getValue().getIntent());
-
+        verify(mNm).timeoutNotification(Pair.create(2L, first.getKey()));
+        verify(mNm).timeoutNotification(Pair.create(2L, tied.getKey()));
+        verify(mNm).timeoutNotification(Pair.create(3L, second.getKey()));
+        verify(mNm, never()).timeoutNotification(Pair.create(5L, future.getKey()));
+        verify(mAm, never()).setExactAndAllowWhileIdle(anyInt(), eq(3L), any());
         assertThat(mHelper.mKeys).hasSize(1);
-        verify(mAm).setExactAndAllowWhileIdle(anyInt(), eq(3L), captorNewSet.capture());
-        assertThat(captorSet.getValue().getIntent().getStringExtra(EXTRA_KEY))
-                .isEqualTo(first.getKey());
-    }
 
-    @Test
-    public void testTimeoutExpires_notifAlreadyCanceled() {
-        NotificationRecord r = getRecord("testTimeoutExpires", 1);
-
-        mHelper.scheduleTimeoutLocked(r, 1);
-        mHelper.cancelScheduledTimeoutLocked(r);
-
-        Intent intent = new Intent("com.android.server.notification.TimeToLiveHelper")
-                .setPackage(PackageManagerService.PLATFORM_PACKAGE_NAME)
-                .setData(new Uri.Builder()
-                        .scheme("timeout")
-                        .appendPath(r.getKey())
-                        .build())
-                .putExtra(EXTRA_KEY, r.getKey())
-                .addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
-
-        mHelper.mNotificationTimeoutReceiver.onReceive(mContext, intent);
-
+        deliver(getAlarmIntent(5), 5);
+        verify(mNm).timeoutNotification(Pair.create(5L, future.getKey()));
         assertThat(mHelper.mKeys).isEmpty();
     }
 
     @Test
-    public void testTimeoutExpires_laterNotifAlreadyCanceled() {
-        NotificationRecord r = getRecord("testTimeoutExpires", 1);
-        NotificationRecord r2 = getRecord("testTimeoutExpires", 2);
+    public void testTimeoutIgnoresCanceledAlarmWhenAnotherKeyIsPending() {
+        NotificationRecord canceled = getRecord("canceled", 1);
+        NotificationRecord current = getRecord("current", 2);
+        mHelper.scheduleTimeoutLocked(canceled, mNow);
+        Intent stale = getAlarmIntent(2);
+        mHelper.scheduleTimeoutLocked(current, mNow);
+        mHelper.cancelScheduledTimeoutLocked(canceled);
 
-        mHelper.scheduleTimeoutLocked(r, 1);
-        mHelper.scheduleTimeoutLocked(r2, 2);
-        mHelper.cancelScheduledTimeoutLocked(r2);
+        deliver(stale, 2);
 
-        Intent intent = new Intent("com.android.server.notification.TimeToLiveHelper")
-                .setPackage(PackageManagerService.PLATFORM_PACKAGE_NAME)
-                .setData(new Uri.Builder()
-                        .scheme("timeout")
-                        .appendPath(r2.getKey())
-                        .build())
-                .putExtra(EXTRA_KEY, r2.getKey())
-                .addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
+        verify(mNm, never()).timeoutNotification(any());
+        assertThat(mHelper.mKeys).hasSize(1);
+        deliver(getAlarmIntent(3), 3);
+        verify(mNm).timeoutNotification(Pair.create(3L, current.getKey()));
+    }
 
-        mHelper.mNotificationTimeoutReceiver.onReceive(mContext, intent);
+    @Test
+    public void testTimeoutIgnoresOldAlarmAfterSameKeyExtension() {
+        NotificationRecord original = getRecord("same", 1);
+        NotificationRecord updated = getRecord("same", 3);
+        mHelper.scheduleTimeoutLocked(original, mNow);
+        Intent stale = getAlarmIntent(2);
+        mHelper.scheduleTimeoutLocked(updated, mNow);
 
-        assertThat(mHelper.mKeys).isEmpty();
+        deliver(stale, 2);
+
+        verify(mNm, never()).timeoutNotification(any());
+        assertThat(mHelper.mKeys).hasSize(1);
+        deliver(getAlarmIntent(4), 4);
+        verify(mNm).timeoutNotification(Pair.create(4L, updated.getKey()));
+    }
+
+    @Test
+    public void testDispatchedTimeoutInvalidatedByReplacementOrCancelBeforeWorkerRuns() {
+        NotificationRecord replaced = getRecord("replaced", 1);
+        NotificationRecord canceled = getRecord("canceled", 1);
+        NotificationRecord unchanged = getRecord("unchanged", 1);
+        mHelper.scheduleTimeoutLocked(replaced, mNow);
+        mHelper.scheduleTimeoutLocked(canceled, mNow);
+        mHelper.scheduleTimeoutLocked(unchanged, mNow);
+        deliver(getAlarmIntent(2), 2);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Pair<Long, String>> expired = ArgumentCaptor.forClass(Pair.class);
+        verify(mNm, times(3)).timeoutNotification(expired.capture());
+        mHelper.scheduleTimeoutLocked(replaced, mNow);
+        mHelper.cancelScheduledTimeoutLocked(canceled);
+
+        for (Pair<Long, String> timeout : expired.getAllValues()) {
+            assertThat(mHelper.claimTimeout(timeout)).isEqualTo(timeout.second.equals(
+                    unchanged.getKey()));
+            assertThat(mHelper.claimTimeout(timeout)).isFalse();
+        }
     }
 
     @Test

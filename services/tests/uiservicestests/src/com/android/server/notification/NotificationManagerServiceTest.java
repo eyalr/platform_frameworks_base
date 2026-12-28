@@ -8778,7 +8778,20 @@ public class NotificationManagerServiceTest extends UiServiceTestCase {
     }
 
     private void simulateNotificationTimeout(String notificationKey) {
-        mService.mNotificationManagerPrivate.timeoutNotification(notificationKey);
+        scheduleNotificationTimeout(notificationKey, 0L);
+        final ArgumentCaptor<PendingIntent> alarm = ArgumentCaptor.forClass(PendingIntent.class);
+        verify(mAlarmManager).setExactAndAllowWhileIdle(
+                eq(AlarmManager.ELAPSED_REALTIME_WAKEUP), eq(1L), alarm.capture());
+        mService.mTtlHelper.mNotificationTimeoutReceiver.onReceive(mContext,
+                alarm.getValue().getIntent());
+    }
+
+    private void scheduleNotificationTimeout(String notificationKey, long startTime) {
+        final NotificationRecord timed = mock(NotificationRecord.class);
+        when(timed.getKey()).thenReturn(notificationKey);
+        when(timed.getNotification()).thenReturn(new Notification.Builder(mContext, "id")
+                .setTimeoutAfter(1L).build());
+        mService.mTtlHelper.scheduleTimeoutLocked(timed, startTime);
     }
 
     @Test
@@ -8794,6 +8807,19 @@ public class NotificationManagerServiceTest extends UiServiceTestCase {
         StatusBarNotification[] notifsAfter = mBinderService.getActiveNotifications(mPkg);
         assertThat(notifsAfter.length).isEqualTo(0);
         assertThat(mService.getNotificationRecord(notif.getKey())).isNull();
+    }
+
+    @Test
+    public void testTimeout_ReplacementInvalidatesQueuedCancellation() throws Exception {
+        final NotificationRecord notif = generateNotificationRecord(
+                mTestNotificationChannel, 1, null, false);
+        mService.addNotification(notif);
+
+        simulateNotificationTimeout(notif.getKey());
+        scheduleNotificationTimeout(notif.getKey(), SystemClock.elapsedRealtime() + 60_000L);
+        waitForIdle();
+
+        assertThat(mService.getNotificationRecord(notif.getKey())).isSameInstanceAs(notif);
     }
 
     @Test

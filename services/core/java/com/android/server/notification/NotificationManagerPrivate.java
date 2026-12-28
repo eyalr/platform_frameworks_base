@@ -18,6 +18,7 @@ package com.android.server.notification;
 
 import android.annotation.Nullable;
 import android.annotation.UserIdInt;
+import android.util.Pair;
 
 import java.util.List;
 import java.util.Map;
@@ -30,7 +31,7 @@ interface NotificationManagerPrivate {
     @Nullable
     NotificationRecord getNotificationByKey(String key);
 
-    void timeoutNotification(String key);
+    void timeoutNotification(Pair<Long, String> timeout);
 
     void triggerPolicyFileWrite();
 
