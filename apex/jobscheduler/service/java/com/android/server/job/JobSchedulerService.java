@@ -3626,6 +3626,41 @@ public class JobSchedulerService extends com.android.server.SystemService
         }
     }
 
+    private record NetworkActiveReadyJob(JobStatus job, BooleanSupplier canUseActiveNetworkLocked) {}
+
+    /** Checks a ready job offered by the connectivity controller on the scheduler handler. */
+    public void onNetworkActiveReadyJob(@NonNull JobStatus job,
+            @NonNull BooleanSupplier canUseActiveNetworkLocked) {
+        mHandler.obtainMessage(MSG_CHECK_INDIVIDUAL_JOB,
+                new NetworkActiveReadyJob(job, canUseActiveNetworkLocked)).sendToTarget();
+    }
+
+    @GuardedBy("mLock")
+    private boolean canBatchStaleNetworkOfferLocked(JobStatus job) {
+        if (!Flags.batchConnectivityJobsPerNetwork()
+                || mConstants.CONN_TRANSPORT_BATCH_THRESHOLD.get(
+                        NetworkCapabilities.TRANSPORT_CELLULAR) <= 1
+                || !job.isConstraintSatisfied(JobStatus.CONSTRAINT_CONNECTIVITY)
+                || !job.hasDeadlineConstraint() || job.getJob().isPeriodic()
+                || job.getJob().isPrefetch() || job.getNumPreviousAttempts() != 0
+                || job.overrideState != JobStatus.OVERRIDE_NONE
+                || job.shouldTreatAsExpeditedJob() || job.shouldTreatAsUserInitiatedJob()
+                || job.getEffectivePriority() >= JobInfo.PRIORITY_HIGH
+                || (job.getFlags() & JobInfo.FLAG_WILL_BE_FOREGROUND) != 0
+                || job.getEffectiveStandbyBucket() == RESTRICTED_INDEX
+                || job.getEffectiveStandbyBucket() == EXEMPTED_INDEX
+                || getUidProcState(job.getSourceUid())
+                        <= ActivityManager.PROCESS_STATE_BOUND_FOREGROUND_SERVICE) {
+            return false;
+        }
+        final long nowElapsed = sElapsedRealtimeClock.millis();
+        final long maxDelay = mConstants.CONN_MAX_CONNECTIVITY_JOB_BATCH_DELAY_MS;
+        final long firstBatched = job.getFirstForceBatchedTimeElapsed();
+        return job.getLatestRunTimeElapsed() - nowElapsed > maxDelay / 2
+                && (firstBatched == 0 || nowElapsed - firstBatched < maxDelay)
+                && mTimeController.hasPendingDeadlineAlarmLocked(job, nowElapsed);
+    }
+
     /**
      * Checks an opportunistic job offer while the controller's activity signal still applies.
      * The validator is called on the scheduler handler under the scheduler lock.
@@ -3681,9 +3716,22 @@ public class JobSchedulerService extends com.android.server.SystemService
                 }
                 switch (message.what) {
                     case MSG_CHECK_INDIVIDUAL_JOB: {
-                        JobStatus js = (JobStatus) message.obj;
+                        final NetworkActiveReadyJob offer =
+                                message.obj instanceof NetworkActiveReadyJob activity
+                                        ? activity : null;
+                        final JobStatus js = offer == null ? (JobStatus) message.obj : offer.job();
                         if (js != null) {
                             if (isReadyToBeExecutedLocked(js)) {
+                                if (offer != null
+                                        && !offer.canUseActiveNetworkLocked().getAsBoolean()
+                                        && canBatchStaleNetworkOfferLocked(js)) {
+                                    // A route can change without a constraint notification.
+                                    // Let regular batching consider the job on its current route.
+                                    final ArraySet<JobStatus> changed = new ArraySet<>(1);
+                                    changed.add(js);
+                                    onControllerStateChanged(changed);
+                                    break;
+                                }
                                 queueJobForExecutionLocked(js);
                             }
                             mChangedJobList.remove(js);

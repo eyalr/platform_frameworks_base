@@ -30,6 +30,7 @@ import android.util.Slog;
 import android.util.TimeUtils;
 import android.util.proto.ProtoOutputStream;
 
+import com.android.internal.annotations.GuardedBy;
 import com.android.internal.annotations.VisibleForTesting;
 import com.android.modules.expresslog.Counter;
 import com.android.server.AppSchedulingModuleThread;
@@ -760,5 +761,15 @@ public final class TimeController extends StateController {
 
         proto.end(mToken);
         proto.end(token);
+    }
+
+    /** Returns whether this job owns a currently pending deadline alarm. */
+    @GuardedBy("mLock")
+    public boolean hasPendingDeadlineAlarmLocked(JobStatus job, long nowElapsed) {
+        return job == mNextDeadlineJob
+                && mNextJobExpiredElapsedMillis == job.getLatestRunTimeElapsed()
+                && mNextJobExpiredElapsedMillis > nowElapsed
+                && !job.isConstraintSatisfied(JobStatus.CONSTRAINT_DEADLINE)
+                && mTrackedJobs.contains(job);
     }
 }

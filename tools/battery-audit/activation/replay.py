@@ -26,7 +26,10 @@ def connectivity(name, source):
         "private final NetworkCallback mDefaultNetworkCallback = new NetworkCallback()",
     ]
     optional = [
+        "public boolean isNetworkInStateForJobRunLocked(@NonNull JobStatus jobStatus)",
         "private boolean isNetworkInStateForJobRunLocked(@NonNull Network network,",
+        "private boolean usesActiveNetworkLocked(",
+        "private boolean canDispatchReadyJobOnActiveNetworkLocked(",
         "private boolean isFreshNetworkActivationLocked(",
         "private static boolean isWaitingForElapsedTimingDelay(",
         "private boolean canDispatchJobOnActiveNetwork(",
@@ -67,8 +70,18 @@ def main():
     parser.add_argument("prior", type=Path, help="prior battery branch frameworks/base tree")
     parser.add_argument("updated", type=Path, help="updated battery branch frameworks/base tree")
     parser.add_argument("--cpu", action="store_true", help="also run thread CPU samples")
+    parser.add_argument("--ready-handoff", action="store_true",
+                        help="run the ready-job dispatch handoff replay")
     inputs = parser.parse_args()
     template = (HERE / "ActivationReplay.java.in").read_text()
+    if inputs.ready_handoff:
+        scenarios = HERE.parent / "jobcoalesce" / "ReadyDispatch.java.in"
+        template = template.replace("public static void main(", "public static void elapsedMain(")
+        template = template.rstrip()[:-1] + scenarios.read_text() + "\n}\n"
+        source = (inputs.updated / SERVICE / "JobSchedulerService.java").read_text()
+        start = source.index("                final boolean shouldForceBatchJob;")
+        end = source.index("                // If connectivity job batching isn't enabled", start)
+        template = template.replace("/* FORCE BATCH DECISION */", source[start:end])
     for tree in (inputs.upstream, inputs.prior, inputs.updated):
         if not re.search(r"updateAlarmWithListenerLocked\(DELAY_TAG,\s*"
                          r"AlarmManager\.ELAPSED_REALTIME,", (tree / TIME).read_text()):
@@ -77,11 +90,25 @@ def main():
                             in [("Upstream", inputs.upstream), ("Prior", inputs.prior),
                                 ("Updated", inputs.updated)])
     service = (inputs.updated / SERVICE / "JobSchedulerService.java").read_text()
-    service_methods = "\n".join(member(service, signature) for signature in [
+    service_signatures = [
         "public void onNetworkActiveJob(",
         "private void queueJobForExecutionLocked(",
         "boolean isReadyToBeExecutedLocked(JobStatus job, boolean rejectActive)",
-    ])
+    ]
+    if "public void onNetworkActiveReadyJob(" in service:
+        service_signatures.append("public void onNetworkActiveReadyJob(")
+        service_signatures.append("private boolean canBatchStaleNetworkOfferLocked(")
+    def extract_individual_case(tree):
+        source = (tree / SERVICE / "JobSchedulerService.java").read_text()
+        return re.search(r"(?ms)^ +case MSG_CHECK_INDIVIDUAL_JOB:.*?^ +\} break;",
+                         source).group()
+
+    individual_release = "public void onRunJobNow(JobStatus jobStatus)"
+    service_signatures.append(individual_release)
+    service_methods = "\n".join(member(service, signature) for signature in service_signatures)
+    for tree in (inputs.upstream, inputs.prior):
+        baseline = (tree / SERVICE / "JobSchedulerService.java").read_text()
+        assert member(baseline, individual_release) == member(service, individual_release)
     time = (inputs.updated / TIME).read_text()
     time_signatures = [
         "public void evaluateStateLocked(JobStatus job)",
@@ -92,7 +119,8 @@ def main():
         "private boolean canStopTrackingJobLocked(",
     ]
     for signature in ["private boolean removeTrackedJobLocked(",
-                      "private void onTrackedJobRemovedLocked("]:
+                      "private void onTrackedJobRemovedLocked(",
+                      "public boolean hasPendingDeadlineAlarmLocked("]:
         if signature in time:
             time_signatures.append(signature)
     time_methods = "\n".join(member(time, signature) for signature in time_signatures)
@@ -101,6 +129,12 @@ def main():
         source_file = out / "ActivationReplay.java"
         source_file.write_text(template.replace("/* CONTROLLERS */", controllers)
                                .replace("/* SERVICE METHODS */", service_methods)
+                               .replace("/* UPSTREAM INDIVIDUAL JOB CASE */",
+                                        extract_individual_case(inputs.upstream))
+                               .replace("/* PRIOR INDIVIDUAL JOB CASE */",
+                                        extract_individual_case(inputs.prior))
+                               .replace("/* UPDATED INDIVIDUAL JOB CASE */",
+                                        extract_individual_case(inputs.updated))
                                .replace("/* TIME METHODS */", time_methods))
         subprocess.run(["javac", "-d", tmp, str(source_file)], check=True)
         subprocess.run(["java", "-Xbatch", "-XX:-TieredCompilation", "-cp", tmp,

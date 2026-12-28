@@ -1,7 +1,7 @@
 1818bfe9d8b0815b0b30dc166044f2eade9b9cfe  apex/jobscheduler/service/java/com/android/server/alarm/AlarmDeliveryWindow.java
 bc423ba4529d7faa746857a6786061f895e7dede  apex/jobscheduler/service/java/com/android/server/alarm/AlarmManagerService.java
-33a5d6e136515e4b361f6399b655572c3662463c  apex/jobscheduler/service/java/com/android/server/job/JobSchedulerService.java
-0f1a966f33e24ef7ca3686a3a9d611f69c0a4f56  apex/jobscheduler/service/java/com/android/server/job/controllers/ConnectivityController.java
-8ec93efb79c21d401d9fb59a62b6be5d6d284ca7  apex/jobscheduler/service/java/com/android/server/job/controllers/TimeController.java
-0a02f89c997567a9858d47ecccc45195385cc3c3  services/tests/mockingservicestests/src/com/android/server/job/controllers/ConnectivityControllerTest.java
+d37868df80f7d40dca19d72b660224c416d87b24  apex/jobscheduler/service/java/com/android/server/job/JobSchedulerService.java
+a3c5a7a0cfc472b182d84992ab93676db19b3126  apex/jobscheduler/service/java/com/android/server/job/controllers/ConnectivityController.java
+e4ed6164af7ed1648c061f43cd332d121cf8ae84  apex/jobscheduler/service/java/com/android/server/job/controllers/TimeController.java
+e93904c097ad7fab02faf48457be17213f353c68  services/tests/mockingservicestests/src/com/android/server/job/controllers/ConnectivityControllerTest.java
 df19144be89608cf0b0ee701b4638c60b5ec28e9  services/tests/mockingservicestests/src/com/android/server/job/controllers/TimeControllerTest.java

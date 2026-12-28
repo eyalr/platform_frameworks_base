@@ -1,0 +1,247 @@
+    record Controls(String scenario, int count, boolean viaVpn, Network firstDefault) {}
+    record ResultTrace(int offered, int assignments, int fallback, int earlyJobs, int earlyCell,
+            int complete, int coldCell, long extraCellMs, long firstCompletionMs,
+            int deadlineDeliveries) {}
+
+    static final long HARD_DEADLINE = SIGNAL + MAX_WAIT;
+
+    static boolean forceBatch(JobStatus job, Service service) {
+        final Controller mConnectivityController = service.controller;
+        final ServiceConstants mConstants = service.mConstants, mPrefetchController = mConstants;
+        /* FORCE BATCH DECISION */
+        return shouldForceBatchJob;
+    }
+
+    static long getMaxBatchDelayMs(JobStatus job) { return MAX_WAIT; }
+
+    static ResultTrace readyDispatch(Controls controls, int variant, long tail) {
+        Controller controller = controller(variant);
+        for (CachedNetworkMetadata metadata : controller.mAvailableNetworks.values()) {
+            metadata.capabilitiesFirstAcquiredTimeElapsed = SIGNAL - 60_000;
+        }
+        Service service = controller.mService;
+        service.radio = new Radio(tail);
+        String scenario = controls.scenario;
+        Network original = controls.firstDefault;
+        List<JobStatus> jobs = new ArrayList<>();
+        for (int i = 0; i < controls.count; i++) {
+            JobStatus job = new JobStatus();
+            job.delay = true;
+            job.network = controls.viaVpn ? VPN : original;
+            if (!scenario.equals("sparse_no_deadline")) job.latest = HARD_DEADLINE;
+            if (scenario.equals("retry")) job.attempts = 1;
+            if (scenario.equals("deadline")) job.latest = SIGNAL + 100;
+            if (scenario.equals("near_deadline")) job.latest = SIGNAL + 5_000;
+            if (scenario.equals("zero_deadline")) job.latest = SIGNAL;
+            if (scenario.equals("expedited")) job.expedited = true;
+            if (scenario.equals("user_initiated")) job.userInitiated = true;
+            if (scenario.equals("prefetch")) job.prefetch = true;
+            if (scenario.equals("restricted_bucket")) job.restrictedBucket = true;
+            if (scenario.equals("periodic")) job.periodic = true;
+            if (scenario.equals("high_priority")) job.priority = JobInfo.PRIORITY_HIGH;
+            jobs.add(job);
+            // Each singleton represents a distinct UID in the production reverse traversal.
+            var uidJobs = new ArraySet<JobStatus>();
+            uidJobs.add(job);
+            controller.mTrackedJobs.add(uidJobs);
+            service.mJobs.add(job);
+        }
+        JobStatus first = jobs.get(0);
+        if (first.hasDeadlineConstraint() && !scenario.equals("unarmed_deadline")) {
+            service.time.mTrackedJobs.add(first);
+            service.time.mNextDeadlineJob = first;
+            service.time.mNextJobExpiredElapsedMillis = first.latest;
+        }
+        if (controls.viaVpn) changeVpnUnderlay(controller, original);
+        if (scenario.equals("flag_off")) Flags.enabled = false;
+        controller.signal(original);
+        controller.drainController();
+
+        // Default and UID callbacks already queued on the shared looper can run here.
+        sElapsedRealtimeClock.now = SIGNAL + 100;
+        if (List.of("cold_handoff", "warm_live", "warm_signal", "split_uids",
+                "vpn_underlay_changed", "default_only", "deadline", "retry",
+                "pending_other_job", "deadline_only", "sparse_no_deadline", "expedited",
+                "user_initiated", "prefetch", "periodic", "restricted_bucket", "foreground",
+                "high_priority", "unarmed_deadline", "near_deadline", "zero_deadline",
+                "threshold_disabled", "flag_toggled").contains(scenario)) {
+            controller.setDefault(CELL);
+            if (controls.viaVpn) changeVpnUnderlay(controller, CELL);
+            else if (!scenario.equals("default_only")) first.network = CELL;
+            if (scenario.equals("warm_live")) controller.mConnManager.warmNow.add(CELL);
+            if (scenario.equals("warm_signal")) controller.signal(CELL);
+        }
+        switch (scenario) {
+            case "non_default" -> first.network = CELL;
+            case "reused_id" -> {
+                controller.mAvailableNetworks.remove(original);
+                controller.available(original);
+                controller.mConnManager.warmNow.remove(original);
+            }
+            case "unavailable" -> {
+                controller.mAvailableNetworks.remove(original);
+                controller.setDefault(null);
+                first.connected = false;
+            }
+            case "cancelled", "replaced" -> service.mJobs.remove(first);
+            case "user_stopped" -> first.userStarted = false;
+            case "backup" -> service.mBackingUpUids.put(first.getSourceUid(), true);
+            case "component" -> first.component = false;
+            case "restricted" -> first.allowed = false;
+            case "became_unready" -> first.idle = false;
+            case "flag_toggled" -> Flags.enabled = false;
+            case "threshold_disabled" -> service.mConstants.CONN_TRANSPORT_BATCH_THRESHOLD.clear();
+            case "foreground" -> service.uidProcState =
+                    ActivityManager.PROCESS_STATE_BOUND_FOREGROUND_SERVICE;
+            case "explicit_release" -> {
+                first.network = CELL;
+                controller.setDefault(CELL);
+                service.onRunJobNow(first);
+            }
+            default -> { }
+        }
+
+        boolean deferred = List.of("cold_handoff", "split_uids", "deadline_only",
+                "pending_other_job", "explicit_release").contains(scenario);
+        boolean blocked = List.of("flag_off", "unavailable", "cancelled", "replaced", "user_stopped",
+                "backup", "component", "restricted", "became_unready").contains(scenario);
+        service.drain();
+        if (scenario.equals("warm_signal")) {
+            controller.drainController();
+            service.drain();
+        }
+
+        int early = service.dispatchOrder.size();
+        int expected = blocked ? 0 : controls.count - (deferred && variant >= 2
+                && !scenario.equals("explicit_release") ? 1 : 0);
+        require(early == expected, scenario + " early starts " + early + " expected " + expected);
+        int offered = service.offers;
+        int assignments = service.assignments;
+        int fallback = service.changedEvents;
+        int earlyCell = 0;
+        for (Network route : service.dispatchRoutes) {
+            if (CELL.equals(route) || (VPN.equals(route) && scenario.equals("vpn_underlay_changed"))) {
+                earlyCell++;
+            }
+        }
+        require(fallback == (deferred && variant >= 2 ? 1 : 0),
+                scenario + " changed-job fallback");
+        if (scenario.equals("warm_multi_uid")) {
+            require(service.dispatchOrder.equals(List.of(jobs.get(2), jobs.get(1), first)),
+                    "preserve individual message ordering");
+            require(assignments == controls.count, "preserve per-offer assignment");
+        }
+
+        if (variant >= 2 && deferred && !scenario.equals("explicit_release")) {
+            require(service.mChangedJobList.remove(first) && forceBatch(first, service),
+                    "regular policy must hold this cold singleton after rejecting stale activity");
+        }
+        if (scenario.equals("sparse_no_deadline")) {
+            require(forceBatch(first, service) && !first.hasDeadlineConstraint(),
+                    "unrestricted fallback would batch without a guaranteed future trigger");
+            require(first.startedAt == SIGNAL + 100, "sparse singleton must still run immediately");
+        }
+        if (scenario.equals("pending_other_job")) {
+            // The qualifying independent job generates activity on the new default.
+            sElapsedRealtimeClock.now = SIGNAL + 200;
+            controller.signal(CELL);
+            controller.drainController();
+            service.drain();
+            require(first.startedAt <= SIGNAL + 200 && first.startedAt >= SIGNAL + 100,
+                    "pending same-network work must permit a fresh offer");
+        }
+        if (scenario.equals("replaced")) {
+            // A fresh job with the same identity from the caller's point of view is a new object.
+            var replacement = new JobStatus();
+            replacement.delay = true;
+            controller.track(replacement);
+            jobs.add(replacement);
+        }
+
+        Radio cellular = new Radio(tail);
+        if (original.equals(CELL) && !scenario.equals("reused_id")) {
+            cellular.external.add(new Window(SIGNAL, SIGNAL + 500));
+        }
+        if (scenario.startsWith("warm_") && original.equals(WIFI)) {
+            cellular.external.add(new Window(SIGNAL + 100, SIGNAL + 500));
+        }
+        if (scenario.equals("pending_other_job")) {
+            cellular.external.add(new Window(SIGNAL + 200, SIGNAL + 500));
+        }
+        for (int i = 0; i < service.dispatchRoutes.size(); i++) {
+            Network route = service.dispatchRoutes.get(i);
+            if (CELL.equals(route) || (VPN.equals(route) && scenario.equals("vpn_underlay_changed"))) {
+                sElapsedRealtimeClock.now = service.dispatchOrder.get(i).startedAt;
+                cellular.start(new JobStatus());
+            }
+        }
+        int deadlineDeliveries = 0;
+        if (scenario.equals("deadline_only")) {
+            if (first.startedAt < 0) {
+                sElapsedRealtimeClock.now = HARD_DEADLINE + 2_000;
+                require(service.time.evaluateDeadlineConstraint(first, sElapsedRealtimeClock.now),
+                        "deadline alarm must satisfy the deadline");
+                service.onRunJobNow(first);
+                service.drain();
+                cellular.start(new JobStatus());
+                deadlineDeliveries++;
+            }
+        } else {
+            sElapsedRealtimeClock.now = SIGNAL + LATE;
+            cellular.external.add(new Window(SIGNAL + LATE, SIGNAL + LATE + 2_000));
+        }
+        for (JobStatus job : jobs) {
+            if (!service.mJobs.contains(job) || job.startedAt >= 0) continue;
+            // Keep transfers equal across variants. An independently required later transfer
+            // supplies another warm opportunity after constraints become eligible again.
+            job.network = CELL;
+            job.allowed = job.userStarted = job.connected = job.component = job.idle = true;
+            service.mBackingUpUids.clear();
+            service.onRunJobNow(job);
+            service.drain();
+            require(job.startedAt == SIGNAL + LATE, "eligible job must eventually complete");
+            cellular.start(new JobStatus());
+        }
+        int completed = service.dispatchOrder.size();
+        require(completed == service.mJobs.size(), "completed traffic must match uncancelled work");
+        return new ResultTrace(offered, assignments, fallback, early, earlyCell, completed,
+                cellular.coldDispatches, cellular.additionalActiveMillis(),
+                first.startedAt < 0 ? -1 : first.startedAt - SIGNAL + first.duration,
+                deadlineDeliveries);
+    }
+
+    static void changeVpnUnderlay(Controller controller, Network network) {
+        controller.mAvailableNetworks.get(VPN).networkCapabilities.underlyingNetworks = List.of(network);
+    }
+
+    public static void main(String[] args) {
+        System.out.println("scenario,tail_ms,version,offers,assignment_calls,fallbacks,early_jobs,"
+                + "early_cellular_jobs,total_jobs,total_bytes,cold_cellular_dispatches,"
+                + "extra_cellular_active_ms,modeled_extra_mJ,first_completion_ms,deadline_deliveries");
+        for (String scenario : List.of("cold_handoff", "non_default", "warm_one", "warm_multi_uid",
+                "split_uids", "warm_live", "warm_signal", "default_only", "vpn",
+                "vpn_underlay_changed", "reused_id", "unavailable", "cancelled", "replaced",
+                "user_stopped", "backup", "component", "restricted", "became_unready", "flag_off",
+                "flag_toggled", "retry", "deadline", "pending_other_job", "explicit_release",
+                "deadline_only", "sparse_no_deadline", "expedited", "user_initiated", "prefetch",
+                "periodic", "restricted_bucket", "foreground", "high_priority", "unarmed_deadline",
+                "near_deadline", "zero_deadline", "threshold_disabled")) {
+            int count = List.of("warm_multi_uid", "split_uids").contains(scenario) ? 3 : 1;
+            Network original = List.of("warm_one", "warm_multi_uid", "vpn").contains(scenario)
+                    ? CELL : WIFI;
+            Controls controls = new Controls(scenario, count, scenario.startsWith("vpn"), original);
+            for (long tail : scenario.equals("cold_handoff") ? new long[]{2_000, 16_000}
+                    : new long[]{16_000}) {
+                for (int variant = 0; variant < 4; variant++) {
+                    ResultTrace r = readyDispatch(controls, variant, tail);
+                    System.out.printf(java.util.Locale.ROOT,
+                            "%s,%d,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%.2f,%d,%d%n",
+                            scenario, tail, List.of("upstream", "prior", "updated", "updated_opt_in")
+                                    .get(variant),
+                            r.offered, r.assignments, r.fallback, r.earlyJobs, r.earlyCell, r.complete,
+                            r.complete * 131072, r.coldCell, r.extraCellMs, r.extraCellMs * 0.180,
+                            r.firstCompletionMs, r.deadlineDeliveries);
+                }
+            }
+        }
+    }

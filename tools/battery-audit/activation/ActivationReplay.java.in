@@ -14,6 +14,10 @@ class ActivationReplay {
     @interface NonNull {}
     @interface Nullable {}
     static final int MSG_PROCESS_ACTIVE_NETWORK = 4;
+    static final int MSG_CHECK_INDIVIDUAL_JOB = 1, MSG_CHECK_JOB_GREEDY = 2;
+    static final int TRANSPORT_VPN = NetworkCapabilities.TRANSPORT_VPN,
+            TRANSPORT_CELLULAR = NetworkCapabilities.TRANSPORT_CELLULAR,
+            TRANSPORT_WIFI = NetworkCapabilities.TRANSPORT_WIFI;
     static final boolean DEBUG = false;
     static final String TAG = "ActivationReplay";
     static final long SIGNAL = 4_000_000, TTL = 10_000, MAX_WAIT = 31 * 60_000, LATE = 40_000;
@@ -21,7 +25,15 @@ class ActivationReplay {
     static final int CONSTRAINT_TIMING_DELAY = 1, CONSTRAINT_CONNECTIVITY = 2,
             CONSTRAINT_FLEXIBLE = 4;
     static final int RESTRICTED_INDEX = 5;
+    static final int EXEMPTED_INDEX = 6, ACTIVE_INDEX = 0;
     static final Tick sElapsedRealtimeClock = new Tick();
+    static final Tick sSystemClock = sElapsedRealtimeClock;
+    static final class ActivityManager {
+        static final int PROCESS_STATE_BOUND_FOREGROUND_SERVICE = 4;
+    }
+    static final class JobInfo {
+        static final int PRIORITY_HIGH = 400, FLAG_WILL_BE_FOREGROUND = 1;
+    }
     static class Tick {
         long now;
         long millis() { return now; }
@@ -31,6 +43,7 @@ class ActivationReplay {
         static boolean batchConnectivityJobsPerNetwork() { return enabled; }
     }
     static class Slog {
+        static void e(String tag, String text) {}
         static void wtf(String tag, String text) {}
         static void v(String tag, String text) {}
         static void d(String tag, String text) {}
@@ -46,11 +59,13 @@ class ActivationReplay {
         public void onLost(Network network) {}
     }
     static class NetworkCapabilities {
-        static final int TRANSPORT_VPN = 4;
-        final boolean vpn;
-        NetworkCapabilities(boolean vpn) { this.vpn = vpn; }
-        boolean hasTransport(int transport) { return transport == TRANSPORT_VPN && vpn; }
-        List<Network> getUnderlyingNetworks() { return List.of(CELL); }
+        static final int TRANSPORT_VPN = 4, TRANSPORT_CELLULAR = 0, TRANSPORT_WIFI = 1;
+        final int transport;
+        List<Network> underlyingNetworks = List.of(CELL);
+        NetworkCapabilities(int transport) { this.transport = transport; }
+        boolean hasTransport(int type) { return type == transport; }
+        int[] getTransportTypes() { return new int[]{transport}; }
+        List<Network> getUnderlyingNetworks() { return underlyingNetworks; }
     }
     static class CachedNetworkMetadata {
         long defaultNetworkActivationLastConfirmedTimeElapsed;
@@ -85,15 +100,18 @@ class ActivationReplay {
         }
     }
     static class JobStatus {
+        static final int CONSTRAINT_CONNECTIVITY = ActivationReplay.CONSTRAINT_CONNECTIVITY;
         static final int CONSTRAINT_DEADLINE = 8,
                 CONSTRAINT_TIMING_DELAY = ActivationReplay.CONSTRAINT_TIMING_DELAY;
+        static final int OVERRIDE_NONE = 0;
         Network network = CELL;
         long earliest = SIGNAL - 1, latest = Long.MAX_VALUE;
         long startedAt = -1, duration = 1_000;
         boolean delay, flexible = true, idle = true, quota = true, doze = true,
                 allowed = true, connected = true, userStarted = true, component = true,
-                periodic, prefetch, restrictedBucket, startDisabled, deadline, removedFromTimer;
-        int attempts;
+                periodic, prefetch, restrictedBucket, startDisabled, deadline, removedFromTimer,
+                expedited, userInitiated;
+        int attempts, overrideState = OVERRIDE_NONE, priority = 300, flags;
 
         boolean isReady() { return delay && flexible && otherConstraintsMet(); }
         boolean wouldBeReadyWithConstraint(int constraint) {
@@ -112,6 +130,12 @@ class ActivationReplay {
         }
         boolean isPeriodic() { return periodic; }
         boolean isPrefetch() { return prefetch; }
+        int getEffectivePriority() { return priority; }
+        int getFlags() { return flags; }
+        boolean shouldTreatAsExpeditedJob() { return expedited; }
+        boolean shouldTreatAsUserInitiatedJob() { return userInitiated; }
+        boolean hasConnectivityConstraint() { return true; }
+        long getFirstForceBatchedTimeElapsed() { return 0; }
         int getEffectiveStandbyBucket() { return restrictedBucket ? RESTRICTED_INDEX : 0; }
         JobStatus getService() { return this; }
         String getPackageName() { return "test.app"; }
@@ -178,6 +202,7 @@ class ActivationReplay {
         Network mSystemDefaultNetwork;
 
         void setDefault(Network network) { throw new AssertionError(); }
+        boolean isNetworkInStateForJobRunLocked(JobStatus job) { throw new AssertionError(); }
         void onNetworkActive() { throw new AssertionError(); }
         void handleWindow() { throw new AssertionError(); }
         void removeMessages(int what) { mHandler.queued = 0; }
@@ -187,7 +212,8 @@ class ActivationReplay {
         }
         void available(Network network) {
             var metadata = new CachedNetworkMetadata();
-            metadata.networkCapabilities = new NetworkCapabilities(network.equals(VPN));
+            metadata.networkCapabilities = new NetworkCapabilities(network.equals(VPN) ? TRANSPORT_VPN
+                    : network.equals(WIFI) ? TRANSPORT_WIFI : TRANSPORT_CELLULAR);
             mAvailableNetworks.put(network, metadata);
         }
         void track(JobStatus job) {
@@ -232,10 +258,25 @@ class ActivationReplay {
         /* TIME METHODS */
     }
 
+    static class ServiceConstants {
+        long CONN_MAX_CONNECTIVITY_JOB_BATCH_DELAY_MS = MAX_WAIT;
+        int MIN_READY_NON_ACTIVE_JOBS_COUNT = 3;
+        long PREFETCH_FORCE_BATCH_RELAX_THRESHOLD_MS = 15 * 60_000;
+        final Map<Integer, Integer> CONN_TRANSPORT_BATCH_THRESHOLD =
+                new HashMap<>(Map.of(TRANSPORT_CELLULAR, 3)) {
+                    @Override
+                    public Integer get(Object transport) { return getOrDefault(transport, 0); }
+                };
+        long getNextEstimatedLaunchTimeLocked(JobStatus job) { return Long.MAX_VALUE; }
+    }
+
     static class Service {
         final Controller controller;
         final Object mLock;
         final TimeController time = new TimeController(this);
+        final TimeController mTimeController = time;
+        final ServiceConstants mConstants = new ServiceConstants();
+        int uidProcState = ActivityManager.PROCESS_STATE_BOUND_FOREGROUND_SERVICE + 1;
         final Service mJobPackageTracker = this, mConcurrencyManager = this;
         final Map<Integer, Boolean> mBackingUpUids = new HashMap<>() {
             @Override
@@ -250,9 +291,50 @@ class ActivationReplay {
         Runnable postEvaluate;
         boolean mReadyToRock = true;
         int offers, changedEvents, timeEvaluations, delayCallbacks, delayWakeups;
+        int assignments;
+        final List<JobStatus> dispatchOrder = new ArrayList<>();
+        final List<Network> dispatchRoutes = new ArrayList<>();
+
+        record NetworkActiveReadyJob(JobStatus job, BooleanSupplier canUseActiveNetworkLocked) {}
+
+        final class Message {
+            final int what;
+            final Object obj;
+
+            Message(int what, Object obj) {
+                this.what = what;
+                this.obj = obj;
+            }
+
+            void sendToTarget() {
+                mHandler.post(() -> handleIndividualCheck(this));
+            }
+        }
 
         class HostHandler {
             void post(Runnable runner) { offers++; scheduler.add(runner); }
+            Message obtainMessage(int what, Object obj) { return new Message(what, obj); }
+            Message obtainMessage(int what) { return obtainMessage(what, null); }
+        }
+
+        void handleIndividualCheck(Message message) {
+            synchronized (mLock) {
+                if (!mReadyToRock) return;
+                if (controller instanceof Upstream) {
+                    switch (message.what) {
+                        /* UPSTREAM INDIVIDUAL JOB CASE */
+                    }
+                } else if (controller instanceof Prior) {
+                    switch (message.what) {
+                        /* PRIOR INDIVIDUAL JOB CASE */
+                    }
+                } else {
+                    switch (message.what) {
+                        /* UPDATED INDIVIDUAL JOB CASE */
+                    }
+                }
+                maybeRunPendingJobsLocked();
+            }
         }
         static class Jobs extends HashSet<JobStatus> {
             boolean containsJob(JobStatus job) { return contains(job); }
@@ -261,20 +343,18 @@ class ActivationReplay {
             boolean isAppStartModeDisabled(int uid, String pkg) { return uid == 10002; }
         }
         Service(Controller controller) { this.controller = controller; mLock = controller.mLock; }
-        void onRunJobNow(JobStatus job) {
-            mHandler.post(() -> {
-                if (isReadyToBeExecutedLocked(job, true)) {
-                    queueJobForExecutionLocked(job);
-                    maybeRunPendingJobsLocked();
-                }
-            });
-        }
+        int getUidProcState(int uid) { return uidProcState; }
         void onControllerStateChanged(ArraySet<JobStatus> changed) {
             changedEvents++;
             mChangedJobList.addAll(changed);
         }
         void maybeRunPendingJobsLocked() {
-            for (JobStatus job : mPendingJobQueue) radio.start(job);
+            assignments++;
+            for (JobStatus job : mPendingJobQueue) {
+                dispatchOrder.add(job);
+                dispatchRoutes.add(job.network);
+                radio.start(job);
+            }
             mPendingJobQueue.clear();
         }
         boolean evaluateControllerStatesLocked(JobStatus job) {

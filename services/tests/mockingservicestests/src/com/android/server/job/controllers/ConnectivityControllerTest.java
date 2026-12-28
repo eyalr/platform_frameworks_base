@@ -1963,6 +1963,41 @@ public class ConnectivityControllerTest {
     }
 
     @Test
+    public void testReadyNetworkOfferRechecksJobRouteBeforeDispatch() {
+        mSetFlagsRule.enableFlags(FLAG_BATCH_CONNECTIVITY_JOBS_PER_NETWORK);
+        final ActivationFixture fixture = new ActivationFixture();
+        final long now = JobSchedulerService.sElapsedRealtimeClock.millis();
+        final JobStatus job = fixture.track(createJob(1), fixture.wifi, now, now + 3_600_000);
+        job.setTimingDelayConstraintSatisfied(now, true);
+        fixture.setVpnUnderlays(List.of(fixture.wifi, fixture.cellular));
+        final JobStatus vpn = fixture.track(createJob(2), fixture.vpn, now, now + 3_600_000);
+        vpn.setTimingDelayConstraintSatisfied(now, true);
+
+        fixture.defaultNetwork.getValue().onAvailable(fixture.wifi);
+        fixture.activity.getValue().onNetworkActive();
+        waitForNonDelayedMessagesProcessed();
+
+        final ArgumentCaptor<BooleanSupplier> validation =
+                ArgumentCaptor.forClass(BooleanSupplier.class);
+        verify(mService).onNetworkActiveReadyJob(eq(job), validation.capture());
+        verify(mService).onRunJobNow(vpn);
+        verify(mService, never()).onNetworkActiveReadyJob(eq(vpn), any());
+        synchronized (fixture.controller.mLock) {
+            assertTrue(validation.getValue().getAsBoolean());
+            fixture.defaultNetwork.getValue().onAvailable(fixture.cellular);
+            // Other UIDs can still use the original warm network.
+            assertTrue(validation.getValue().getAsBoolean());
+            job.network = fixture.cellular;
+            assertFalse(validation.getValue().getAsBoolean());
+            fixture.activity.getValue().onNetworkActive();
+            assertTrue(validation.getValue().getAsBoolean());
+            mSetFlagsRule.disableFlags(FLAG_BATCH_CONNECTIVITY_JOBS_PER_NETWORK);
+            assertTrue(validation.getValue().getAsBoolean());
+        }
+        waitForNonDelayedMessagesProcessed();
+    }
+
+    @Test
     public void testFreshNetworkActivityOffersElapsedUnblockedTimingDelay() {
         mSetFlagsRule.enableFlags(FLAG_BATCH_CONNECTIVITY_JOBS_PER_NETWORK);
         final ActivationFixture fixture = new ActivationFixture();
@@ -2070,6 +2105,8 @@ public class ConnectivityControllerTest {
     }
 
     private final class ActivationFixture {
+        final ArgumentCaptor<NetworkCallback> allNetworks =
+                ArgumentCaptor.forClass(NetworkCallback.class);
         final ArgumentCaptor<NetworkCallback> defaultNetwork =
                 ArgumentCaptor.forClass(NetworkCallback.class);
         final ArgumentCaptor<OnNetworkActiveListener> activity =
@@ -2080,8 +2117,6 @@ public class ConnectivityControllerTest {
         final ConnectivityController controller;
 
         ActivationFixture() {
-            final ArgumentCaptor<NetworkCallback> allNetworks =
-                    ArgumentCaptor.forClass(NetworkCallback.class);
             doNothing().when(mConnManager).registerNetworkCallback(any(), allNetworks.capture());
             doNothing().when(mConnManager).registerSystemDefaultNetworkCallback(
                     defaultNetwork.capture(), any());
@@ -2092,9 +2127,12 @@ public class ConnectivityControllerTest {
                     createCapabilitiesBuilder().addTransportType(TRANSPORT_CELLULAR).build());
             allNetworks.getValue().onCapabilitiesChanged(wifi,
                     createCapabilitiesBuilder().addTransportType(TRANSPORT_WIFI).build());
+            setVpnUnderlays(List.of(cellular));
+        }
+
+        void setVpnUnderlays(List<Network> underlays) {
             allNetworks.getValue().onCapabilitiesChanged(vpn, createCapabilitiesBuilder()
-                    .addTransportType(TRANSPORT_VPN).setUnderlyingNetworks(List.of(cellular))
-                    .build());
+                    .addTransportType(TRANSPORT_VPN).setUnderlyingNetworks(underlays).build());
         }
 
         void setOpportunisticChecks(boolean enabled) {
@@ -2103,9 +2141,13 @@ public class ConnectivityControllerTest {
         }
 
         JobStatus track(JobInfo.Builder builder, Network network, long earliest) {
+            return track(builder, network, earliest, Long.MAX_VALUE);
+        }
+
+        JobStatus track(JobInfo.Builder builder, Network network, long earliest, long latest) {
             final JobStatus job = createJobStatus(
                     builder.setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY),
-                    earliest, Long.MAX_VALUE);
+                    earliest, latest);
             synchronized (controller.mLock) {
                 controller.maybeStartTrackingJobLocked(job, null);
             }

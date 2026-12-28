@@ -1800,6 +1800,38 @@ public final class ConnectivityController extends RestrictingController implemen
     }
 
     @GuardedBy("mLock")
+    private boolean usesActiveNetworkLocked(@Nullable Network network, @NonNull Network active) {
+        if (active.equals(network)) {
+            return true;
+        }
+        final NetworkCapabilities capabilities = getNetworkCapabilities(network);
+        if (capabilities == null || !capabilities.hasTransport(TRANSPORT_VPN)) {
+            return false;
+        }
+        final List<Network> underlyingNetworks = capabilities.getUnderlyingNetworks();
+        return underlyingNetworks != null && underlyingNetworks.contains(active);
+    }
+
+    @GuardedBy("mLock")
+    private boolean canDispatchReadyJobOnActiveNetworkLocked(JobStatus job, Network offeredNetwork,
+            CachedNetworkMetadata offeredMetadata) {
+        final Network defaultNetwork = mSystemDefaultNetwork;
+        if (!Flags.batchConnectivityJobsPerNetwork() || defaultNetwork == null
+                || offeredNetwork.equals(defaultNetwork) || !defaultNetwork.equals(job.network)) {
+            return true;
+        }
+        final NetworkCapabilities source = offeredMetadata.networkCapabilities;
+        final NetworkCapabilities replacement = getNetworkCapabilities(defaultNetwork);
+        if (source == null || source.getTransportTypes().length != 1
+                || !source.hasTransport(TRANSPORT_WIFI)
+                || replacement == null || replacement.getTransportTypes().length != 1
+                || !replacement.hasTransport(TRANSPORT_CELLULAR)) {
+            return true;
+        }
+        return isNetworkInStateForJobRunLocked(defaultNetwork, offeredMetadata);
+    }
+
+    @GuardedBy("mLock")
     private boolean isFreshNetworkActivationLocked(Network network, CachedNetworkMetadata metadata,
             long signalElapsed, long generation, long nowElapsed) {
         return generation == mDefaultNetworkGeneration
@@ -2128,9 +2160,16 @@ public final class ConnectivityController extends RestrictingController implemen
                                     || !Flags.batchConnectivityJobsPerNetwork()) {
                                 break;
                             }
-                            if (!isNetworkInStateForJobRunLocked(activeNetwork, activeMetadata)) {
+                            final CachedNetworkMetadata offeredMetadata =
+                                    mAvailableNetworks.get(activeNetwork);
+                            if (offeredMetadata == null
+                                    || !isNetworkInStateForJobRunLocked(
+                                            activeNetwork, activeMetadata)) {
                                 break;
                             }
+                            final NetworkCapabilities activeCapabilities =
+                                    offeredMetadata.networkCapabilities;
+                            Boolean directWifi = null;
                             final ArrayMap<Network, Boolean> includeInProcessing = new ArrayMap<>();
                             // Try to get the jobs to piggyback on the active network.
                             for (int u = mTrackedJobs.size() - 1; u >= 0; --u) {
@@ -2138,38 +2177,39 @@ public final class ConnectivityController extends RestrictingController implemen
                                 for (int j = jobs.size() - 1; j >= 0; --j) {
                                     final JobStatus js = jobs.valueAt(j);
                                     if (!activeNetwork.equals(js.network)) {
-                                        final NetworkCapabilities capabilities =
-                                                getNetworkCapabilities(js.network);
-                                        if (capabilities == null
-                                                || !capabilities.hasTransport(
-                                                NetworkCapabilities.TRANSPORT_VPN)) {
-                                            includeInProcessing.put(js.network, Boolean.FALSE);
-                                            continue;
+                                        Boolean usesActiveNetwork =
+                                                includeInProcessing.get(js.network);
+                                        if (usesActiveNetwork == null) {
+                                            usesActiveNetwork =
+                                                    usesActiveNetworkLocked(js.network,
+                                                            activeNetwork);
+                                            includeInProcessing.put(js.network, usesActiveNetwork);
                                         }
-                                        if (includeInProcessing.containsKey(js.network)) {
-                                            if (!includeInProcessing.get(js.network)) {
-                                                continue;
-                                            }
-                                        } else {
-                                            // VPNs most likely use the system default network as
-                                            // their underlying network. If so, process the job.
-                                            final List<Network> underlyingNetworks =
-                                                    capabilities.getUnderlyingNetworks();
-                                            final boolean isSystemDefaultInUnderlying =
-                                                    underlyingNetworks != null
-                                                            && underlyingNetworks.contains(
-                                                                    activeNetwork);
-                                            includeInProcessing.put(js.network,
-                                                    isSystemDefaultInUnderlying);
-                                            if (!isSystemDefaultInUnderlying) {
-                                                continue;
-                                            }
+                                        if (!usesActiveNetwork) {
+                                            continue;
                                         }
                                     }
                                     if (js.isReady()) {
                                         if (DEBUG) {
                                             Slog.d(TAG, "Potentially running " + js
                                                     + " due to network activity");
+                                        }
+                                        if (activeNetwork.equals(js.network)
+                                                && js.hasDeadlineConstraint()
+                                                && !js.getJob().isPeriodic()) {
+                                            if (directWifi == null) {
+                                                directWifi = activeCapabilities != null
+                                                        && activeCapabilities.hasTransport(
+                                                                TRANSPORT_WIFI)
+                                                        && activeCapabilities.getTransportTypes()
+                                                                .length == 1;
+                                            }
+                                            if (directWifi) {
+                                                mService.onNetworkActiveReadyJob(js,
+                                                        () -> canDispatchReadyJobOnActiveNetworkLocked(
+                                                                js, activeNetwork, offeredMetadata));
+                                                continue;
+                                            }
                                         }
                                         mStateChangedListener.onRunJobNow(js);
                                     }
