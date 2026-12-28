@@ -726,6 +726,9 @@ public class DeviceIdleController extends SystemService
 
     private final AlarmManager.OnAlarmListener mMotionTimeoutAlarmListener = () -> {
         synchronized (DeviceIdleController.this) {
+            if (mStationaryListeners.isEmpty()) {
+                return;
+            }
             if (!isStationaryLocked()) {
                 // If the device keeps registering motion, then the alarm should be
                 // rescheduled, so this shouldn't go off until the device is stationary.
@@ -735,8 +738,8 @@ public class DeviceIdleController extends SystemService
                 Slog.w(TAG, "motion timeout went off and device isn't stationary");
                 return;
             }
+            postStationaryStatusUpdated();
         }
-        postStationaryStatusUpdated();
     };
 
     private final AlarmManager.OnAlarmListener mSensingTimeoutAlarmListener
@@ -834,12 +837,14 @@ public class DeviceIdleController extends SystemService
 
     private void unregisterStationaryListener(DeviceIdleInternal.StationaryListener listener) {
         synchronized (this) {
-            if (mStationaryListeners.remove(listener) && mStationaryListeners.size() == 0
-                    // Motion detection is started when transitioning from INACTIVE to IDLE_PENDING
-                    // and so doesn't need to be on for ACTIVE or INACTIVE states.
-                    // Motion detection isn't needed when idling due to Quick Doze.
-                    && (mState == STATE_ACTIVE || mState == STATE_INACTIVE
-                            || mQuickDozeActivated)) {
+            if (!mStationaryListeners.remove(listener) || !mStationaryListeners.isEmpty()) {
+                return;
+            }
+            // These alarms serve stationary listeners. Normal Doze can still need the sensor.
+            cancelMotionTimeoutAlarmLocked();
+            cancelMotionRegistrationAlarmLocked();
+            // Motion detection starts at IDLE_PENDING and can be stopped for Quick Doze.
+            if (mState == STATE_ACTIVE || mState == STATE_INACTIVE || mQuickDozeActivated) {
                 maybeStopMonitoringMotionLocked();
             }
         }
@@ -4304,12 +4309,8 @@ public class DeviceIdleController extends SystemService
      */
     private void maybeStopMonitoringMotionLocked() {
         if (DEBUG) Slog.d(TAG, "maybeStopMonitoringMotionLocked()");
-        if (mMotionSensor != null && mStationaryListeners.size() == 0) {
-            if (mMotionListener.active) {
-                mMotionListener.unregisterLocked();
-                cancelMotionTimeoutAlarmLocked();
-            }
-            cancelMotionRegistrationAlarmLocked();
+        if (mMotionListener.active && mStationaryListeners.isEmpty()) {
+            mMotionListener.unregisterLocked();
         }
     }
 
@@ -4428,6 +4429,9 @@ public class DeviceIdleController extends SystemService
     }
 
     private void scheduleMotionRegistrationAlarmLocked() {
+        if (mMotionSensor == null) {
+            return;
+        }
         if (DEBUG) Slog.d(TAG, "scheduleMotionRegistrationAlarmLocked");
         long nextMotionRegistrationAlarmTime =
                 mInjector.getElapsedRealtime() + mConstants.MOTION_INACTIVE_TIMEOUT / 2;
@@ -4444,6 +4448,9 @@ public class DeviceIdleController extends SystemService
     }
 
     private void scheduleMotionTimeoutAlarmLocked() {
+        if (mMotionSensor == null) {
+            return;
+        }
         if (DEBUG) Slog.d(TAG, "scheduleMotionAlarmLocked");
         long nextMotionTimeoutAlarmTime =
                 mInjector.getElapsedRealtime() + mConstants.MOTION_INACTIVE_TIMEOUT;

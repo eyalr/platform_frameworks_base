@@ -2468,6 +2468,77 @@ public class DeviceIdleControllerTest {
     }
 
     @Test
+    public void testUnregisterLastStationaryListenerInDeepIdleCancelsTimeout() {
+        enterDeepState(STATE_IDLE);
+        mConstants.USE_WINDOW_ALARMS = true;
+        final long nextMaintenanceTime = mDeviceIdleController.getNextAlarmTime();
+        final DeviceIdleInternal localService = LocalServices.getService(DeviceIdleInternal.class);
+        final DeviceIdleInternal.StationaryListener first =
+                mock(DeviceIdleInternal.StationaryListener.class);
+        final DeviceIdleInternal.StationaryListener last =
+                mock(DeviceIdleInternal.StationaryListener.class);
+        final ArgumentCaptor<AlarmManager.OnAlarmListener> alarm =
+                ArgumentCaptor.forClass(AlarmManager.OnAlarmListener.class);
+        clearInvocations(mAlarmManager);
+        localService.registerStationaryListener(first);
+        localService.registerStationaryListener(last);
+        verify(mAlarmManager).setWindow(eq(AlarmManager.ELAPSED_REALTIME_WAKEUP),
+                anyLong(), anyLong(), eq("DeviceIdleController.motion"), alarm.capture(), any());
+
+        localService.unregisterStationaryListener(first);
+        verify(mAlarmManager, never()).cancel(eq(alarm.getValue()));
+        localService.unregisterStationaryListener(last);
+
+        verify(mAlarmManager).cancel(eq(alarm.getValue()));
+        assertTrue(mDeviceIdleController.mMotionListener.isActive());
+        assertEquals(STATE_IDLE, mDeviceIdleController.getState());
+        assertEquals(nextMaintenanceTime, mDeviceIdleController.getNextAlarmTime());
+    }
+
+    @Test
+    public void testUnregisterLastStationaryListenerCancelsRegistrationDuringIdleProgression() {
+        enterDeepState(STATE_IDLE_PENDING);
+        mConstants.USE_WINDOW_ALARMS = true;
+        final DeviceIdleInternal localService = LocalServices.getService(DeviceIdleInternal.class);
+        final DeviceIdleInternal.StationaryListener listener =
+                mock(DeviceIdleInternal.StationaryListener.class);
+        final ArgumentCaptor<AlarmManager.OnAlarmListener> registrationAlarm =
+                ArgumentCaptor.forClass(AlarmManager.OnAlarmListener.class);
+        clearInvocations(mAlarmManager);
+        localService.registerStationaryListener(listener);
+        mDeviceIdleController.mMotionListener.onSensorChanged(mock(SensorEvent.class));
+        verify(mAlarmManager).setWindow(eq(AlarmManager.ELAPSED_REALTIME_WAKEUP),
+                anyLong(), anyLong(), eq("DeviceIdleController.motion_registration"),
+                registrationAlarm.capture(), any());
+
+        assertEquals(STATE_INACTIVE, mDeviceIdleController.getState());
+        mDeviceIdleController.stepIdleStateLocked("testing");
+        localService.unregisterStationaryListener(listener);
+
+        verify(mAlarmManager).cancel(eq(registrationAlarm.getValue()));
+        assertTrue(mDeviceIdleController.mMotionListener.isActive());
+    }
+
+    @Test
+    public void testStationaryListenerWithoutMotionSensorReportsFalseWithoutWakeup() {
+        mMotionSensor = null;
+        mHandler = null;
+        cleanupDeviceIdleController();
+        setupDeviceIdleController();
+        mConstants.USE_WINDOW_ALARMS = true;
+        final DeviceIdleInternal.StationaryListener listener =
+                mock(DeviceIdleInternal.StationaryListener.class);
+        mDeviceIdleController.registerStationaryListener(listener);
+        mDeviceIdleController.handleMotionDetectedLocked(mConstants.INACTIVE_TIMEOUT, "testing");
+
+        verify(listener, atLeastOnce()).onDeviceStationaryChanged(false);
+        verify(mAlarmManager, never()).setWindow(anyInt(), anyLong(), anyLong(),
+                eq("DeviceIdleController.motion"), any(), any());
+        verify(mAlarmManager, never()).setWindow(anyInt(), anyLong(), anyLong(),
+                eq("DeviceIdleController.motion_registration"), any(), any());
+    }
+
+    @Test
     public void testStationaryDetection_QuickDozeOn_NoMotion() {
         // Short timeout for testing.
         mConstants.MOTION_INACTIVE_TIMEOUT = 6000L;
