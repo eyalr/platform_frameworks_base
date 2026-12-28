@@ -161,6 +161,96 @@ def snapshot(phase, offset=0, rails=True, details=False):
 
 
 class IdleWindowTest(unittest.TestCase):
+    def with_controller_rows(self, phase, *rows, offset=0):
+        raw = capture_fixture(phase, offset).replace(
+            "\n9,0,l,bt,", "\n" + "\n".join(rows) + "\n9,0,l,bt,",
+        )
+        return idle.parse_capture(raw, phase, True)
+
+    def test_controller_activity_delta(self):
+        before = self.with_controller_rows(
+            "before", "9,0,l,gwfcd,1000,120,0.25,0.5,10",
+            "9,0,l,gmcd,2000,45,1.25,0,1,3,5,7,9",
+            "9,123,l,gmcd,0,0,0,0,0", "9,0,u,gmcd,0,0,0,0,0",
+        )
+        after = self.with_controller_rows(
+            "after", "9,0,l,gwfcd,3000,520,0.75,5.0E-1,110",
+            "9,0,l,gmcd,2100,145,1.75,1.25E-1,3,6,9,12,15",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "before.json"
+            path.write_text(json.dumps(before), encoding="utf-8")
+            self.assertEqual(idle.load_snapshot(path), before)
+        result = idle.compare(before, after)
+        self.assertEqual(result["controller_activity"], {
+            "wifi": {
+                "idle_ms": 2000, "rx_ms": 400, "tx_ms": 100, "tx_level_ms": [100],
+                "controller_charge_mAh": 0.5, "monitored_rail_charge_mAh": 0.0,
+                "controller_charge_source": "controller_reported",
+            },
+            "cellular": {
+                "idle_ms": 100, "rx_ms": 100, "tx_ms": 20, "tx_level_ms": [2, 3, 4, 5, 6],
+                "controller_charge_mAh": 0.5, "monitored_rail_charge_mAh": 0.125,
+                "controller_charge_source": "power_profile_modeled",
+            },
+        })
+        self.assertEqual(result["timers"]["screen_off_awake_s"], 20)
+        self.assertEqual(result["rails"], idle.compare(snapshot("before"), snapshot("after"))["rails"])
+        metrics = idle.study_metrics(result)
+        self.assertEqual(metrics["controller_activity/cellular/tx_ms_per_hour"], 40)
+        self.assertEqual(metrics["controller_activity/wifi/controller_charge_mAh_per_hour"], 1)
+
+    def test_controller_activity_zero_and_missing_samples(self):
+        self.assertNotIn("controller_activity", idle.compare(snapshot("before"), snapshot("after")))
+        before = self.with_controller_rows("before", "9,0,l,gwfcd,0,0,0.0,0.0,0")
+        after = self.with_controller_rows("after", "9,0,l,gwfcd,0,0,0.0,0.0,0")
+        self.assertEqual(idle.compare(before, snapshot("after"))["controller_activity"], {"wifi": None})
+        self.assertEqual(idle.compare(snapshot("before"), after)["controller_activity"], {"wifi": None})
+        result = idle.compare(before, after)
+        wifi = result["controller_activity"]["wifi"]
+        self.assertEqual((wifi["idle_ms"], wifi["rx_ms"], wifi["tx_ms"]), (0, 0, 0))
+        self.assertIsNone(wifi["controller_charge_mAh"])
+        self.assertIsNone(wifi["monitored_rail_charge_mAh"])
+        self.assertNotIn("controller_activity/wifi/controller_charge_mAh_per_hour",
+                         idle.study_metrics(result))
+        raw = capture_fixture("before").replace(
+            "9,0,i,vers,36,227,17,17", "9,0,i,vers,37,227,17,17\n9,0,l,gmcd,0,0,0,0,0",
+        )
+        unsupported = idle.parse_capture(raw, "before", True)
+        self.assertEqual(unsupported, snapshot("before"))
+
+    def test_controller_activity_rejects_invalid_rows_and_counters(self):
+        for body in (
+            "", ",0,0,0,0", ",0,0,0,0,1,", ",0,-1,0,0,1", ",0,0,NaN,0,1",
+            ",0,0,1E+999,0,1", ",0,0,0,0,9223372036854775808",
+            ",0,0,0,0,1\n9,0,l,gmcd,0,0,0,0,1",
+        ):
+            with self.subTest(body=body), self.assertRaisesRegex(ValueError, "controller row"):
+                self.with_controller_rows("before", "9,0,l,gmcd" + body)
+
+        before = self.with_controller_rows("before", "9,0,l,gmcd,100,200,1.25,0.5,10,20")
+        for body, error in (
+            ("99,201,1.25,0.5,10,20", "counter decreased"),
+            ("100,201,1.25,0.5,9,21", "counter decreased"),
+            ("100,201,1.24,0.5,10,20", "counter decreased"),
+            ("100,201,1.25,0.49,10,20", "counter decreased"),
+            ("100,201,1.25,0.5,30", "TX levels changed"),
+        ):
+            with self.subTest(body=body), self.assertRaisesRegex(ValueError, error):
+                idle.compare(before, self.with_controller_rows("after", "9,0,l,gmcd," + body))
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "invalid.json"
+            for key, invalid in (
+                ("tx_level_ms", []), ("tx_level_ms", [True]), ("rx_ms", -1),
+                ("controller_charge_mAh", float("inf")), ("monitored_rail_charge_mAh", "0"),
+            ):
+                modified = copy.deepcopy(before)
+                modified["readings"]["timers"]["data"]["controller_activity"]["cellular"][key] = invalid
+                path.write_text(json.dumps(modified), encoding="utf-8")
+                with self.subTest(key=key), self.assertRaisesRegex(ValueError, "Invalid idle snapshot"):
+                    idle.load_snapshot(path)
+
     def test_kernel_failure_indentation_and_empty_failure_fields(self):
         raw = kernel_dump(False).replace("private-kernel-device", "").replace("step: freeze", "step: ")
         for indent in ("    ", " ", "\t"):
@@ -408,7 +498,12 @@ class IdleWindowTest(unittest.TestCase):
                     run = {"completed_jobs": 12}
                     for phase in ("before", "after"):
                         filename = f"{arm}-{index}-{phase}.json"
-                        sample = snapshot(phase, index * 2000000)
+                        rows = ["9,0,l,gwfcd,100,0,0,0,10" if phase == "before"
+                                else "9,0,l,gwfcd,200,1,0,0,20"]
+                        if arm != "upstream" or phase != "before":
+                            rows.append("9,0,l,gmcd,100,0,0,0,0,10" if phase == "before"
+                                        else "9,0,l,gmcd,200,1,0,0,1,20")
+                        sample = self.with_controller_rows(phase, *rows, offset=index * 2000000)
                         sample["identity"]["boot"] = idle.digest(arm)
                         sample["identity"]["build"] = idle.digest("build-" + arm)
                         if phase == "after" and arm == "candidate":
@@ -429,6 +524,16 @@ class IdleWindowTest(unittest.TestCase):
                 output["candidate_minus_control_paired"]["prior_fork"]["mAh_per_completed_job"]["median"],
                 -0.5,
             )
+            for arm in idle.BUILDS:
+                self.assertEqual(
+                    output["per_build"][arm]["controller_activity/wifi/idle_ms_per_hour"]["median"],
+                    200,
+                )
+                self.assertNotIn("controller_activity/wifi/controller_charge_mAh_per_hour",
+                                 output["per_build"][arm])
+                self.assertNotIn("controller_activity/cellular/idle_ms_per_hour",
+                                 output["per_build"][arm])
+            self.assertIsNone(output["blocks"][0]["upstream"]["controller_activity"]["cellular"])
             plan["blocks"][0]["candidate"]["completed_jobs"] = 10
             manifest.write_text(json.dumps(plan), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "same number of completed jobs"):

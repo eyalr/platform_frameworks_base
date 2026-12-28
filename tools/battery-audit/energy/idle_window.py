@@ -29,6 +29,12 @@ TIMERS = (
     "battery_ms", "battery_awake_ms", "realtime_ms", "awake_ms",
     "screen_off_ms", "screen_off_awake_ms",
 )
+CONTROLLER_TAGS = {"wifi": "gwfcd", "cellular": "gmcd"}
+# Charge provenance follows the AOSP BatteryStatsImpl for this checkin schema.
+CONTROLLER_CHARGE_SOURCES = {"wifi": "controller_reported", "cellular": "power_profile_modeled"}
+CONTROLLER_CHARGE_FIELDS = ("controller_charge_mAh", "monitored_rail_charge_mAh")
+CONTROLLER_CHARGE_NUMBER = re.compile(r"[0-9]{1,19}(?:\.[0-9]{1,19})?(?:[Ee][+-]?[0-9]{1,3})?")
+MILLIAMP_MILLISECONDS_PER_MAH = 3_600_000
 DUMP_COMMANDS = {
     "battery": "dumpsys -t 10 battery",
     # -c is the live format. Supplying a package without --charged disables history.
@@ -156,7 +162,42 @@ def parse_timers(output):
             raise ValueError("The BatteryStats radio or wakelock fields are invalid.")
         result["partial_wakelock_ms"] = int(values[3])
         result["mobile_radio_active_ms"] = int(values[4])
+    controllers = parse_controller_activity(output)
+    if controllers:
+        result["controller_activity"] = controllers
     return result
+
+
+def parse_controller_activity(output):
+    """Read BatteryStats.dumpControllerActivityLine's global checkin rows."""
+    versions = re.findall(r"^9,0,i,vers,([^,\n]+)(?:,|$)", output, re.MULTILINE)
+    if versions != ["36"]:  # Android 17 QPR2 CHECKIN_VERSION
+        return {}
+    controllers = {}
+    for transport, tag in CONTROLLER_TAGS.items():
+        rows = re.findall(rf"^9,0,l,{tag}(?:,([^\n]*))?$", output, re.MULTILINE)
+        if not rows:
+            continue
+        fields = rows[0].split(",")
+        time_fields = fields[:2] + fields[4:]
+        charge_fields = fields[2:4]
+        error = f"The BatteryStats {transport} controller row is invalid."
+        if (
+            len(rows) != 1
+            or len(fields) < 5
+            or not all(re.fullmatch(r"[0-9]{1,19}", value) for value in time_fields)
+            or not all(CONTROLLER_CHARGE_NUMBER.fullmatch(value) for value in charge_fields)
+        ):
+            raise ValueError(error)
+        idle, rx, *tx = map(int, time_fields)
+        counters = {
+            "idle_ms": idle, "rx_ms": rx, "tx_level_ms": tx,
+            **dict(zip(CONTROLLER_CHARGE_FIELDS, map(float, charge_fields))),
+        }
+        if not controller_counters_valid(counters):
+            raise ValueError(error)
+        controllers[transport] = counters
+    return controllers
 
 
 def parse_attribution(value):
@@ -281,6 +322,23 @@ def is_uint(value):
     return type(value) is int and 0 <= value < 2**63
 
 
+def controller_counters_valid(counters):
+    return (
+        isinstance(counters, dict)
+        and counters.keys() == {"idle_ms", "rx_ms", "tx_level_ms", *CONTROLLER_CHARGE_FIELDS}
+        and is_uint(counters["idle_ms"])
+        and is_uint(counters["rx_ms"])
+        and isinstance(counters["tx_level_ms"], list)
+        and bool(counters["tx_level_ms"])
+        and all(map(is_uint, counters["tx_level_ms"]))
+        and all(
+            type(counters[key]) in (float, int)
+            and 0 <= counters[key] <= (2**63 - 1) / MILLIAMP_MILLISECONDS_PER_MAH
+            for key in CONTROLLER_CHARGE_FIELDS
+        )
+    )
+
+
 def load_snapshot(path):
     try:
         snapshot = json.loads(path.read_text(encoding="utf-8"))
@@ -314,7 +372,17 @@ def load_snapshot(path):
         if (
             not is_digest(timers["epoch"])
             or not set(TIMERS) <= timers.keys()
-            or not all(is_uint(value) for key, value in timers.items() if key != "epoch")
+            or not all(
+                is_uint(value) for key, value in timers.items()
+                if key not in ("epoch", "controller_activity")
+            )
+        ):
+            raise ValueError
+        controllers = timers.get("controller_activity", {})
+        if (
+            not isinstance(controllers, dict)
+            or not controllers.keys() <= CONTROLLER_TAGS.keys()
+            or not all(map(controller_counters_valid, controllers.values()))
         ):
             raise ValueError
         wakeups = readings["wakeups"]["data"]
@@ -399,6 +467,36 @@ def timer_report(first, last):
             if difference < 0:
                 raise ValueError("A BatteryStats radio or wakelock counter decreased.")
             report[metric.removesuffix("_ms") + "_s"] = difference / 1000
+    return report
+
+
+def controller_activity_report(first, last):
+    start = first["data"].get("controller_activity", {})
+    end = last["data"].get("controller_activity", {})
+    report = {}
+    for transport in CONTROLLER_TAGS:
+        if transport not in start or transport not in end:
+            if transport in start or transport in end:
+                # BatteryStats can omit a row with no data, so a missing endpoint has no delta.
+                report[transport] = None
+            continue
+        before, after = start[transport], end[transport]
+        if len(before["tx_level_ms"]) != len(after["tx_level_ms"]):
+            raise ValueError(f"The BatteryStats {transport} controller TX levels changed.")
+        tx = [new - old for old, new in zip(before["tx_level_ms"], after["tx_level_ms"])]
+        deltas = {
+            key: after[key] - before[key]
+            for key in ("idle_ms", "rx_ms", *CONTROLLER_CHARGE_FIELDS)
+        }
+        if min((*deltas.values(), *tx)) < 0:
+            raise ValueError(f"A BatteryStats {transport} controller counter decreased.")
+        for charge in CONTROLLER_CHARGE_FIELDS:
+            if before[charge] == after[charge] == 0:
+                deltas[charge] = None
+        report[transport] = {
+            **deltas, "tx_ms": sum(tx), "tx_level_ms": tx,
+            "controller_charge_source": CONTROLLER_CHARGE_SOURCES[transport],
+        }
     return report
 
 
@@ -517,6 +615,9 @@ def compare(before, after, completed=None):
     }
     if "kernel_suspends" in first:
         result["wake_details"] = wake_details_report(first, last)
+    controllers = controller_activity_report(first["timers"], last["timers"])
+    if controllers:
+        result["controller_activity"] = controllers
     return result
 
 
@@ -541,6 +642,14 @@ def study_metrics(report):
         for name, count in data["counts"].items():
             metrics[f"wake_details/{source}/{name}"] = count
             metrics[f"wake_details/{source}/{name}_per_hour"] = data["per_hour"][name]
+    for transport, counters in report.get("controller_activity", {}).items():
+        if counters is not None:
+            for name in ("idle_ms", "rx_ms", "tx_ms", *CONTROLLER_CHARGE_FIELDS):
+                value = counters[name]
+                if value is not None:
+                    metrics[f"controller_activity/{transport}/{name}_per_hour"] = (
+                        value * 3600 / timers["window_s"]
+                    )
     if report["charge"]:
         for key in ("mean_mA", "mAh_per_completed_job"):
             if key in report["charge"]:

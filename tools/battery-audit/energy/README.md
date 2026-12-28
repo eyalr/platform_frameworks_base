@@ -108,6 +108,19 @@ The study verifies one phone, distinct and stable builds, no reused or overlappi
 - `charge` reports endpoint fuel-gauge change in mAh and mean current in mA. Battery voltage varies, so the report keeps charge in mAh. Zero can indicate gauge resolution or a stale reading, and an increasing gauge reading invalidates the run. Hardware `rails` report each exposed channel independently in mJ and mean mW, with separate timing bounds. The earlier rail timing and channel coverage limitations also apply here.
 - Compare mode accepts a successful completion count for per-job charge, rail and supported wakeup ratios. A zero completion count yields time-normalized metrics only. Entries for the wakeup, gauge and rail sources show their own intervals. Keep the workload away from the capture brackets to give each source the same work.
 
+### Wi-Fi and modem activity
+
+On Android 17 QPR2, `idle_window.py` can also read the global Wi-Fi and modem activity rows from the same BatteryStats capture. It makes no additional ADB calls. The [checkin format](https://android.googlesource.com/platform/frameworks/base/+/008444ab4b0b846a884dcbe6de97d8d5cd4e7451/core/java/android/os/BatteryStats.java) must identify version 36. In the comparison JSON, look for `controller_activity.wifi` and `controller_activity.cellular`.
+
+| Field | How to interpret the interval delta |
+| --- | --- |
+| `rx_ms`, `tx_ms` | Controller receive time and total transmit time. `tx_level_ms` breaks transmit time down by reported power level. |
+| `idle_ms` | Controller-reported idle time. This cannot establish processor wake time, beacon counts or Wi-Fi sleep residency. |
+| `controller_charge_mAh` | Charge attributed to the controller. AOSP uses controller reporting for Wi-Fi and a power-profile model for the modem. Vendor implementations may differ. |
+| `monitored_rail_charge_mAh` | BatteryStats' separate rail charge estimate. Keep this separate from controller charge, fuel-gauge drain and the direct rail energy deltas. |
+
+Missing rows and charge channels with two zero readings provide no charge estimate. A changing transmit-level count or decreasing counter invalidates the comparison. Paired summaries include an optional metric only when all runs support it. Earlier snapshots remain usable. Controller samples can lag the capture, so use repeated matched windows and report the spread. Check actual suspend cycles, Wi-Fi and cellular wakeup attribution, mobile radio active time and available rail energy alongside these counters. For replay fixtures and controls see the [radio study](../radio-study.md).
+
 ### Count kernel suspend cycles and selected alarm deliveries
 
 Add `--wake-details` at both endpoints and in every arm of a study. For example, use these commands for a window on a build without a readable rail meter.
