@@ -76,11 +76,22 @@ def transport_matches(scenario, radio):
     return True
 
 
-def work_inventory(scenarios, recoveries, skip_unmatched):
+def selected_pairs(scenarios, selectors, label):
+    selectors = set(selectors)
     valid = set(scenarios)
     valid.update(f"{arm}:{name}" for name in scenarios for arm in BASELINES)
-    if unknown := recoveries - valid:
-        raise ValueError(f"unknown recovery: {', '.join(sorted(unknown))}")
+    if unknown := selectors - valid:
+        raise ValueError(f"unknown {label}: {', '.join(sorted(unknown))}")
+    return {(name, arm) for name in scenarios for arm in BASELINES
+            if name in selectors or f"{arm}:{name}" in selectors}
+
+
+def work_inventory(scenarios, recoveries, skip_unmatched, equivalent_outcomes=()):
+    recovery_pairs = selected_pairs(scenarios, recoveries, "recovery")
+    equivalent_pairs = selected_pairs(scenarios, equivalent_outcomes, "equivalent outcome")
+    if conflicts := recovery_pairs & equivalent_pairs:
+        pairs = ", ".join(sorted(f"{arm}:{name}" for name, arm in conflicts))
+        raise ValueError(f"conflicting --recovery and --equivalent-outcome: {pairs}")
     work, statuses = {}, {}
     for name, arms in sorted(scenarios.items()):
         work[name] = {
@@ -95,8 +106,10 @@ def work_inventory(scenarios, recoveries, skip_unmatched):
         candidate_bytes = work[name]["candidate"]["bytes"]
         for arm in BASELINES:
             baseline_bytes = work[name][arm]["bytes"]
-            if name in recoveries or f"{arm}:{name}" in recoveries:
+            if (name, arm) in recovery_pairs:
                 status = "recovery"
+            elif (name, arm) in equivalent_pairs:
+                status = "equivalent_outcome"
             elif baseline_bytes == candidate_bytes:
                 status = "matched"
             elif skip_unmatched:
@@ -104,7 +117,8 @@ def work_inventory(scenarios, recoveries, skip_unmatched):
             else:
                 raise ValueError(
                     f"{name}: {arm} has {baseline_bytes} network bytes and candidate has "
-                    f"{candidate_bytes}. Use --recovery {arm}:{name} or --skip-unmatched."
+                    f"{candidate_bytes}. Use --equivalent-outcome {arm}:{name} for verified "
+                    f"equivalence, --recovery {arm}:{name}, or --skip-unmatched."
                 )
             statuses[name][arm] = status
     return work, statuses
@@ -154,7 +168,7 @@ def score_arms(arms, background, bounds):
 def score_comparison(baseline, candidate, phases, power, activation_cost, status):
     scores = {"phases": phases}
     pairs = list(zip(baseline, candidate))
-    if status == "matched":
+    if status in ("matched", "equivalent_outcome"):
         pairs.append(tuple(wall * power + activations * activation_cost * 1000
                            for wall, activations in (baseline, candidate)))
     for metric, (old, new) in zip(METRICS, pairs):
@@ -295,6 +309,8 @@ def main():
     parser.add_argument("--scenario", action="append", help="select a named case, repeatable")
     parser.add_argument("--recovery", action="append", default=[],
                         help="scenario or baseline:scenario to report as functional recovery")
+    parser.add_argument("--equivalent-outcome", action="append", default=[],
+                        help="scenario or baseline:scenario with verified equivalent useful work")
     parser.add_argument("--skip-unmatched", action="store_true",
                         help="skip pairs with unequal bytes and record their status in work.csv")
     args = parser.parse_args()
@@ -307,7 +323,8 @@ def main():
             scenarios = {name: arms for name, arms in scenarios.items() if name in selected}
         if not scenarios:
             raise ValueError("no scenarios in the selected event schedules")
-        work, statuses = work_inventory(scenarios, set(args.recovery), args.skip_unmatched)
+        work, statuses = work_inventory(
+            scenarios, args.recovery, args.skip_unmatched, args.equivalent_outcome)
         write_results(args.out, scenarios, work, statuses, args.cell_dir, args.wifi_dir, args.later_dir)
     except (OSError, ValueError) as error:
         parser.error(str(error))

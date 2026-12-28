@@ -31,6 +31,14 @@ can be marked with `--recovery BASELINE:SCENARIO` for one pair or
 with blank energy and break-even fields. `--skip-unmatched` omits unequal
 pairs from the comparison CSVs and records them in `work.csv`.
 
+Use repeatable `--equivalent-outcome BASELINE:SCENARIO` for a pair whose
+useful work has been independently verified as equivalent despite different
+network byte totals. Use `--equivalent-outcome SCENARIO` to select both
+baselines. These pairs retain their byte counts, carry the `equivalent_outcome`
+status in the CSVs, and include modeled energy and break-even results.
+Explicit equivalence takes precedence over `--skip-unmatched`. A pair can
+have only one of the recovery and equivalence designations.
+
 - `work.csv` records network events, network bytes, alarm expiries and pair status.
 - `by-trace.csv` records phase bounds and exact sums, with means per phase. Deltas
   are candidate minus baseline. Wall is in milliseconds and energy sums are

@@ -60,6 +60,46 @@ class AllOffsetsTest(unittest.TestCase):
         _, status = exact.work_inventory(schedules, set(), True)
         self.assertEqual({"upstream": "skipped_unmatched", "fork": "matched"}, status["work"])
 
+    def test_verified_equivalence_includes_energy_for_the_selected_pair(self):
+        event = replay.Event(0, 1000, 100, "network")
+        schedules = {"wifi_work": {"upstream": [event], "fork": [event], "candidate": []}}
+        work, statuses = exact.work_inventory(schedules, set(), True, {"upstream:wifi_work"})
+        self.assertEqual({"upstream": "equivalent_outcome", "fork": "skipped_unmatched"},
+                         statuses["wifi_work"])
+        with TemporaryDirectory() as folder:
+            out = Path(folder)
+            exact.write_results(out, schedules, work, statuses, None, None, None)
+            with (out / "work.csv").open(newline="") as stream:
+                work_rows = {row["arm"]: row for row in csv.DictReader(stream)}
+            self.assertEqual("equivalent_outcome", work_rows["upstream"]["comparison_status"])
+            self.assertEqual("100", work_rows["upstream"]["bytes"])
+            self.assertEqual("0", work_rows["candidate"]["bytes"])
+            for filename in ("by-trace.csv", "by-group.csv"):
+                with (out / filename).open(newline="") as stream:
+                    rows = list(csv.DictReader(stream))
+                self.assertTrue(rows)
+                for row in rows:
+                    self.assertEqual("upstream", row["baseline"])
+                    self.assertEqual("equivalent_outcome", row["status"])
+                    self.assertLess(int(row["delta_energy_uj"]), 0)
+
+    def test_equivalent_outcome_selectors_validate_and_cannot_overlap_recovery(self):
+        schedules = {"work": {arm: [] for arm in replay.ARMS}}
+        _, statuses = exact.work_inventory(schedules, {"fork:work"}, False, {"upstream:work"})
+        self.assertEqual({"upstream": "equivalent_outcome", "fork": "recovery"}, statuses["work"])
+        _, statuses = exact.work_inventory(schedules, set(), False, {"work"})
+        self.assertEqual({"upstream": "equivalent_outcome", "fork": "equivalent_outcome"},
+                         statuses["work"])
+        for recoveries, equivalents in [
+                ({"work"}, {"upstream:work"}),
+                ({"upstream:work"}, {"work"}),
+                ({"upstream:work"}, {"upstream:work"})]:
+            with self.assertRaisesRegex(ValueError, "conflicting .*upstream:work"):
+                exact.work_inventory(schedules, recoveries, False, equivalents)
+        for selector in ("missing", "upstream:", "candidate:work"):
+            with self.assertRaisesRegex(ValueError, "unknown equivalent outcome"):
+                exact.work_inventory(schedules, set(), False, {selector})
+
     def test_routes_prefixes_and_skips_unused_capture_sources(self):
         unused = Path("/unused-directory")
         for name, radio in (("cell_foo", "cellular"), ("Cell-foo", "cellular"),
