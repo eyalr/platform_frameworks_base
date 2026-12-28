@@ -527,6 +527,11 @@ public class DeviceIdleController extends SystemService
     private long mNextLightAlarmTime;
     @GuardedBy("this")
     private long mNextSensingTimeoutAlarmTime;
+    @GuardedBy("this")
+    private long mIdlePendingStartSuspendTime = -1;
+
+    // Recent suspend is a heuristic for whether a wakeup alarm can replace time awake.
+    private static final long MIN_IDLE_PENDING_SUSPEND_MILLIS = 1_000;
 
     /** How long a light idle maintenance window should last. */
     @GuardedBy("this")
@@ -2516,7 +2521,8 @@ public class DeviceIdleController extends SystemService
 
         AnyMotionDetector getAnyMotionDetector(Handler handler, SensorManager sm,
                 AnyMotionDetector.DeviceIdleCallback callback, float angleThreshold) {
-            return new AnyMotionDetector(getPowerManager(), handler, sm, callback, angleThreshold);
+            return new AnyMotionDetector(getPowerManager(), handler, sm, callback, angleThreshold,
+                    getAlarmManager());
         }
 
         AppStateTrackerImpl getAppStateTracker(Context ctx, Looper looper) {
@@ -3796,6 +3802,7 @@ public class DeviceIdleController extends SystemService
     private void resetIdleManagementLocked() {
         mNextIdlePendingDelay = 0;
         mNextIdleDelay = 0;
+        mIdlePendingStartSuspendTime = -1;
         mQuickDozeActivatedWhileIdling = false;
         cancelAlarmLocked();
         cancelSensingTimeoutAlarmLocked();
@@ -3954,6 +3961,23 @@ public class DeviceIdleController extends SystemService
                 >= mAlarmManager.getNextWakeFromIdleTime();
     }
 
+    private long getTotalSuspendTimeMillis() {
+        final long uptime = mInjector.getUptimeMillis();
+        return mInjector.getElapsedRealtime() - uptime;
+    }
+
+    @GuardedBy("this")
+    private boolean canSuspendDuringMotionCheckLocked() {
+        // Read the clocks in reverse order at the end so delays between readings can only
+        // reduce the estimated suspend time.
+        return !mScreenOn && !mCharging && mMotionListener.active
+                && !mConstants.USE_NON_WAKE_UP_DEEP_ALARMS
+                && mIdlePendingStartSuspendTime >= 0
+                && mInjector.getElapsedRealtime() - mInjector.getUptimeMillis()
+                        - mIdlePendingStartSuspendTime
+                        >= MIN_IDLE_PENDING_SUSPEND_MILLIS;
+    }
+
     @VisibleForTesting
     @GuardedBy("this")
     void stepIdleStateLocked(String reason) {
@@ -3999,6 +4023,7 @@ public class DeviceIdleController extends SystemService
                 // for motion and sleep some more while doing so.
                 startMonitoringMotionLocked();
                 long delay = mConstants.IDLE_AFTER_INACTIVE_TIMEOUT;
+                mIdlePendingStartSuspendTime = delay > 0 ? getTotalSuspendTimeMillis() : -1;
                 if (delay == 0 && Flags.enableNonScheduledExitFromIdlePending()) {
                     moveToStateLocked(STATE_IDLE_PENDING, reason);
                     if (DEBUG) {
@@ -4011,6 +4036,8 @@ public class DeviceIdleController extends SystemService
                     break;
                 }
             case STATE_IDLE_PENDING:
+                final boolean allowSuspend = canSuspendDuringMotionCheckLocked();
+                mIdlePendingStartSuspendTime = -1;
                 cancelLocatingLocked();
                 mLocated = false;
                 mLastGenericLocation = null;
@@ -4021,7 +4048,7 @@ public class DeviceIdleController extends SystemService
                 if (mUseMotionSensor && mAnyMotionDetector.hasSensor()) {
                     scheduleSensingTimeoutAlarmLocked(mConstants.SENSING_TIMEOUT);
                     mNotMoving = false;
-                    mAnyMotionDetector.checkForAnyMotion();
+                    mAnyMotionDetector.checkForAnyMotion(allowSuspend);
                     break;
                 } else if (mNumBlockingConstraints != 0) {
                     cancelAlarmLocked();

@@ -25,11 +25,15 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
+import android.app.AlarmManager;
 import android.hardware.Sensor;
+import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
 import android.os.Handler;
@@ -42,13 +46,17 @@ import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 
 @RunWith(AndroidJUnit4.class)
 public class AnyMotionDetectorTest {
     private static final long DATA_TIMEOUT_MILLIS = 3_000;
     private static final long MEASUREMENT_INTERVAL_MILLIS = 5_000;
     private static final long WAKE_LOCK_TIMEOUT_MILLIS = 30_000;
+    private static final int WINDOW_SAMPLES = 63;
+    private static final int SAMPLE_PERIOD_MICROS = 40_000;
 
+    private final AlarmManager mAlarms = mock(AlarmManager.class);
     private final SensorManager mSensors = mock(SensorManager.class);
     private final Sensor mAccelerometer = mock(Sensor.class);
     private final Handler mHandler = mock(Handler.class);
@@ -162,6 +170,121 @@ public class AnyMotionDetectorTest {
         newWatchdog.run();
         verify(mSensors, times(2)).unregisterListener(any(SensorEventListener.class));
         verify(mWakeLock, times(2)).release();
+    }
+
+    @Test
+    public void fullFirstWindowArmsWakeupBeforeReleaseAndReacquiresBeforeNextWindow() {
+        startCheckWithAlarm();
+        final Runnable originalWatchdog = captureMessage(WAKE_LOCK_TIMEOUT_MILLIS).getCallback();
+        final SensorEventListener listener = captureSensorListener();
+        sendSamples(listener, WINDOW_SAMPLES - 1);
+        verify(mAlarms, never()).setExact(anyInt(), anyLong(), any(), any(), eq(mHandler));
+
+        sendSamples(listener, 1);
+        final InOrder order = inOrder(mSensors, mAlarms, mWakeLock);
+        order.verify(mWakeLock).acquire();
+        order.verify(mSensors).registerListener(listener, mAccelerometer, SAMPLE_PERIOD_MICROS);
+        order.verify(mSensors).unregisterListener(listener);
+        final ArgumentCaptor<AlarmManager.OnAlarmListener> alarm =
+                ArgumentCaptor.forClass(AlarmManager.OnAlarmListener.class);
+        order.verify(mAlarms).setExact(eq(AlarmManager.ELAPSED_REALTIME_WAKEUP), anyLong(),
+                eq("AnyMotionDetector"), alarm.capture(), eq(mHandler));
+        order.verify(mWakeLock).release();
+        verify(mHandler, never()).sendMessageDelayed(any(), eq(MEASUREMENT_INTERVAL_MILLIS));
+
+        alarm.getValue().onAlarm();
+
+        order.verify(mWakeLock).acquire();
+        final ArgumentCaptor<SensorEventListener> nextListener =
+                ArgumentCaptor.forClass(SensorEventListener.class);
+        order.verify(mSensors).registerListener(nextListener.capture(), eq(mAccelerometer),
+                eq(SAMPLE_PERIOD_MICROS));
+        assertNotSame(listener, nextListener.getValue());
+        originalWatchdog.run();
+        sendSamples(nextListener.getValue(), WINDOW_SAMPLES);
+        order.verify(mWakeLock).release();
+        verify(mCallback).onAnyMotionResult(AnyMotionDetector.RESULT_STATIONARY);
+        verify(mAlarms).setExact(anyInt(), anyLong(), any(), any(), eq(mHandler));
+    }
+
+    @Test
+    public void partialFirstWindowKeepsHandlerRetryAndWakeLock() {
+        startCheckWithAlarm();
+        sendSamples(captureSensorListener(), WINDOW_SAMPLES - 1);
+
+        runMessage(DATA_TIMEOUT_MILLIS);
+
+        verify(mAlarms, never()).setExact(anyInt(), anyLong(), any(), any(), eq(mHandler));
+        verify(mHandler).sendMessageDelayed(any(), eq(MEASUREMENT_INTERVAL_MILLIS));
+        verify(mWakeLock, never()).release();
+    }
+
+    @Test
+    public void failedAlarmArmingKeepsHandlerRetryAndWakeLock() {
+        doThrow(new IllegalStateException()).when(mAlarms)
+                .setExact(anyInt(), anyLong(), any(), any(), eq(mHandler));
+        startCheckWithAlarm();
+
+        sendSamples(captureSensorListener(), WINDOW_SAMPLES);
+
+        verify(mHandler).sendMessageDelayed(any(), eq(MEASUREMENT_INTERVAL_MILLIS));
+        verify(mWakeLock, never()).release();
+        final AlarmManager.OnAlarmListener failedAlarm = captureRestartAlarm();
+        verify(mAlarms).cancel(failedAlarm);
+        failedAlarm.onAlarm();
+        verify(mSensors).registerListener(any(), eq(mAccelerometer), anyInt());
+    }
+
+    @Test
+    public void stopCancelsAlarmAndDispatchedCallbacksCannotAffectNewCheck() {
+        startCheckWithAlarm();
+        final Runnable oldTimeout = captureMessage(DATA_TIMEOUT_MILLIS).getCallback();
+        final SensorEventListener oldListener = captureSensorListener();
+        sendSamples(oldListener, WINDOW_SAMPLES);
+        final AlarmManager.OnAlarmListener oldAlarm = captureRestartAlarm();
+        when(mWakeLock.isHeld()).thenReturn(false);
+
+        mDetector.stop();
+        verify(mAlarms).cancel(oldAlarm);
+        mDetector.checkForAnyMotion();
+        oldAlarm.onAlarm();
+        oldTimeout.run();
+        sendSamples(oldListener, WINDOW_SAMPLES);
+
+        verify(mSensors, times(2)).registerListener(any(), eq(mAccelerometer), anyInt());
+        verify(mSensors).unregisterListener(any(SensorEventListener.class));
+        verify(mWakeLock, times(2)).acquire();
+        verify(mWakeLock).release();
+    }
+
+    private void startCheckWithAlarm() {
+        when(mSensors.registerListener(any(), eq(mAccelerometer), anyInt())).thenReturn(true);
+        mDetector = new AnyMotionDetector(mPower, mHandler, mSensors, mCallback, 0.5f, mAlarms);
+        mDetector.checkForAnyMotion();
+    }
+
+    private SensorEventListener captureSensorListener() {
+        final ArgumentCaptor<SensorEventListener> listener =
+                ArgumentCaptor.forClass(SensorEventListener.class);
+        verify(mSensors).registerListener(listener.capture(), eq(mAccelerometer),
+                eq(SAMPLE_PERIOD_MICROS));
+        return listener.getValue();
+    }
+
+    private AlarmManager.OnAlarmListener captureRestartAlarm() {
+        final ArgumentCaptor<AlarmManager.OnAlarmListener> alarm =
+                ArgumentCaptor.forClass(AlarmManager.OnAlarmListener.class);
+        verify(mAlarms).setExact(eq(AlarmManager.ELAPSED_REALTIME_WAKEUP), anyLong(),
+                eq("AnyMotionDetector"), alarm.capture(), eq(mHandler));
+        return alarm.getValue();
+    }
+
+    private void sendSamples(SensorEventListener listener, int count) {
+        final SensorEvent event = new SensorEvent(mAccelerometer,
+                SensorManager.SENSOR_STATUS_ACCURACY_HIGH, 0, new float[] {0f, 0f, 9.8f});
+        for (int i = 0; i < count; i++) {
+            listener.onSensorChanged(event);
+        }
     }
 
     private void runMessage(long delay) {

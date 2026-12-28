@@ -136,6 +136,8 @@ import org.mockito.invocation.InvocationOnMock;
 import org.mockito.quality.Strictness;
 import org.mockito.stubbing.Answer;
 
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.util.Arrays;
 import java.util.concurrent.Executor;
 
@@ -316,6 +318,7 @@ public class DeviceIdleControllerTest {
 
     private class AnyMotionDetectorForTest extends AnyMotionDetector {
         boolean isMonitoring = false;
+        boolean allowSuspend;
 
         AnyMotionDetectorForTest() {
             super(mPowerManager, mock(Handler.class), mSensorManager,
@@ -328,8 +331,9 @@ public class DeviceIdleControllerTest {
         }
 
         @Override
-        public void checkForAnyMotion() {
+        void checkForAnyMotion(boolean allowSuspend) {
             isMonitoring = true;
+            this.allowSuspend = allowSuspend;
         }
 
         @Override
@@ -903,6 +907,7 @@ public class DeviceIdleControllerTest {
     public void testTransitionPastIdlePending_idleAfterInactiveIsZero() {
         setAlarmSoon(false);
         mConstants.IDLE_AFTER_INACTIVE_TIMEOUT = 0;
+        mConstants.USE_NON_WAKE_UP_DEEP_ALARMS = false;
         enterDeepState(STATE_INACTIVE);
         clearInvocations(mDeviceIdleController);
 
@@ -912,6 +917,8 @@ public class DeviceIdleControllerTest {
         // any alarm, because IDLE_AFTER_INACTIVE_TIMEOUT = 0.
         assertNotEquals(STATE_IDLE_PENDING, mDeviceIdleController.getState());
         verify(mDeviceIdleController, never()).scheduleAlarmLocked(0);
+        assertTrue(mAnyMotionDetector.isMonitoring);
+        assertFalse(mAnyMotionDetector.allowSuspend);
     }
 
     @Test
@@ -919,6 +926,7 @@ public class DeviceIdleControllerTest {
     public void testTransitionPastIdlePending_idleAfterInactiveIsZero_nonScheduledExitFlagOff() {
         setAlarmSoon(false);
         mConstants.IDLE_AFTER_INACTIVE_TIMEOUT = 0;
+        mConstants.USE_NON_WAKE_UP_DEEP_ALARMS = false;
         enterDeepState(STATE_INACTIVE);
         clearInvocations(mDeviceIdleController);
 
@@ -926,6 +934,12 @@ public class DeviceIdleControllerTest {
 
         verifyStateConditions(STATE_IDLE_PENDING);
         verify(mDeviceIdleController).scheduleAlarmLocked(0);
+
+        mInjector.nowElapsed += 1_000;
+        mDeviceIdleController.stepIdleStateLocked("testing");
+
+        assertTrue(mAnyMotionDetector.isMonitoring);
+        assertFalse(mAnyMotionDetector.allowSuspend);
     }
 
     @Test
@@ -2441,6 +2455,112 @@ public class DeviceIdleControllerTest {
                 .cancel(eq(mDeviceIdleController.mDeepAlarmListener));
         controllerInOrder.verify(mDeviceIdleController)
                 .scheduleReportActiveLocked(anyString(), anyInt());
+    }
+
+    @Test
+    public void testSensingAllowsSuspendAfterOneSecondOfIdlePendingSuspend() {
+        enterIdlePendingForMotionSensing();
+        advanceIdlePendingTime(1_000);
+
+        mDeviceIdleController.stepIdleStateLocked("testing");
+
+        assertTrue(mAnyMotionDetector.isMonitoring);
+        assertTrue(mAnyMotionDetector.allowSuspend);
+    }
+
+    @Test
+    public void testSensingUsesHandlerWhenIdlePendingSuspendIsBelowThreshold() {
+        enterIdlePendingForMotionSensing();
+        advanceIdlePendingTime(999);
+
+        mDeviceIdleController.stepIdleStateLocked("testing");
+
+        assertTrue(mAnyMotionDetector.isMonitoring);
+        assertFalse(mAnyMotionDetector.allowSuspend);
+    }
+
+    @Test
+    public void testSensingUsesHandlerWhenSuspendWasBeforeIdlePending() {
+        mInjector.nowElapsed += 5_000;
+        enterIdlePendingForMotionSensing();
+        advanceIdlePendingTime(0);
+
+        mDeviceIdleController.stepIdleStateLocked("testing");
+
+        assertTrue(mAnyMotionDetector.isMonitoring);
+        assertFalse(mAnyMotionDetector.allowSuspend);
+    }
+
+    @Test
+    public void testSensingUsesHandlerWhenDeepIdleUsesNonWakeupAlarms() {
+        enterIdlePendingForMotionSensing();
+        mConstants.USE_NON_WAKE_UP_DEEP_ALARMS = true;
+        advanceIdlePendingTime(1_000);
+
+        mDeviceIdleController.stepIdleStateLocked("testing");
+
+        assertTrue(mAnyMotionDetector.isMonitoring);
+        assertFalse(mAnyMotionDetector.allowSuspend);
+    }
+
+    @Test
+    public void testSensingUsesHandlerWhenMotionRegistrationFails() {
+        doReturn(false).when(mSensorManager).registerListener(any(), eq(mMotionSensor), anyInt());
+        enterIdlePendingForMotionSensing();
+        advanceIdlePendingTime(1_000);
+
+        mDeviceIdleController.stepIdleStateLocked("testing");
+
+        assertTrue(mAnyMotionDetector.isMonitoring);
+        assertFalse(mAnyMotionDetector.allowSuspend);
+    }
+
+    @Test
+    public void testSensingUsesHandlerWithScreenOnBehindKeyguard() {
+        mConstants.WAIT_FOR_UNLOCK = true;
+        enterIdlePendingForMotionSensing();
+        advanceIdlePendingTime(1_000);
+        setScreenLocked(true);
+        setScreenOn(true);
+
+        mDeviceIdleController.stepIdleStateLocked("testing");
+
+        assertEquals(STATE_SENSING, mDeviceIdleController.getState());
+        assertTrue(mAnyMotionDetector.isMonitoring);
+        assertFalse(mAnyMotionDetector.allowSuspend);
+    }
+
+    @Test
+    public void testForcedSensingUsesHandlerWhileCharging() {
+        setChargingOn(true);
+        setScreenOn(false);
+        setAlarmSoon(false);
+        mConstants.IDLE_AFTER_INACTIVE_TIMEOUT = 15_000;
+        mConstants.USE_NON_WAKE_UP_DEEP_ALARMS = false;
+        final DeviceIdleController.Shell shell = mock(DeviceIdleController.Shell.class);
+        doReturn(new PrintWriter(new StringWriter())).when(shell).getOutPrintWriter();
+        doNothing().when(getContext()).enforceCallingOrSelfPermission(
+                Manifest.permission.DEVICE_POWER, null);
+        assertEquals(0, mDeviceIdleController.onShellCommand(shell, "force-inactive"));
+
+        mDeviceIdleController.stepIdleStateLocked("testing");
+        advanceIdlePendingTime(1_000);
+        mDeviceIdleController.stepIdleStateLocked("testing");
+
+        assertEquals(STATE_SENSING, mDeviceIdleController.getState());
+        assertTrue(mAnyMotionDetector.isMonitoring);
+        assertFalse(mAnyMotionDetector.allowSuspend);
+    }
+
+    private void enterIdlePendingForMotionSensing() {
+        mConstants.IDLE_AFTER_INACTIVE_TIMEOUT = 15_000;
+        mConstants.USE_NON_WAKE_UP_DEEP_ALARMS = false;
+        enterDeepState(STATE_IDLE_PENDING);
+    }
+
+    private void advanceIdlePendingTime(long suspendMillis) {
+        mInjector.nowElapsed += mConstants.IDLE_AFTER_INACTIVE_TIMEOUT;
+        mInjector.nowUptime += mConstants.IDLE_AFTER_INACTIVE_TIMEOUT - suspendMillis;
     }
 
     @Test

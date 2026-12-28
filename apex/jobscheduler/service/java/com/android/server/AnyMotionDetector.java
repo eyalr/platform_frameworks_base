@@ -17,6 +17,7 @@
 package com.android.server;
 
 import android.annotation.Nullable;
+import android.app.AlarmManager;
 import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
@@ -72,7 +73,7 @@ public class AnyMotionDetector {
     /** The interval between accelerometer orientation measurements. */
     private static final long ORIENTATION_MEASUREMENT_INTERVAL_MILLIS = 5000;
 
-    /** The maximum duration we will hold a wakelock to determine stationary status. */
+    /** The elapsed time budget for determining stationary status. */
     private static final long WAKELOCK_TIMEOUT_MILLIS = 30000;
 
     /**
@@ -89,6 +90,8 @@ public class AnyMotionDetector {
     private final Sensor mAccelSensor;
     private final SensorManager mSensorManager;
     private final PowerManager.WakeLock mWakeLock;
+    @Nullable
+    private final AlarmManager mAlarmManager;
 
     /** Threshold angle in degrees beyond which the device is considered moving. */
     private final float mThresholdAngle;
@@ -97,22 +100,25 @@ public class AnyMotionDetector {
     @GuardedBy("mLock")
     private int mNumSufficientSamples;
 
-    /** True if an orientation measurement is in progress. */
+    /** The current sensor listener and its timeout. */
+    @Nullable
     @GuardedBy("mLock")
-    private boolean mMeasurementInProgress;
-
-    /** True if sendMessageDelayed() for the mMeasurementTimeout callback has been scheduled */
-    @GuardedBy("mLock")
-    private boolean mMeasurementTimeoutIsActive;
+    private Measurement mMeasurement;
 
     /** The watchdog for the current check, if one is pending. */
     @Nullable
     @GuardedBy("mLock")
     private WakeLockTimeout mWakeLockTimeout;
 
-    /** True if sendMessageDelayed() for the mSensorRestart callback has been scheduled */
+    @Nullable
     @GuardedBy("mLock")
-    private boolean mSensorRestartIsActive;
+    private SensorRestart mSensorRestart;
+
+    @GuardedBy("mLock")
+    private long mCheckDeadlineElapsed;
+
+    @GuardedBy("mLock")
+    private boolean mSuspendAfterFirstMeasurement;
 
     /** The most recent gravity vector. */
     @Nullable
@@ -132,6 +138,11 @@ public class AnyMotionDetector {
 
     public AnyMotionDetector(PowerManager pm, Handler handler, SensorManager sm,
             DeviceIdleCallback callback, float thresholdAngle) {
+        this(pm, handler, sm, callback, thresholdAngle, null);
+    }
+
+    AnyMotionDetector(PowerManager pm, Handler handler, SensorManager sm,
+            DeviceIdleCallback callback, float thresholdAngle, @Nullable AlarmManager alarmManager) {
         if (DEBUG) Slog.d(TAG, "AnyMotionDetector instantiated.");
         synchronized (mLock) {
             mWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, TAG);
@@ -139,9 +150,7 @@ public class AnyMotionDetector {
             mHandler = handler;
             mSensorManager = sm;
             mAccelSensor = mSensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
-            mMeasurementInProgress = false;
-            mMeasurementTimeoutIsActive = false;
-            mSensorRestartIsActive = false;
+            mAlarmManager = alarmManager;
             mState = STATE_INACTIVE;
             mCallback = callback;
             mThresholdAngle = thresholdAngle;
@@ -163,6 +172,10 @@ public class AnyMotionDetector {
      * Acquire accel data until we determine AnyMotion status.
      */
     public void checkForAnyMotion() {
+        checkForAnyMotion(true);
+    }
+
+    void checkForAnyMotion(boolean allowSuspend) {
         synchronized (mLock) {
             if (DEBUG) {
                 Slog.d(TAG, "checkForAnyMotion(). mState = " + mState);
@@ -174,10 +187,10 @@ public class AnyMotionDetector {
                 }
                 mCurrentGravityVector = null;
                 mPreviousGravityVector = null;
+                mSuspendAfterFirstMeasurement = allowSuspend && mAlarmManager != null;
                 mWakeLock.acquire();
-                mWakeLockTimeout = new WakeLockTimeout();
-                Message timeout = Message.obtain(mHandler, mWakeLockTimeout);
-                mHandler.sendMessageDelayed(timeout, WAKELOCK_TIMEOUT_MILLIS);
+                mCheckDeadlineElapsed = SystemClock.elapsedRealtime() + WAKELOCK_TIMEOUT_MILLIS;
+                scheduleWakeLockTimeoutLocked(WAKELOCK_TIMEOUT_MILLIS);
                 startOrientationMeasurementLocked();
             }
         }
@@ -189,13 +202,15 @@ public class AnyMotionDetector {
                 mState = STATE_INACTIVE;
                 if (DEBUG) Slog.d(TAG, "Moved from STATE_ACTIVE to STATE_INACTIVE.");
             }
-            mHandler.removeCallbacks(mMeasurementTimeout);
-            mHandler.removeCallbacks(mSensorRestart);
-            mMeasurementTimeoutIsActive = false;
-            mSensorRestartIsActive = false;
-            if (mMeasurementInProgress) {
-                mMeasurementInProgress = false;
-                mSensorManager.unregisterListener(mListener);
+            cancelMeasurementLocked();
+            if (mSensorRestart != null) {
+                final SensorRestart restart = mSensorRestart;
+                mSensorRestart = null;
+                if (restart.mUsesAlarm) {
+                    cancelRestartAlarmLocked(restart);
+                } else {
+                    mHandler.removeCallbacks(restart);
+                }
             }
             mCurrentGravityVector = null;
             mPreviousGravityVector = null;
@@ -204,45 +219,66 @@ public class AnyMotionDetector {
     }
 
     @GuardedBy("mLock")
-    private void releaseWakeLockLocked() {
+    private void scheduleWakeLockTimeoutLocked(long delayMillis) {
+        cancelWakeLockTimeoutLocked();
+        mWakeLockTimeout = new WakeLockTimeout();
+        mHandler.sendMessageDelayed(Message.obtain(mHandler, mWakeLockTimeout), delayMillis);
+    }
+
+    @GuardedBy("mLock")
+    private void cancelWakeLockTimeoutLocked() {
         if (mWakeLockTimeout != null) {
             mHandler.removeCallbacks(mWakeLockTimeout);
             mWakeLockTimeout = null;
         }
+    }
+
+    @GuardedBy("mLock")
+    private void releaseWakeLockLocked() {
+        cancelWakeLockTimeoutLocked();
         if (mWakeLock.isHeld()) {
             mWakeLock.release();
         }
     }
 
     @GuardedBy("mLock")
+    private void cancelMeasurementLocked() {
+        if (mMeasurement != null) {
+            final Measurement measurement = mMeasurement;
+            mMeasurement = null;
+            mHandler.removeCallbacks(measurement);
+            mSensorManager.unregisterListener(measurement);
+        }
+    }
+
+    @GuardedBy("mLock")
     private void startOrientationMeasurementLocked() {
-        if (DEBUG) Slog.d(TAG, "startOrientationMeasurementLocked: mMeasurementInProgress=" +
-            mMeasurementInProgress);
-        if (!mMeasurementInProgress) {
-            if (!mSensorManager.registerListener(mListener, mAccelSensor,
+        if (DEBUG) {
+            Slog.d(TAG, "startOrientationMeasurementLocked: active=" + (mMeasurement != null));
+        }
+        if (mMeasurement == null) {
+            final Measurement measurement = new Measurement();
+            if (!mSensorManager.registerListener(measurement, mAccelSensor,
                     SAMPLING_INTERVAL_MILLIS * 1000)) {
                 // A failed registration leaves no measurement to time out or retry.
                 stop();
                 return;
             }
-            mMeasurementInProgress = true;
             mRunningStats.reset();
-            Message measurementTimeoutMsg = Message.obtain(mHandler, mMeasurementTimeout);
+            mMeasurement = measurement;
+            final Message measurementTimeoutMsg = Message.obtain(mHandler, measurement);
             mHandler.sendMessageDelayed(measurementTimeoutMsg, ACCELEROMETER_DATA_TIMEOUT_MILLIS);
-            mMeasurementTimeoutIsActive = true;
         }
     }
 
     @GuardedBy("mLock")
     private int stopOrientationMeasurementLocked() {
-        if (DEBUG) Slog.d(TAG, "stopOrientationMeasurement. mMeasurementInProgress=" +
-                mMeasurementInProgress);
+        if (DEBUG) {
+            Slog.d(TAG, "stopOrientationMeasurementLocked: active=" + (mMeasurement != null));
+        }
         int status = RESULT_UNKNOWN;
-        if (mMeasurementInProgress) {
-            mHandler.removeCallbacks(mMeasurementTimeout);
-            mMeasurementTimeoutIsActive = false;
-            mSensorManager.unregisterListener(mListener);
-            mMeasurementInProgress = false;
+        if (mMeasurement != null) {
+            cancelMeasurementLocked();
             mPreviousGravityVector = mCurrentGravityVector;
             mCurrentGravityVector = mRunningStats.getRunningAverage();
             if (mRunningStats.getSampleCount() == 0) {
@@ -258,6 +294,10 @@ public class AnyMotionDetector {
                 Slog.d(TAG, "mPreviousGravityVector = " + previousGravityVectorString);
             }
             status = getStationaryStatusLocked();
+            final boolean canSuspend = mSuspendAfterFirstMeasurement
+                    && mRunningStats.getSampleCount() >= mNumSufficientSamples
+                    && hasValidGravityVectorLocked();
+            mSuspendAfterFirstMeasurement = false;
             mRunningStats.reset();
             if (DEBUG) Slog.d(TAG, "getStationaryStatus() returned " + status);
             if (status != RESULT_UNKNOWN) {
@@ -266,7 +306,7 @@ public class AnyMotionDetector {
                     Slog.d(TAG, "Moved from STATE_ACTIVE to STATE_INACTIVE. status = " + status);
                 }
                 mState = STATE_INACTIVE;
-            } else {
+            } else if (!canSuspend || !scheduleRestartAlarmLocked()) {
                 /*
                  * Unknown due to insufficient measurements. Schedule another orientation
                  * measurement.
@@ -274,12 +314,52 @@ public class AnyMotionDetector {
                 if (DEBUG) Slog.d(TAG, "stopOrientationMeasurementLocked(): another measurement" +
                         " scheduled in " + ORIENTATION_MEASUREMENT_INTERVAL_MILLIS +
                         " milliseconds.");
-                Message msg = Message.obtain(mHandler, mSensorRestart);
+                mSensorRestart = new SensorRestart(false);
+                final Message msg = Message.obtain(mHandler, mSensorRestart);
                 mHandler.sendMessageDelayed(msg, ORIENTATION_MEASUREMENT_INTERVAL_MILLIS);
-                mSensorRestartIsActive = true;
             }
         }
         return status;
+    }
+
+    @GuardedBy("mLock")
+    private boolean hasValidGravityVectorLocked() {
+        final float magnitude = mCurrentGravityVector == null ? 0f : mCurrentGravityVector.norm();
+        return magnitude > 0f && Float.isFinite(magnitude);
+    }
+
+    @GuardedBy("mLock")
+    private boolean scheduleRestartAlarmLocked() {
+        final long triggerElapsed = SystemClock.elapsedRealtime()
+                + ORIENTATION_MEASUREMENT_INTERVAL_MILLIS;
+        if (mAlarmManager == null
+                || mCheckDeadlineElapsed - triggerElapsed < ACCELEROMETER_DATA_TIMEOUT_MILLIS) {
+            return false;
+        }
+        final SensorRestart restart = new SensorRestart(true);
+        try {
+            mAlarmManager.setExact(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerElapsed, TAG,
+                    restart, mHandler);
+        } catch (RuntimeException e) {
+            Slog.w(TAG, "Unable to schedule accelerometer restart: " + e);
+            cancelRestartAlarmLocked(restart);
+            return false;
+        }
+        mSensorRestart = restart;
+        // Keep the watchdog queued for cleanup if the alarm never dispatches.
+        mWakeLock.release();
+        return true;
+    }
+
+    @GuardedBy("mLock")
+    private void cancelRestartAlarmLocked(SensorRestart restart) {
+        if (mAlarmManager != null) {
+            try {
+                mAlarmManager.cancel(restart);
+            } catch (RuntimeException e) {
+                Slog.w(TAG, "Unable to cancel accelerometer restart: " + e);
+            }
+        }
     }
 
     /*
@@ -315,11 +395,14 @@ public class AnyMotionDetector {
         return RESULT_MOVED;
     }
 
-    private final SensorEventListener mListener = new SensorEventListener() {
+    private final class Measurement implements SensorEventListener, Runnable {
         @Override
         public void onSensorChanged(SensorEvent event) {
             int status = RESULT_UNKNOWN;
             synchronized (mLock) {
+                if (mMeasurement != this) {
+                    return;
+                }
                 Vector3 accelDatum = new Vector3(SystemClock.elapsedRealtime(), event.values[0],
                         event.values[1], event.values[2]);
                 mRunningStats.accumulate(accelDatum);
@@ -337,30 +420,14 @@ public class AnyMotionDetector {
         @Override
         public void onAccuracyChanged(Sensor sensor, int accuracy) {
         }
-    };
 
-    private final Runnable mSensorRestart = new Runnable() {
-        @Override
-        public void run() {
-            synchronized (mLock) {
-                if (mSensorRestartIsActive == true) {
-                    mSensorRestartIsActive = false;
-                    startOrientationMeasurementLocked();
-                }
-            }
-        }
-    };
-
-    private final Runnable mMeasurementTimeout = new Runnable() {
         @Override
         public void run() {
             int status = RESULT_UNKNOWN;
             synchronized (mLock) {
-                if (mMeasurementTimeoutIsActive == true) {
-                    mMeasurementTimeoutIsActive = false;
-                    if (DEBUG) Slog.i(TAG, "mMeasurementTimeout. Failed to collect sufficient accel " +
-                          "data within " + ACCELEROMETER_DATA_TIMEOUT_MILLIS + " ms. Stopping " +
-                          "orientation measurement.");
+                if (mMeasurement == this) {
+                    if (DEBUG) Slog.i(TAG, "Measurement ran out of time after "
+                            + ACCELEROMETER_DATA_TIMEOUT_MILLIS + " ms.");
                     status = stopOrientationMeasurementLocked();
                 }
             }
@@ -368,7 +435,41 @@ public class AnyMotionDetector {
                 mCallback.onAnyMotionResult(status);
             }
         }
-    };
+    }
+
+    private final class SensorRestart implements Runnable, AlarmManager.OnAlarmListener {
+        final boolean mUsesAlarm;
+
+        SensorRestart(boolean usesAlarm) {
+            mUsesAlarm = usesAlarm;
+        }
+
+        @Override
+        public void onAlarm() {
+            run();
+        }
+
+        @Override
+        public void run() {
+            synchronized (mLock) {
+                if (mSensorRestart != this) {
+                    return;
+                }
+                mSensorRestart = null;
+                if (mUsesAlarm) {
+                    final long remaining = mCheckDeadlineElapsed - SystemClock.elapsedRealtime();
+                    if (remaining <= 0) {
+                        stop();
+                        return;
+                    }
+                    mWakeLock.acquire();
+                    // Handler delays use uptime, which excludes time spent suspended.
+                    scheduleWakeLockTimeoutLocked(remaining);
+                }
+                startOrientationMeasurementLocked();
+            }
+        }
+    }
 
     private final class WakeLockTimeout implements Runnable {
         @Override
