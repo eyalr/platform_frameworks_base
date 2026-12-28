@@ -29,6 +29,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -45,6 +46,7 @@ import android.os.SystemClock;
 import androidx.test.runner.AndroidJUnit4;
 
 import com.android.server.LocalServices;
+import com.android.server.job.JobSchedulerInternal;
 import com.android.server.job.JobSchedulerService;
 import com.android.server.job.JobSchedulerService.Constants;
 
@@ -102,6 +104,8 @@ public class TimeControllerTest {
         // Used in JobStatus.
         doReturn(mock(PackageManagerInternal.class))
                 .when(() -> LocalServices.getService(PackageManagerInternal.class));
+        doReturn(mock(JobSchedulerInternal.class))
+                .when(() -> LocalServices.getService(JobSchedulerInternal.class));
 
         // Freeze the clocks at this moment in time
         JobSchedulerService.sSystemClock =
@@ -140,6 +144,273 @@ public class TimeControllerTest {
         JobInfo jobInfo = job.build();
         return JobStatus.createFromJobInfo(
                 jobInfo, 1000, SOURCE_PACKAGE, SOURCE_USER_ID, "TCTest", testTag);
+    }
+
+    private void makeOtherwiseReady(JobStatus job, long now) {
+        job.serviceProcessName = "foo";
+        job.setQuotaConstraintSatisfied(now, true);
+        job.setDeviceNotDozingConstraintSatisfied(now, true, false);
+        job.setBackgroundNotRestrictedConstraintSatisfied(now, true, false);
+        job.setFlexibilityConstraintSatisfied(now, true);
+        when(mJobSchedulerService.areComponentsInPlaceLocked(job)).thenReturn(true);
+    }
+
+    @Test
+    public void testPeriodicDeadlineArmedWhenChargingStarts() {
+        final long now = JobSchedulerService.sElapsedRealtimeClock.millis();
+        final JobStatus job = createJobStatus("periodic", createJob().setPeriodic(HOUR_IN_MILLIS,
+                5 * MINUTE_IN_MILLIS).setRequiresCharging(true));
+        makeOtherwiseReady(job, now);
+
+        mTimeController.maybeStartTrackingJobLocked(job, null);
+        verify(mAlarmManager, never()).set(eq(AlarmManager.ELAPSED_REALTIME_WAKEUP),
+                anyLong(), anyLong(), anyLong(), anyString(), any(), any(), any());
+
+        advanceElapsedClock(55 * MINUTE_IN_MILLIS);
+        mTimeController.checkExpiredDelaysAndResetAlarm();
+        assertTrue(job.isConstraintSatisfied(JobStatus.CONSTRAINT_TIMING_DELAY));
+        job.setChargingConstraintSatisfied(now + 55 * MINUTE_IN_MILLIS, true);
+        mTimeController.evaluateReadyPeriodicJobDeadlineLocked(job);
+        verify(mAlarmManager).set(eq(AlarmManager.ELAPSED_REALTIME_WAKEUP),
+                eq(job.getLatestRunTimeElapsed()), anyLong(), anyLong(),
+                eq(TAG_DEADLINE), any(), any(), any());
+
+        advanceElapsedClock(5 * MINUTE_IN_MILLIS);
+        mTimeController.checkExpiredDeadlinesAndResetAlarm();
+        assertTrue(job.isConstraintSatisfied(JobStatus.CONSTRAINT_DEADLINE));
+        verify(mJobSchedulerService).onRunJobNow(job);
+    }
+
+    @Test
+    public void testReadyBatchedPeriodicJobRecordsPastDeadlineWithoutRush() {
+        final long now = JobSchedulerService.sElapsedRealtimeClock.millis();
+        final JobStatus job = createJobStatus("periodic", createJob().setPeriodic(HOUR_IN_MILLIS,
+                5 * MINUTE_IN_MILLIS).setRequiresCharging(true));
+        makeOtherwiseReady(job, now);
+        mTimeController.maybeStartTrackingJobLocked(job, null);
+        advanceElapsedClock(HOUR_IN_MILLIS);
+        mTimeController.checkExpiredDelaysAndResetAlarm();
+        job.setChargingConstraintSatisfied(now + HOUR_IN_MILLIS, true);
+
+        mTimeController.evaluateReadyPeriodicJobDeadlineLocked(job);
+        assertTrue(job.isConstraintSatisfied(JobStatus.CONSTRAINT_DEADLINE));
+        verify(mJobSchedulerService, never()).onRunJobNow(job);
+    }
+
+    @Test
+    public void testEvaluatePastSkippedPeriodicDeadlineWithoutRush() {
+        final long now = JobSchedulerService.sElapsedRealtimeClock.millis();
+        final JobStatus job = createJobStatus("periodic", createJob().setPeriodic(HOUR_IN_MILLIS,
+                5 * MINUTE_IN_MILLIS).setRequiresCharging(true));
+        makeOtherwiseReady(job, now);
+        mTimeController.maybeStartTrackingJobLocked(job, null);
+        advanceElapsedClock(HOUR_IN_MILLIS);
+        job.setChargingConstraintSatisfied(now + HOUR_IN_MILLIS, true);
+        assertFalse(job.isConstraintSatisfied(JobStatus.CONSTRAINT_TIMING_DELAY));
+
+        mTimeController.evaluateStateLocked(job);
+        assertTrue(job.isReady());
+        assertTrue(job.isConstraintSatisfied(JobStatus.CONSTRAINT_DEADLINE));
+        verify(mJobSchedulerService, never()).onRunJobNow(job);
+    }
+
+    @Test
+    public void testReevaluatePastSkippedPeriodicDeadlineNotifiesBatchingPolicy() {
+        final long now = JobSchedulerService.sElapsedRealtimeClock.millis();
+        final JobStatus job = createJobStatus("periodic", createJob().setPeriodic(HOUR_IN_MILLIS,
+                5 * MINUTE_IN_MILLIS).setRequiresCharging(true));
+        makeOtherwiseReady(job, now);
+        mTimeController.maybeStartTrackingJobLocked(job, null);
+        advanceElapsedClock(HOUR_IN_MILLIS);
+        job.setChargingConstraintSatisfied(now + HOUR_IN_MILLIS, true);
+
+        mTimeController.reevaluateStateLocked(job.getSourceUid());
+        assertTrue(job.isReady());
+        verify(mJobSchedulerService).onControllerStateChanged(
+                argThat(jobs -> jobs != null && jobs.contains(job)));
+        verify(mJobSchedulerService, never()).onRunJobNow(job);
+    }
+
+    @Test
+    @CoreCompatChangeRule.DisableCompatChanges({JobInfo.ENFORCE_MINIMUM_TIME_WINDOWS})
+    public void testReadyBatchedPeriodicJobCanUseAlreadyDueAlarm() {
+        final long now = JobSchedulerService.sElapsedRealtimeClock.millis();
+        final JobStatus oneOff = createJobStatus("one-off",
+                createJob().setOverrideDeadline(55 * MINUTE_IN_MILLIS));
+        makeOtherwiseReady(oneOff, now);
+        final JobStatus periodic = createJobStatus("periodic",
+                createJob().setPeriodic(HOUR_IN_MILLIS, 5 * MINUTE_IN_MILLIS)
+                        .setRequiresCharging(true));
+        makeOtherwiseReady(periodic, now);
+        mTimeController.maybeStartTrackingJobLocked(oneOff, null);
+        mTimeController.maybeStartTrackingJobLocked(periodic, null);
+
+        advanceElapsedClock(HOUR_IN_MILLIS);
+        mTimeController.checkExpiredDelaysAndResetAlarm();
+        periodic.setChargingConstraintSatisfied(now + HOUR_IN_MILLIS, true);
+        mTimeController.evaluateReadyPeriodicJobDeadlineLocked(periodic);
+        assertFalse(periodic.isConstraintSatisfied(JobStatus.CONSTRAINT_DEADLINE));
+
+        mTimeController.checkExpiredDeadlinesAndResetAlarm();
+        assertTrue(periodic.isConstraintSatisfied(JobStatus.CONSTRAINT_DEADLINE));
+        verify(mJobSchedulerService).onRunJobNow(periodic);
+        verify(mJobSchedulerService).onRunJobNow(oneOff);
+    }
+
+    @Test
+    @CoreCompatChangeRule.DisableCompatChanges({JobInfo.ENFORCE_MINIMUM_TIME_WINDOWS})
+    public void testDeadlineWindowOverlapWhenBlockedPeriodicJobIsTrackedFirst() {
+        verifyDeadlineWindowOverlap(/* periodicFirst= */ true);
+    }
+
+    @Test
+    @CoreCompatChangeRule.DisableCompatChanges({JobInfo.ENFORCE_MINIMUM_TIME_WINDOWS})
+    public void testDeadlineWindowOverlapWhenOneOffJobIsTrackedFirst() {
+        verifyDeadlineWindowOverlap(/* periodicFirst= */ false);
+    }
+
+    private void verifyDeadlineWindowOverlap(boolean periodicFirst) {
+        final long now = JobSchedulerService.sElapsedRealtimeClock.millis();
+        final JobStatus oneOff = createJobStatus("one-off",
+                createJob().setOverrideDeadline(75 * MINUTE_IN_MILLIS));
+        makeOtherwiseReady(oneOff, now);
+        final JobStatus periodic = createJobStatus("periodic",
+                createJob().setPeriodic(HOUR_IN_MILLIS, 5 * MINUTE_IN_MILLIS)
+                        .setRequiresCharging(true));
+        makeOtherwiseReady(periodic, now);
+
+        mTimeController.maybeStartTrackingJobLocked(periodicFirst ? periodic : oneOff, null);
+        mTimeController.maybeStartTrackingJobLocked(periodicFirst ? oneOff : periodic, null);
+        verify(mAlarmManager).set(eq(AlarmManager.ELAPSED_REALTIME_WAKEUP),
+                eq(now + 75 * MINUTE_IN_MILLIS), eq(30 * MINUTE_IN_MILLIS), anyLong(),
+                eq(TAG_DEADLINE), any(), any(), any());
+        verify(mAlarmManager, never()).set(eq(AlarmManager.ELAPSED_REALTIME_WAKEUP),
+                eq(now + HOUR_IN_MILLIS), anyLong(), anyLong(), eq(TAG_DEADLINE),
+                any(), any(), any());
+    }
+
+    @Test
+    @CoreCompatChangeRule.DisableCompatChanges({JobInfo.ENFORCE_MINIMUM_TIME_WINDOWS})
+    public void testDeadlineWindowAfterMultipleSkippedPeriodicDeadlines() {
+        final long now = JobSchedulerService.sElapsedRealtimeClock.millis();
+        for (long period : new long[]{HOUR_IN_MILLIS, 2 * HOUR_IN_MILLIS}) {
+            final JobStatus periodic = createJobStatus("periodic",
+                    createJob().setPeriodic(period, 5 * MINUTE_IN_MILLIS).setRequiresCharging(true));
+            makeOtherwiseReady(periodic, now);
+            mTimeController.maybeStartTrackingJobLocked(periodic, null);
+        }
+        final JobStatus oneOff = createJobStatus("one-off",
+                createJob().setOverrideDeadline(3 * HOUR_IN_MILLIS));
+        makeOtherwiseReady(oneOff, now);
+        mTimeController.maybeStartTrackingJobLocked(oneOff, null);
+
+        // The legacy window ends project to 105 and 131.25 minutes. The one-off window
+        // from the latter projected delivery is 75% of 48.75 minutes.
+        verify(mAlarmManager).set(eq(AlarmManager.ELAPSED_REALTIME_WAKEUP),
+                eq(now + 3 * HOUR_IN_MILLIS), eq(2_193_750L), anyLong(),
+                eq(TAG_DEADLINE), any(), any(), any());
+    }
+
+    @Test
+    @CoreCompatChangeRule.DisableCompatChanges({JobInfo.ENFORCE_MINIMUM_TIME_WINDOWS})
+    public void testDeadlineWindowOnlyTightensWhenEarlierBlockedJobsAreAdded() {
+        final long now = JobSchedulerService.sElapsedRealtimeClock.millis();
+        final JobStatus oneOff = createJobStatus("one-off",
+                createJob().setOverrideDeadline(4 * HOUR_IN_MILLIS));
+        makeOtherwiseReady(oneOff, now);
+        mTimeController.maybeStartTrackingJobLocked(oneOff, null);
+
+        // The first forecast does not change the one-hour cap. The later deadline moves
+        // the projection to 210 minutes. The out-of-order insertion leaves it intact.
+        for (long period : new long[]{HOUR_IN_MILLIS, 165 * MINUTE_IN_MILLIS,
+                30 * MINUTE_IN_MILLIS}) {
+            final JobStatus periodic = createJobStatus("periodic",
+                    createJob().setPeriodic(period, 5 * MINUTE_IN_MILLIS).setRequiresCharging(true));
+            makeOtherwiseReady(periodic, now);
+            mTimeController.maybeStartTrackingJobLocked(periodic, null);
+        }
+        verify(mAlarmManager, times(2)).set(eq(AlarmManager.ELAPSED_REALTIME_WAKEUP),
+                anyLong(), anyLong(), anyLong(), eq(TAG_DEADLINE), any(), any(), any());
+        verify(mAlarmManager).set(eq(AlarmManager.ELAPSED_REALTIME_WAKEUP),
+                eq(now + 4 * HOUR_IN_MILLIS), eq(1_350_000L), anyLong(),
+                eq(TAG_DEADLINE), any(), any(), any());
+    }
+
+    @Test
+    public void testPeriodicDeadlineAlarmCanceledWhenChargingStops() {
+        final long now = JobSchedulerService.sElapsedRealtimeClock.millis();
+        final JobStatus job = createJobStatus("periodic", createJob().setPeriodic(HOUR_IN_MILLIS,
+                5 * MINUTE_IN_MILLIS).setRequiresCharging(true));
+        makeOtherwiseReady(job, now);
+        job.setChargingConstraintSatisfied(now, true);
+        mTimeController.maybeStartTrackingJobLocked(job, null);
+        final ArgumentCaptor<AlarmManager.OnAlarmListener> listener =
+                ArgumentCaptor.forClass(AlarmManager.OnAlarmListener.class);
+        verify(mAlarmManager).set(eq(AlarmManager.ELAPSED_REALTIME_WAKEUP),
+                eq(job.getLatestRunTimeElapsed()), anyLong(), anyLong(), eq(TAG_DEADLINE),
+                listener.capture(), any(), any());
+
+        job.setChargingConstraintSatisfied(now, false);
+        mTimeController.evaluateStateLocked(job);
+        verify(mAlarmManager).cancel(listener.getValue());
+
+        // The alarm callback can already have been enqueued when the alarm is canceled.
+        advanceElapsedClock(HOUR_IN_MILLIS);
+        listener.getValue().onAlarm();
+        assertTrue(job.isConstraintSatisfied(JobStatus.CONSTRAINT_DEADLINE));
+        assertFalse(job.isReady());
+        verify(mJobSchedulerService, never()).onRunJobNow(job);
+
+        job.setChargingConstraintSatisfied(now + HOUR_IN_MILLIS, true);
+        assertTrue(job.isReady());
+    }
+
+    @Test
+    public void testPeriodicDeadlineSkippedWhileComponentsUnavailable() {
+        final long now = JobSchedulerService.sElapsedRealtimeClock.millis();
+        final JobStatus job = createJobStatus("periodic", createJob().setPeriodic(HOUR_IN_MILLIS,
+                5 * MINUTE_IN_MILLIS));
+        makeOtherwiseReady(job, now);
+        when(mJobSchedulerService.areComponentsInPlaceLocked(job)).thenReturn(false);
+
+        mTimeController.maybeStartTrackingJobLocked(job, null);
+        verify(mAlarmManager, never()).set(eq(AlarmManager.ELAPSED_REALTIME_WAKEUP), anyLong(),
+                anyLong(), anyLong(), anyString(), any(), any(), any());
+
+        when(mJobSchedulerService.areComponentsInPlaceLocked(job)).thenReturn(true);
+        mTimeController.reevaluateStateLocked(job.getSourceUid());
+        verify(mAlarmManager).set(eq(AlarmManager.ELAPSED_REALTIME_WAKEUP),
+                eq(job.getLatestRunTimeElapsed()), anyLong(), anyLong(), eq(TAG_DEADLINE),
+                any(), any(), any());
+    }
+
+    @Test
+    @CoreCompatChangeRule.DisableCompatChanges({JobInfo.ENFORCE_MINIMUM_TIME_WINDOWS})
+    public void testDeadlineScanFindsEarliestEligibleJobAfterBlockedHeapHead() {
+        final long now = JobSchedulerService.sElapsedRealtimeClock.millis();
+        final JobStatus blocked = createJobStatus("blocked",
+                createJob().setOverrideDeadline(5 * MINUTE_IN_MILLIS));
+        final JobStatus alsoBlocked = createJobStatus("also blocked",
+                createJob().setOverrideDeadline(7 * MINUTE_IN_MILLIS));
+        final JobStatus later = createJobStatus("later",
+                createJob().setOverrideDeadline(20 * MINUTE_IN_MILLIS));
+        final JobStatus earlier = createJobStatus("earlier",
+                createJob().setOverrideDeadline(10 * MINUTE_IN_MILLIS));
+
+        doReturn(false).when(mTimeController).wouldBeReadyWithConstraintLocked(any(), anyInt());
+        mTimeController.maybeStartTrackingJobLocked(blocked, null);
+        mTimeController.maybeStartTrackingJobLocked(alsoBlocked, null);
+        mTimeController.maybeStartTrackingJobLocked(later, null);
+        mTimeController.maybeStartTrackingJobLocked(earlier, null);
+        doReturn(true).when(mTimeController)
+                .wouldBeReadyWithConstraintLocked(later, JobStatus.CONSTRAINT_DEADLINE);
+        doReturn(true).when(mTimeController)
+                .wouldBeReadyWithConstraintLocked(earlier, JobStatus.CONSTRAINT_DEADLINE);
+
+        mTimeController.checkExpiredDeadlinesAndResetAlarm();
+        verify(mAlarmManager).set(eq(AlarmManager.ELAPSED_REALTIME_WAKEUP),
+                eq(now + 10 * MINUTE_IN_MILLIS), anyLong(), anyLong(), eq(TAG_DEADLINE),
+                any(), any(), any());
     }
 
     @Test

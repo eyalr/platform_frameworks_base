@@ -1,0 +1,604 @@
+import java.lang.management.ManagementFactory;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.Map;
+import java.util.TreeMap;
+
+final class DeadlineReplay {
+    static final long START = 1_000_000;
+    final JobSchedulerService service = new JobSchedulerService();
+    final TimeController controller = new TimeController(service);
+    final AlarmManager alarms = service.alarms;
+    final Map<String, Long> completed = new TreeMap<>();
+    int wakeupsWithoutRunRequests;
+
+    DeadlineReplay() {
+        JobSchedulerService.sElapsedRealtimeClock.now = START;
+    }
+
+    JobStatus add(String name, boolean periodic, long delay, long deadline, boolean charging) {
+        var job = new JobStatus(name, periodic, delay == 0 ? 0 : START + delay,
+                START + deadline, charging);
+        controller.maybeStartTrackingJobLocked(job, null);
+        return job;
+    }
+
+    void complete(JobStatus job) {
+        require(job.isReady() && job.components, "completion for unready job: " + job.name);
+        require(completed.putIfAbsent(job.name,
+                JobSchedulerService.sElapsedRealtimeClock.now - START) == null,
+                "duplicate completion: " + job.name);
+        controller.maybeStopTrackingJobLocked(job, null);
+    }
+
+    void dispatchImmediateRequests() {
+        while (!service.runNow.isEmpty()) {
+            complete(service.runNow.removeFirst());
+        }
+    }
+
+    void before(long elapsed) {
+        while (alarms.next() < START + elapsed) {
+            if (alarms.dispatch() && service.runNow.isEmpty()) {
+                wakeupsWithoutRunRequests++;
+            }
+            dispatchImmediateRequests();
+        }
+        JobSchedulerService.sElapsedRealtimeClock.now = START + elapsed;
+    }
+
+    void charging(JobStatus job, boolean charging, boolean batch) {
+        job.setConstraintSatisfied(JobStatus.CONSTRAINT_CHARGING, 0, charging);
+        if (!job.isReady()) {
+            controller.evaluateStateLocked(job);
+        }
+        if (job.isReady() && job.components && !service.runNow.contains(job)) {
+            if (batch) {
+                batched(controller, job, false);
+            } else {
+                complete(job);
+            }
+        }
+        dispatchImmediateRequests();
+    }
+
+    static void batched(TimeController mTimeController, JobStatus job, boolean isRunning) {
+        /* BATCH_DEADLINE */
+    }
+
+    static void require(boolean valid, String explanation) {
+        if (!valid) {
+            throw new AssertionError(explanation);
+        }
+    }
+
+    static void trace(boolean candidate) {
+        var run = new DeadlineReplay();
+        for (int i = 1; i <= 30; i++) {
+            run.add("blocked-" + i, true, i * 60_000 - 30_000, i * 60_000, false);
+        }
+        run.add("override", false, 0, 1_900_000, false);
+        run.add("ready-periodic", true, 1_920_000, 1_950_000, true);
+        var early = run.add("unblocked-before-window", true, 2_010_000, 2_040_000, false);
+        var batch = run.add("ready-within-window", true, 2_070_000, 2_100_000, false);
+        var late = run.add("unblocked-after-deadline", true, 2_130_000, 2_160_000, false);
+
+        run.before(1_990_000);
+        run.charging(early, true, true);
+        run.before(2_090_000);
+        run.controller.checkExpiredDelaysAndResetAlarm();
+        run.charging(batch, true, true);
+        run.before(2_190_000);
+        run.charging(late, true, false);
+        run.before(2_300_000);
+
+        require(run.completed.equals(Map.of(
+                "override", 1_900_000L, "ready-periodic", 1_950_000L, early.name, 2_040_000L,
+                batch.name, 2_100_000L, late.name, 2_190_000L)), "expected five matched executions");
+        require(run.alarms.wakeupCallbacks == (candidate ? 4 : 35),
+                "unexpected wakeup callbacks: " + run.alarms.wakeupCallbacks);
+        System.out.printf("Wakeup requests %d, cancellations %d, simulated callbacks %d, "
+                + "callbacks without run requests %d, non-wakeup callbacks %d, "
+                + "completions %d, eligibility queries %d%n",
+                run.alarms.wakeupSets, run.alarms.wakeupCancellations, run.alarms.wakeupCallbacks,
+                run.wakeupsWithoutRunRequests, run.alarms.delayCallbacks, run.completed.size(),
+                run.service.componentChecks);
+        System.out.println("Completion times (ms) " + run.completed);
+    }
+
+    static void alarmWindow(boolean candidate, boolean reverse) {
+        var run = new DeadlineReplay();
+        run.alarms.deliverAtWindowEnd = true;
+        if (reverse) {
+            run.add("one-off", false, 0, 90_000, false);
+            run.add("blocked", true, 30_000, 60_000, false);
+        } else {
+            run.add("blocked", true, 30_000, 60_000, false);
+            run.add("one-off", false, 0, 90_000, false);
+        }
+        if (candidate) {
+            require(run.alarms.wakeupAt() == START + 90_000, "cap requested an early wake");
+            require(run.alarms.next() == START + 105_000, "missing positive window overlap");
+        }
+        run.before(160_000);
+        final long completion = run.completed.get("one-off");
+        require(completion == 105_000, "unexpected window-end time");
+        require(run.alarms.wakeupCallbacks == 1 && run.wakeupsWithoutRunRequests == 0,
+                "both variants use one useful callback in this case");
+        System.out.printf("Window-end overlap (%s first), one-off completion %d ms, "
+                + "callbacks %d, callbacks without run requests %d%n",
+                reverse ? "one-off" : "blocked", completion, run.alarms.wakeupCallbacks,
+                run.wakeupsWithoutRunRequests);
+    }
+
+    static DeadlineReplay staggeredScenario(long oneOffDeadline, boolean oneOffFirst) {
+        var run = new DeadlineReplay();
+        run.alarms.deliverAtWindowEnd = true;
+        if (oneOffFirst) {
+            run.add("one-off", false, 0, oneOffDeadline, false);
+        }
+        for (int i = 0; i < 30; i++) {
+            final long deadline = 900_000 + i * 300_000;
+            run.add("blocked-" + i, true, deadline - 300_000, deadline, false);
+        }
+        if (!oneOffFirst) {
+            run.add("one-off", false, 0, oneOffDeadline, false);
+        }
+        run.before(21_700_000);
+        return run;
+    }
+
+    static void staggeredWindowEnds(boolean candidate, boolean closerControl, boolean oneOffFirst) {
+        final long oneOffDeadline = closerControl ? 14_400_000 : 18_000_000;
+        final DeadlineReplay run = staggeredScenario(oneOffDeadline, oneOffFirst);
+        final long expectedTime = closerControl ? 17_903_554 : 21_600_000;
+        require(run.completed.equals(Map.of("one-off", expectedTime)),
+                "window-end workload changed one-off completion");
+        require(run.alarms.wakeupCallbacks == (candidate ? 1 : 29),
+                "window-end workload did not distinguish extra callbacks");
+        require(run.alarms.wakeupSets == (candidate ? (oneOffFirst ? 2 : 1) : (oneOffFirst ? 30 : 29)),
+                "earlier insertions caused unexpected alarm replacements");
+        System.out.printf("Staggered window-end workload (%dh one-off deadline, %s first), "
+                + "requests %d, callbacks %d, callbacks without run requests %d, "
+                + "one-off completion %d ms%n", oneOffDeadline / 3_600_000,
+                oneOffFirst ? "one-off" : "periodic",
+                run.alarms.wakeupSets, run.alarms.wakeupCallbacks, run.wakeupsWithoutRunRequests,
+                expectedTime);
+    }
+
+    static void staggeredCost(boolean candidate) {
+        final var bean = ManagementFactory.getThreadMXBean();
+        final long[] samples = new long[5];
+        long queries = 0;
+        final int repetitions = 1_000;
+        for (int sample = -1; sample < samples.length; sample++) {
+            final long clock = bean.getCurrentThreadCpuTime();
+            require(clock >= 0, "JVM thread CPU time unavailable");
+            long sampleQueries = 0;
+            for (int iteration = 0; iteration < repetitions; iteration++) {
+                final DeadlineReplay run = staggeredScenario(14_400_000, false);
+                require(run.completed.size() == 1
+                                && run.alarms.wakeupCallbacks == (candidate ? 1 : 29),
+                        "unexpected total-cost trace results");
+                sampleQueries += run.service.componentChecks;
+            }
+            if (sample >= 0) {
+                samples[sample] = bean.getCurrentThreadCpuTime() - clock;
+                queries += sampleQueries;
+            }
+        }
+        Arrays.sort(samples);
+        System.out.printf("30 blocked, median CPU ns/trace %.0f, eligibility queries/trace %d%n",
+                samples[samples.length / 2] / (double) repetitions,
+                queries / (repetitions * samples.length));
+    }
+
+    static void alreadyDueAlarm() {
+        var run = new DeadlineReplay();
+        run.alarms.deliverAtWindowEnd = true;
+        run.add("one-off", false, 0, 60_000, false);
+        var periodic = run.add("periodic", true, 80_000, 90_000, false);
+        run.before(100_000);
+        run.controller.checkExpiredDelaysAndResetAlarm();
+        run.charging(periodic, true, true);
+        run.before(110_000);
+        require(run.completed.equals(Map.of("one-off", 105_000L, "periodic", 105_000L)),
+                "ready periodic missed already-due inexact callback");
+        System.out.println("Already-due window probe, both jobs completed at 105000 ms");
+    }
+
+    static void batchedAfterMissedDeadline() {
+        var run = new DeadlineReplay();
+        var job = run.add("late-batched", true, 30_000, 60_000, false);
+        run.before(61_000);
+        run.charging(job, true, true);
+        require(job.isReady() && run.completed.isEmpty() && run.alarms.wakeupAt() == Long.MAX_VALUE,
+                "late eligibility bypassed ordinary batching");
+        System.out.println("Late eligibility probe preserved batching after missed deadline");
+    }
+
+    static void adversarialOrder(boolean candidate) {
+        var run = new DeadlineReplay();
+        var blocked = run.add("blocked", false, 0, 10_000, true);
+        blocked.components = false;
+        var alsoBlocked = run.add("also-blocked", false, 0, 15_000, true);
+        alsoBlocked.components = false;
+        var later = run.add("later", false, 0, 30_000, false);
+        var earlier = run.add("earlier", false, 0, 20_000, false);
+        run.controller.checkExpiredDeadlinesAndResetAlarm();
+        var selection = run.alarms.wakeupAt() - START;
+        require(selection == (candidate ? 20_000 : 30_000), "unexpected heap selection");
+        require(later.latest > earlier.latest, "invalid heap test input");
+        System.out.printf("Unordered heap probe, earliest eligible 20000 ms, selected %d ms%n",
+                selection);
+    }
+
+    static void candidateEdges() {
+        var run = new DeadlineReplay();
+        var periodic = run.add("ready-then-blocked", true, 30_000, 60_000, true);
+        var fallback = run.add("one-off", false, 0, 90_000, false);
+        var stale = run.alarms.wakeupListener();
+        run.charging(periodic, false, true);
+        require(run.alarms.wakeupAt() == fallback.latest, "did not move stale alarm");
+        run.before(40_000);
+        run.charging(periodic, true, true);
+        require(run.alarms.wakeupAt() == periodic.latest, "did not rearm");
+        run.charging(periodic, false, true);
+        run.before(61_000);
+        stale.onAlarm();
+        require(periodic.isConstraintSatisfied(JobStatus.CONSTRAINT_DEADLINE)
+                && run.service.runNow.isEmpty(), "stale delivery rushed a blocked job");
+        run.charging(periodic, true, true);
+        require(run.service.runNow.isEmpty(), "late eligibility bypassed batching");
+        run.controller.maybeStopTrackingJobLocked(fallback, null);
+        require(run.alarms.wakeupAt() == Long.MAX_VALUE, "removal left an active alarm");
+
+        var exempt = run.add("quota-exempt-periodic", true, 80_000, 100_000, false);
+        exempt.mReadyWithinQuota = false;
+        exempt.mDynamicConstraints = JobStatus.CONSTRAINT_CHARGING;
+        run.charging(exempt, true, true);
+        require(run.alarms.wakeupAt() == exempt.latest, "dynamic quota exemption lost");
+
+        var tied = new DeadlineReplay();
+        var first = tied.add("first", true, 30_000, 60_000, true);
+        var second = tied.add("second", false, 0, 60_000, false);
+        tied.charging(first, false, true);
+        require(tied.alarms.wakeupAt() == second.latest
+                && tied.alarms.wakeupSource() == second.getSourceUid(),
+                "same-time alarm kept stale attribution");
+
+        var delayOnly = new JobStatus("delay-only", false, START + 80_000, Long.MAX_VALUE, true);
+        tied.controller.maybeStartTrackingJobLocked(delayOnly, null);
+        tied.controller.maybeStopTrackingJobLocked(second, null);
+        require(tied.alarms.wakeupAt() == Long.MAX_VALUE, "delay-only job caused a wakeup");
+        tied.before(100_000);
+        require(delayOnly.isReady(), "delay-only job was not readied");
+
+        var deep = new DeadlineReplay();
+        for (int i = 1; i < 9; i++) {
+            var blocked = deep.add("blocked-" + i, false, 0, 100_000, true);
+            blocked.components = false;
+        }
+        var later = deep.add("later", false, 0, 110_000, false);
+        var earlier = deep.add("earlier", false, 0, 100_000, false);
+        deep.controller.checkExpiredDeadlinesAndResetAlarm();
+        require(deep.alarms.wakeupAt() == earlier.latest, "fallback missed minimum deadline");
+        var inserted = deep.add("inserted", false, 0, 90_000, false);
+        require(deep.alarms.wakeupAt() == inserted.latest, "insertion did not update the alarm");
+        deep.controller.maybeStopTrackingJobLocked(inserted, null);
+        require(deep.alarms.wakeupAt() == earlier.latest, "insertion disturbed tied deadlines");
+        deep.controller.maybeStopTrackingJobLocked(earlier, null);
+        require(deep.alarms.wakeupAt() == later.latest, "removal did not update the fallback");
+
+        var refresh = new DeadlineReplay();
+        var lateJob = refresh.add("late", true, 30_000, 60_000, false);
+        refresh.before(61_000);
+        lateJob.setConstraintSatisfied(JobStatus.CONSTRAINT_CHARGING, 0, true);
+        refresh.controller.reevaluateStateLocked(lateJob.getSourceUid());
+        require(refresh.service.changedJobs.contains(lateJob) && refresh.service.runNow.isEmpty(),
+                "global expiry did not notify ordinary batching");
+        System.out.println("Candidate edge checks passed");
+    }
+
+    static void scanCost(int blockedHeads, boolean cold) {
+        var run = new DeadlineReplay();
+        final int count = 4096;
+        for (int i = 1; i <= count; i++) {
+            var job = run.add("scan-" + i, false, 0, i * 60_000L, true);
+            if (i <= blockedHeads) {
+                job.components = false;
+            }
+        }
+        final int scans = cold ? 2_000 : 100_000;
+        for (int i = 0; i < scans; i++) {
+            if (cold) {
+                run.controller.invalidateFixtureOrdering();
+            }
+            run.controller.checkExpiredDeadlinesAndResetAlarm();
+        }
+        final var bean = ManagementFactory.getThreadMXBean();
+        final int checks = run.service.componentChecks;
+        final long[] samples = new long[5];
+        for (int sample = 0; sample < samples.length; sample++) {
+            final long clock = bean.getCurrentThreadCpuTime();
+            require(clock >= 0, "JVM thread CPU time unavailable");
+            for (int i = 0; i < scans; i++) {
+                if (cold) {
+                    run.controller.invalidateFixtureOrdering();
+                }
+                run.controller.checkExpiredDeadlinesAndResetAlarm();
+            }
+            samples[sample] = bean.getCurrentThreadCpuTime() - clock;
+        }
+        Arrays.sort(samples);
+        final double medianNs = samples[samples.length / 2] / (double) scans;
+        final int queries = (run.service.componentChecks - checks) / (scans * samples.length);
+        require(queries == blockedHeads + 1,
+                "unexpected component eligibility queries during scan");
+        System.out.printf("%d blocked heads, %d jobs, %s cache, median CPU ns/scan %.0f, "
+                + "eligibility queries/scan %d%n", blockedHeads, count, cold ? "cold" : "warm",
+                medianNs, queries);
+    }
+
+    public static void main(String[] args) {
+        System.out.println(args[0]);
+        boolean candidate = args[0].equals("candidate");
+        trace(candidate);
+        adversarialOrder(candidate);
+        alarmWindow(candidate, false);
+        alarmWindow(candidate, true);
+        staggeredWindowEnds(candidate, false, false);
+        staggeredWindowEnds(candidate, true, false);
+        staggeredWindowEnds(candidate, true, true);
+        alreadyDueAlarm();
+        batchedAfterMissedDeadline();
+        if (candidate) {
+            candidateEdges();
+        }
+        staggeredCost(candidate);
+        scanCost(0, false);
+        scanCost(1, false);
+        scanCost(2, false);
+        scanCost(8, false);
+        scanCost(8, true);
+        scanCost(128, false);
+        scanCost(128, true);
+    }
+}
+
+class JobSchedulerService {
+    static final boolean DEBUG = false;
+    static final TestClock sElapsedRealtimeClock = new TestClock();
+
+    static class TestClock {
+        long now;
+
+        long millis() { return now; }
+    }
+
+    final AlarmManager alarms = new AlarmManager();
+    final ArrayList<JobStatus> runNow = new ArrayList<>();
+    final ArraySet<JobStatus> changedJobs = new ArraySet<>();
+    int componentChecks;
+
+    boolean areComponentsInPlaceLocked(JobStatus job) {
+        componentChecks++;
+        return job.components;
+    }
+
+    WorkSource deriveWorkSource(int uid) { return new WorkSource(uid); }
+
+    void onRunJobNow(JobStatus job) { runNow.add(job); }
+
+    void onControllerStateChanged(ArraySet<JobStatus> jobs) { changedJobs.addAll(jobs); }
+}
+
+abstract class StateController {
+    static final boolean DEBUG = false;
+    static final String TAG = "JobScheduler.SC";
+
+    final JobSchedulerService mService;
+    final JobSchedulerService mStateChangedListener;
+    final Context mContext;
+    final Object mLock = new Object();
+
+    StateController(JobSchedulerService service) {
+        mService = service;
+        mStateChangedListener = service;
+        mContext = new Context(service.alarms);
+    }
+
+    abstract void maybeStartTrackingJobLocked(JobStatus job, JobStatus lastJob);
+    abstract void maybeStopTrackingJobLocked(JobStatus job, JobStatus incomingJob);
+    abstract void evaluateStateLocked(JobStatus job);
+    abstract void reevaluateStateLocked(int uid);
+
+    /* STATE_PREDICATE */
+}
+
+class JobStatus {
+    static final int CONSTRAINT_CHARGING = 1;
+    static final int CONSTRAINT_TIMING_DELAY = 2;
+    static final int CONSTRAINT_DEADLINE = 4;
+    static final int CONSTRAINT_FLEXIBLE = 8;
+    static final int CONSTRAINT_BACKGROUND_NOT_RESTRICTED = 16;
+    static final int CONSTRAINT_DEVICE_NOT_DOZING = 32;
+    static final int CONSTRAINT_WITHIN_QUOTA = 64;
+    static final int CONSTRAINTS_OF_INTEREST =
+            CONSTRAINT_CHARGING | CONSTRAINT_TIMING_DELAY | CONSTRAINT_FLEXIBLE;
+    static final int SOFT_OVERRIDE_CONSTRAINTS = CONSTRAINTS_OF_INTEREST;
+    static final int OVERRIDE_SOFT = 1;
+    static final int OVERRIDE_FULL = 2;
+    static final int NEVER_INDEX = 5;
+    static final int TRACKING_TIME = 1;
+
+    record Job(boolean isPeriodic) {}
+
+    final String name;
+    final Job job;
+    final long earliest;
+    final long latest;
+    final int requiredConstraints;
+    final int mRequiredConstraintsOfInterest;
+    String serviceProcessName = "mock";
+    int overrideState;
+    boolean components = true;
+    int mDynamicConstraints;
+    boolean mReadyDynamicSatisfied;
+    boolean mReadyWithinQuota = true;
+    boolean mReadyDeadlineSatisfied;
+    boolean mReadyNotDozing = true;
+    boolean mReadyNotRestrictedInBg = true;
+    int satisfiedConstraints;
+    int mSatisfiedConstraintsOfInterest;
+    boolean tracked;
+
+    JobStatus(String name, boolean periodic, long earliest, long latest, boolean charging) {
+        this.name = name;
+        this.job = new Job(periodic);
+        this.earliest = earliest;
+        this.latest = latest;
+        requiredConstraints = CONSTRAINT_CHARGING | (latest == Long.MAX_VALUE ? 0 : CONSTRAINT_DEADLINE)
+                | (earliest == 0 ? 0 : CONSTRAINT_TIMING_DELAY);
+        mRequiredConstraintsOfInterest = requiredConstraints & CONSTRAINTS_OF_INTEREST;
+        if (charging) {
+            setConstraintSatisfied(CONSTRAINT_CHARGING, 0, true);
+        }
+    }
+
+    void setTrackingController(int which) { tracked = true; }
+
+    boolean clearTrackingController(int which) {
+        final boolean wasTracked = tracked;
+        tracked = false;
+        return wasTracked;
+    }
+
+    boolean setConstraintSatisfied(int constraint, long now, boolean state) {
+        final boolean changed = isConstraintSatisfied(constraint) != state;
+        satisfiedConstraints = (satisfiedConstraints & ~constraint) | (state ? constraint : 0);
+        mSatisfiedConstraintsOfInterest = satisfiedConstraints & CONSTRAINTS_OF_INTEREST;
+        mReadyDynamicSatisfied = mDynamicConstraints != 0
+                && (satisfiedConstraints & mDynamicConstraints) == mDynamicConstraints;
+        return changed;
+    }
+
+    void setTimingDelayConstraintSatisfied(long now, boolean state) {
+        setConstraintSatisfied(CONSTRAINT_TIMING_DELAY, now, state);
+    }
+
+    boolean isConstraintSatisfied(int constraint) {
+        return (satisfiedConstraints & constraint) != 0;
+    }
+
+    boolean hasTimingDelayConstraint() { return earliest != 0; }
+    boolean hasDeadlineConstraint() { return latest != Long.MAX_VALUE; }
+    long getEarliestRunTime() { return earliest; }
+    long getLatestRunTimeElapsed() { return latest; }
+    int getSourceUid() { return name.hashCode() & Integer.MAX_VALUE; }
+    String getSourcePackageName() { return "mock"; }
+    Job getJob() { return job; }
+    boolean shouldTreatAsExpeditedJob() { return false; }
+    int getEffectiveStandbyBucket() { return 0; }
+    String toShortString() { return name; }
+    static String constraintsToString(int constraint) { return Integer.toString(constraint); }
+
+    /* JOB_PREDICATES */
+}
+
+class AlarmManager {
+    static final int ELAPSED_REALTIME = 1;
+    static final int ELAPSED_REALTIME_WAKEUP = 2;
+    static final int WINDOW_HEURISTIC = -1;
+
+    interface OnAlarmListener {
+        void onAlarm();
+    }
+
+    record Alarm(int type, long at, long delivery, WorkSource source) {}
+
+    final Map<OnAlarmListener, Alarm> pending = new HashMap<>();
+    int wakeupSets;
+    int wakeupCallbacks;
+    int wakeupCancellations;
+    int delayCallbacks;
+    boolean deliverAtWindowEnd;
+
+    void set(int type, long at, long window, long interval, String tag, OnAlarmListener listener,
+            Object handler, WorkSource source) {
+        final long delivery = !deliverAtWindowEnd ? at : window == WINDOW_HEURISTIC
+                ? AlarmDeliveryWindow.maxTriggerTime(JobSchedulerService.sElapsedRealtimeClock.now,
+                        at, interval)
+                : at + window;
+        pending.put(listener, new Alarm(type, at, delivery, source));
+        if (type == ELAPSED_REALTIME_WAKEUP) {
+            DeadlineReplay.require(tag.equals("*job.deadline*"), "incorrect wakeup tag");
+            wakeupSets++;
+        }
+    }
+
+    void cancel(OnAlarmListener listener) {
+        final Alarm alarm = pending.remove(listener);
+        if (alarm != null && alarm.type == ELAPSED_REALTIME_WAKEUP) {
+            wakeupCancellations++;
+        }
+    }
+
+    long wakeupAt() {
+        return pending.values().stream().filter(a -> a.type == ELAPSED_REALTIME_WAKEUP)
+                .mapToLong(Alarm::at).min().orElse(Long.MAX_VALUE);
+    }
+
+    OnAlarmListener wakeupListener() {
+        return pending.entrySet().stream().filter(e -> e.getValue().type == ELAPSED_REALTIME_WAKEUP)
+                .findFirst().orElseThrow().getKey();
+    }
+
+    int wakeupSource() {
+        return pending.get(wakeupListener()).source.uid();
+    }
+
+    long next() {
+        return pending.values().stream().mapToLong(Alarm::delivery).min().orElse(Long.MAX_VALUE);
+    }
+
+    boolean dispatch() {
+        var earliest = pending.entrySet().stream().min(
+                Map.Entry.comparingByValue(java.util.Comparator.comparingLong(Alarm::delivery)))
+                .orElseThrow();
+        var listener = earliest.getKey();
+        var alarm = pending.remove(listener);
+        JobSchedulerService.sElapsedRealtimeClock.now = alarm.delivery;
+        if (alarm.type == ELAPSED_REALTIME_WAKEUP) {
+            wakeupCallbacks++;
+        } else {
+            delayCallbacks++;
+        }
+        listener.onAlarm();
+        return alarm.type == ELAPSED_REALTIME_WAKEUP;
+    }
+}
+
+record WorkSource(int uid) {}
+record Context(AlarmManager manager) {
+    static final String ALARM_SERVICE = "alarm";
+    Object getSystemService(String name) { return manager; }
+}
+class ArraySet<T> extends LinkedHashSet<T> {}
+class Log {
+    static final int DEBUG = 0;
+    static boolean isLoggable(String tag, int level) { return false; }
+}
+class Slog {
+    static void d(String tag, String message) {}
+    static void i(String tag, String message) {}
+    static void v(String tag, String message) {}
+}
+class Counter {
+    static void logIncrement(String counter) {}
+}
+class AppSchedulingModuleThread {
+    static Object getHandler() { return null; }
+}

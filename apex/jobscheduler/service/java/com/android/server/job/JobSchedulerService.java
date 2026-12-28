@@ -340,6 +340,7 @@ public class JobSchedulerService extends com.android.server.SystemService
     private final StorageController mStorageController;
     /** Needed to get estimated transfer time. */
     private final ConnectivityController mConnectivityController;
+    private final TimeController mTimeController;
     /** Need directly for sending uid state changes */
     private final DeviceIdleJobsController mDeviceIdleJobsController;
     /** Need direct access to this for testing. */
@@ -2886,7 +2887,8 @@ public class JobSchedulerService extends com.android.server.SystemService
         mConnectivityController =
                 new ConnectivityController(this, mFlexibilityController);
         mControllers.add(mConnectivityController);
-        mControllers.add(new TimeController(this));
+        mTimeController = new TimeController(this);
+        mControllers.add(mTimeController);
         final IdleController idleController = new IdleController(this, mFlexibilityController);
         mControllers.add(idleController);
         final BatteryController batteryController =
@@ -4017,6 +4019,9 @@ public class JobSchedulerService extends com.android.server.SystemService
                 batch.add(job);
 
                 if (shouldForceBatchJob) {
+                    if (!isRunning) {
+                        mTimeController.evaluateReadyPeriodicJobDeadlineLocked(job);
+                    }
                     if (job.getFirstForceBatchedTimeElapsed() == 0) {
                         job.setFirstForceBatchedTimeElapsed(sElapsedRealtimeClock.millis());
                     }

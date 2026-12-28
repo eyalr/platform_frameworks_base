@@ -33,10 +33,12 @@ import android.util.proto.ProtoOutputStream;
 import com.android.internal.annotations.VisibleForTesting;
 import com.android.modules.expresslog.Counter;
 import com.android.server.AppSchedulingModuleThread;
+import com.android.server.alarm.AlarmDeliveryWindow;
 
 import com.android.server.job.JobSchedulerService;
 import com.android.server.job.StateControllerProto;
 
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.Iterator;
 import java.util.PriorityQueue;
@@ -54,27 +56,33 @@ public final class TimeController extends StateController {
     @VisibleForTesting
     static final long DELAY_COALESCE_TIME_MS = 30_000L;
 
+    private static final int INITIAL_DEADLINE_PREFIX_SIZE = 8;
+    private static final int MAX_HEAP_DEADLINE_PREFIX_SIZE = 32;
+    private static final long NO_PROJECTED_DEADLINE_DELIVERY = Long.MIN_VALUE;
+    private static final Comparator<JobStatus> DEADLINE_ORDER =
+            Comparator.comparingLong(JobStatus::getLatestRunTimeElapsed);
+
     /** Deadline alarm tag for logging purposes */
     private final String DEADLINE_TAG = "*job.deadline*";
     /** Delay alarm tag for logging purposes */
     private final String DELAY_TAG = "*job.delay*";
 
     private long mNextJobExpiredElapsedMillis;
+    private JobStatus mNextDeadlineJob;
+    private long mDeadlineAlarmWindowEnd = Long.MAX_VALUE;
+    private long mDeadlineAlarmStandardWindowEnd = Long.MAX_VALUE;
+    private long mProjectedSkippedDeadlineDelivery = NO_PROJECTED_DEADLINE_DELIVERY;
     private long mNextDelayExpiredElapsedMillis;
     private volatile long mLastFiredDelayExpiredElapsedMillis;
 
     private AlarmManager mAlarmService = null;
 
     /** List of tracked jobs, ordered by deadline (lowest i.e. earliest first) */
-    private final PriorityQueue<JobStatus> mTrackedJobs =
-            new PriorityQueue<>(
-                    new Comparator<JobStatus>() {
-                        public int compare(JobStatus left, JobStatus right) {
-                            return Long.compare(
-                                    left.getLatestRunTimeElapsed(),
-                                    right.getLatestRunTimeElapsed());
-                        }
-                    });
+    private final PriorityQueue<JobStatus> mTrackedJobs = new PriorityQueue<>(DEADLINE_ORDER);
+
+    // Earliest jobs in deadline order. Readiness is checked anew on every scan.
+    private JobStatus[] mEarliestDeadlineJobs = new JobStatus[INITIAL_DEADLINE_PREFIX_SIZE];
+    private int mNumCachedDeadlineJobs;
 
     public TimeController(JobSchedulerService service) {
         super(service);
@@ -112,19 +120,24 @@ public final class TimeController extends StateController {
             }
 
             mTrackedJobs.add(job);
+            invalidateEarliestDeadlineJobsLocked();
 
             job.setTrackingController(JobStatus.TRACKING_TIME);
-            WorkSource ws = mService.deriveWorkSource(job.getSourceUid());
 
             // Only update alarms if the job would be ready with the relevant timing constraint
             // satisfied.
             if (job.hasTimingDelayConstraint()
                     && wouldBeReadyWithConstraintLocked(job, JobStatus.CONSTRAINT_TIMING_DELAY)) {
-                maybeUpdateDelayAlarmLocked(job.getEarliestRunTime(), ws);
+                maybeUpdateDelayAlarmLocked(job.getEarliestRunTime(),
+                        mService.deriveWorkSource(job.getSourceUid()));
             }
             if (job.hasDeadlineConstraint()
-                    && wouldBeReadyWithConstraintLocked(job, JobStatus.CONSTRAINT_DEADLINE)) {
-                maybeUpdateDeadlineAlarmLocked(job.getLatestRunTimeElapsed(), ws);
+                    && job.getLatestRunTimeElapsed() < mNextJobExpiredElapsedMillis) {
+                if (wouldBeReadyWithDeadlineLocked(job)) {
+                    setDeadlineExpiredAlarmLocked(job);
+                } else if (job.getJob().isPeriodic()) {
+                    maybeUpdateDeadlineAlarmForSkippedPeriodicJobLocked(job, nowElapsedMillis);
+                }
             }
         }
     }
@@ -136,10 +149,24 @@ public final class TimeController extends StateController {
     @Override
     public void maybeStopTrackingJobLocked(JobStatus job, JobStatus incomingJob) {
         if (job.clearTrackingController(JobStatus.TRACKING_TIME)) {
-            if (mTrackedJobs.remove(job)) {
+            if (removeTrackedJobLocked(job)) {
                 checkExpiredDelaysAndResetAlarm();
                 checkExpiredDeadlinesAndResetAlarm();
             }
+        }
+    }
+
+    private boolean removeTrackedJobLocked(JobStatus job) {
+        if (mTrackedJobs.remove(job)) {
+            invalidateEarliestDeadlineJobsLocked();
+            return true;
+        }
+        return false;
+    }
+
+    private void invalidateEarliestDeadlineJobsLocked() {
+        while (mNumCachedDeadlineJobs > 0) {
+            mEarliestDeadlineJobs[--mNumCachedDeadlineJobs] = null;
         }
     }
 
@@ -172,18 +199,24 @@ public final class TimeController extends StateController {
                 && (job.getLatestRunTimeElapsed() <= mNextJobExpiredElapsedMillis
                         || isDeadlineAlarmDelayed())) {
             if (evaluateDeadlineConstraint(job, nowElapsedMillis)) {
-                if (job.isReady()) {
-                    // If the job still isn't ready, there's no point trying to rush the
-                    // Scheduler.
+                if (job.isReady() && (!job.getJob().isPeriodic()
+                        || mNextJobExpiredElapsedMillis <= nowElapsedMillis)) {
+                    // A periodic job that missed its window while blocked goes through batching.
                     mStateChangedListener.onRunJobNow(job);
                 }
-                mTrackedJobs.remove(job);
+                removeTrackedJobLocked(job);
                 Counter.logIncrement(
                         "job_scheduler.value_job_scheduler_job_deadline_expired_counter");
-            } else if (wouldBeReadyWithConstraintLocked(job, JobStatus.CONSTRAINT_DEADLINE)) {
-                // This job's deadline is earlier than the current set alarm. Update the alarm.
-                setDeadlineExpiredAlarmLocked(job.getLatestRunTimeElapsed(),
-                        mService.deriveWorkSource(job.getSourceUid()));
+                if (job == mNextDeadlineJob) {
+                    checkExpiredDeadlinesAndResetAlarm();
+                }
+            } else if (wouldBeReadyWithDeadlineLocked(job)) {
+                if (job.getLatestRunTimeElapsed() < mNextJobExpiredElapsedMillis) {
+                    setDeadlineExpiredAlarmLocked(job);
+                }
+            } else if (job == mNextDeadlineJob && job.getJob().isPeriodic()) {
+                // This periodic deadline won't make its job runnable anymore.
+                checkExpiredDeadlinesAndResetAlarm();
             }
         }
         if (job.hasTimingDelayConstraint()
@@ -194,7 +227,7 @@ public final class TimeController extends StateController {
             // immediately if the constraint is satisfied here.
             if (evaluateTimingDelayConstraint(job, nowElapsedMillis)) {
                 if (canStopTrackingJobLocked(job)) {
-                    mTrackedJobs.remove(job);
+                    removeTrackedJobLocked(job);
                 }
             } else if (wouldBeReadyWithConstraintLocked(job, JobStatus.CONSTRAINT_TIMING_DELAY)) {
                 // This job's delay is earlier than the current set alarm. Update the alarm.
@@ -208,6 +241,33 @@ public final class TimeController extends StateController {
     public void reevaluateStateLocked(int uid) {
         checkExpiredDeadlinesAndResetAlarm();
         checkExpiredDelaysAndResetAlarm();
+    }
+
+    /**
+     * Keeps the deadline alarm for a ready periodic job that the scheduler is batching. Ready jobs
+     * can reach the batching policy without going through evaluateStateLocked().
+     */
+    public void evaluateReadyPeriodicJobDeadlineLocked(JobStatus job) {
+        if (!job.getJob().isPeriodic() || !job.hasDeadlineConstraint()
+                || job.isConstraintSatisfied(JobStatus.CONSTRAINT_DEADLINE)
+                || job == mNextDeadlineJob) {
+            return;
+        }
+        final long nowElapsedMillis = sElapsedRealtimeClock.millis();
+        if (job.getLatestRunTimeElapsed() <= nowElapsedMillis
+                && mNextJobExpiredElapsedMillis <= nowElapsedMillis) {
+            // An inexact deadline alarm is already due and can pick up this job on delivery.
+            return;
+        }
+        if (evaluateDeadlineConstraint(job, nowElapsedMillis)) {
+            // The job may have been blocked when its deadline passed. Record expiry without
+            // bypassing batching for a missed alarm.
+            removeTrackedJobLocked(job);
+            Counter.logIncrement(
+                    "job_scheduler.value_job_scheduler_job_deadline_expired_counter");
+        } else if (job.getLatestRunTimeElapsed() < mNextJobExpiredElapsedMillis) {
+            setDeadlineExpiredAlarmLocked(job);
+        }
     }
 
     /**
@@ -235,45 +295,105 @@ public final class TimeController extends StateController {
      */
     @VisibleForTesting
     void checkExpiredDeadlinesAndResetAlarm() {
+        checkExpiredDeadlinesAndResetAlarm(/* alarmFired= */ false);
+    }
+
+    private void checkExpiredDeadlinesAndResetAlarm(boolean alarmFired) {
         synchronized (mLock) {
-            long nextExpiryTime = Long.MAX_VALUE;
-            int nextExpiryUid = 0;
-            String nextExpiryPackageName = null;
             final long nowElapsedMillis = sElapsedRealtimeClock.millis();
-
-            Iterator<JobStatus> it = mTrackedJobs.iterator();
-            while (it.hasNext()) {
-                JobStatus job = it.next();
-                if (!job.hasDeadlineConstraint()) {
-                    continue;
-                }
-
-                if (evaluateDeadlineConstraint(job, nowElapsedMillis)) {
-                    if (job.isReady()) {
-                        // If the job still isn't ready, there's no point trying to rush the
-                        // Scheduler.
-                        mStateChangedListener.onRunJobNow(job);
-                    }
-                    Counter.logIncrement(
-                            "job_scheduler.value_job_scheduler_job_deadline_expired_counter");
-                    it.remove();
-                } else {  // Sorted by expiry time, so take the next one and stop.
-                    if (!wouldBeReadyWithConstraintLocked(job, JobStatus.CONSTRAINT_DEADLINE)) {
-                        if (DEBUG) {
-                            Slog.i(TAG,
-                                    "Skipping " + job + " because deadline won't make it ready.");
+            final boolean shouldRushPeriodic =
+                    alarmFired || mNextJobExpiredElapsedMillis <= nowElapsedMillis;
+            ArraySet<JobStatus> newlyReady = null;
+            JobStatus earliest = mTrackedJobs.peek();
+            while (earliest != null && earliest.hasDeadlineConstraint()
+                    && evaluateDeadlineConstraint(earliest, nowElapsedMillis)) {
+                mTrackedJobs.poll();
+                invalidateEarliestDeadlineJobsLocked();
+                if (earliest.isReady()) {
+                    if (shouldRushPeriodic || !earliest.getJob().isPeriodic()) {
+                        mStateChangedListener.onRunJobNow(earliest);
+                    } else {
+                        if (newlyReady == null) {
+                            newlyReady = new ArraySet<>();
                         }
-                        continue;
+                        newlyReady.add(earliest);
                     }
-                    nextExpiryTime = job.getLatestRunTimeElapsed();
-                    nextExpiryUid = job.getSourceUid();
-                    nextExpiryPackageName = job.getSourcePackageName();
-                    break;
                 }
+                Counter.logIncrement(
+                        "job_scheduler.value_job_scheduler_job_deadline_expired_counter");
+                earliest = mTrackedJobs.peek();
             }
-            setDeadlineExpiredAlarmLocked(nextExpiryTime,
-                    mService.deriveWorkSource(nextExpiryUid));
+
+            if (earliest == null || !earliest.hasDeadlineConstraint()) {
+                setDeadlineExpiredAlarmLocked(null);
+            } else if (wouldBeReadyWithDeadlineLocked(earliest)) {
+                setDeadlineExpiredAlarmLocked(earliest);
+            } else {
+                setDeadlineExpiredAlarmLocked(findNextEligibleDeadlineJobLocked(earliest));
+            }
+            if (newlyReady != null) {
+                mStateChangedListener.onControllerStateChanged(newlyReady);
+            }
         }
+    }
+
+    private JobStatus findNextEligibleDeadlineJobLocked(JobStatus blockedHead) {
+        final int size = mTrackedJobs.size();
+        if (size == 1) {
+            return null;
+        }
+        for (int i = 0; i < size; i++) {
+            if (i == mNumCachedDeadlineJobs) {
+                i = extendDeadlinePrefixLocked(size);
+            }
+            final JobStatus job = mEarliestDeadlineJobs[i];
+            if (!job.hasDeadlineConstraint()) {
+                break;
+            }
+            if (job != blockedHead && wouldBeReadyWithDeadlineLocked(job)) {
+                return job;
+            }
+        }
+        return null;
+    }
+
+    private int extendDeadlinePrefixLocked(int size) {
+        final int cached = mNumCachedDeadlineJobs;
+        final boolean useSortedFallback = cached >= MAX_HEAP_DEADLINE_PREFIX_SIZE;
+        final int growth = cached == 0 ? INITIAL_DEADLINE_PREFIX_SIZE : cached;
+        final int nextSize = useSortedFallback ? size : cached + Math.min(growth, size - cached);
+        if (nextSize > mEarliestDeadlineJobs.length) {
+            mEarliestDeadlineJobs = Arrays.copyOf(mEarliestDeadlineJobs, nextSize);
+        }
+        if (useSortedFallback) {
+            mTrackedJobs.toArray(mEarliestDeadlineJobs);
+            Arrays.sort(mEarliestDeadlineJobs, 0, nextSize, DEADLINE_ORDER);
+        } else {
+            for (int i = 0; i < nextSize; i++) {
+                mEarliestDeadlineJobs[i] = mTrackedJobs.poll();
+            }
+            // Restore the heap before asking the scheduler whether a job could run.
+            for (int i = 0; i < nextSize; i++) {
+                mTrackedJobs.add(mEarliestDeadlineJobs[i]);
+            }
+        }
+        mNumCachedDeadlineJobs = nextSize;
+        // Heap polls may change the order of equal deadlines between extensions. Recheck a
+        // tie group crossing the old boundary so no newly exposed member is skipped.
+        int resume = cached;
+        final long deadline = mEarliestDeadlineJobs[cached].getLatestRunTimeElapsed();
+        while (resume > 0 && mEarliestDeadlineJobs[resume - 1].getLatestRunTimeElapsed()
+                == deadline) {
+            resume--;
+        }
+        return resume;
+    }
+
+    private boolean wouldBeReadyWithDeadlineLocked(JobStatus job) {
+        // A periodic deadline can satisfy the timing delay, but does not override the job's
+        // other constraints.
+        return wouldBeReadyWithConstraintLocked(job, job.getJob().isPeriodic()
+                ? JobStatus.CONSTRAINT_TIMING_DELAY : JobStatus.CONSTRAINT_DEADLINE);
     }
 
     /** @return true if the job's deadline constraint is satisfied */
@@ -311,6 +431,7 @@ public final class TimeController extends StateController {
                 if (evaluateTimingDelayConstraint(job, nowElapsedMillis)) {
                     if (canStopTrackingJobLocked(job)) {
                         it.remove();
+                        invalidateEarliestDeadlineJobsLocked();
                     }
                     changedJobs.add(job);
                 } else {
@@ -354,12 +475,6 @@ public final class TimeController extends StateController {
         }
     }
 
-    private void maybeUpdateDeadlineAlarmLocked(long deadlineExpiredElapsed, WorkSource ws) {
-        if (deadlineExpiredElapsed < mNextJobExpiredElapsedMillis) {
-            setDeadlineExpiredAlarmLocked(deadlineExpiredElapsed, ws);
-        }
-    }
-
     /**
      * Set an alarm with the {@link android.app.AlarmManager} for the next time at which a job's
      * delay will expire.
@@ -376,7 +491,8 @@ public final class TimeController extends StateController {
         }
         mNextDelayExpiredElapsedMillis = alarmTimeElapsedMillis;
         updateAlarmWithListenerLocked(DELAY_TAG, AlarmManager.ELAPSED_REALTIME,
-                mNextDelayExpiredListener, mNextDelayExpiredElapsedMillis, ws);
+                mNextDelayExpiredListener, mNextDelayExpiredElapsedMillis,
+                AlarmManager.WINDOW_HEURISTIC, ws);
     }
 
     /**
@@ -384,14 +500,138 @@ public final class TimeController extends StateController {
      * deadline will expire.
      * This alarm <b>will</b> wake up the phone.
      */
-    private void setDeadlineExpiredAlarmLocked(long alarmTimeElapsedMillis, WorkSource ws) {
-        alarmTimeElapsedMillis = maybeAdjustAlarmTime(alarmTimeElapsedMillis);
-        if (mNextJobExpiredElapsedMillis == alarmTimeElapsedMillis) {
+    private void setDeadlineExpiredAlarmLocked(JobStatus job) {
+        final long nowElapsedMillis = sElapsedRealtimeClock.millis();
+        final long alarmTimeElapsedMillis = job == null ? Long.MAX_VALUE
+                : Math.max(job.getLatestRunTimeElapsed(), nowElapsedMillis);
+        final JobStatus previous = mNextDeadlineJob;
+        mNextDeadlineJob = job;
+        final boolean sameTime = mNextJobExpiredElapsedMillis == alarmTimeElapsedMillis;
+        if (sameTime
+                && (job == previous || (job != null && previous != null
+                        && job.getSourceUid() == previous.getSourceUid()))) {
             return;
         }
+        final long previousWindowEnd = mDeadlineAlarmWindowEnd;
         mNextJobExpiredElapsedMillis = alarmTimeElapsedMillis;
+        mDeadlineAlarmStandardWindowEnd = job == null ? Long.MAX_VALUE
+                : AlarmDeliveryWindow.maxTriggerTime(nowElapsedMillis, alarmTimeElapsedMillis, 0);
+        mProjectedSkippedDeadlineDelivery = getProjectedSkippedDeadlineDeliveryLocked(
+                nowElapsedMillis, alarmTimeElapsedMillis);
+        final long windowEnd = getDeadlineAlarmWindowEndLocked(mProjectedSkippedDeadlineDelivery);
+        mDeadlineAlarmWindowEnd = sameTime ? Math.min(previousWindowEnd, windowEnd) : windowEnd;
+        updateDeadlineAlarmLocked();
+    }
+
+    private void updateDeadlineAlarmLocked() {
+        final WorkSource ws = mNextDeadlineJob == null ? null
+                : mService.deriveWorkSource(mNextDeadlineJob.getSourceUid());
+        final long window = mDeadlineAlarmWindowEnd == Long.MAX_VALUE ? AlarmManager.WINDOW_HEURISTIC
+                : mDeadlineAlarmWindowEnd - mNextJobExpiredElapsedMillis;
         updateAlarmWithListenerLocked(DEADLINE_TAG, AlarmManager.ELAPSED_REALTIME_WAKEUP,
-                mDeadlineExpiredListener, mNextJobExpiredElapsedMillis, ws);
+                mDeadlineExpiredListener, mNextJobExpiredElapsedMillis, window, ws);
+    }
+
+    private void maybeUpdateDeadlineAlarmForSkippedPeriodicJobLocked(JobStatus job,
+            long nowElapsedMillis) {
+        if (mNextDeadlineJob == null || nowElapsedMillis >= mNextJobExpiredElapsedMillis) {
+            return;
+        }
+        final long deadline = job.getLatestRunTimeElapsed();
+        final long previousDelivery = mProjectedSkippedDeadlineDelivery;
+        if (previousDelivery == NO_PROJECTED_DEADLINE_DELIVERY
+                && !wouldBeReadyWithConstraintLocked(job, JobStatus.CONSTRAINT_DEADLINE)) {
+            return;
+        }
+        final long windowEnd;
+        if (deadline > previousDelivery) {
+            mProjectedSkippedDeadlineDelivery = AlarmDeliveryWindow.maxTriggerTime(
+                    Math.max(nowElapsedMillis, previousDelivery), deadline, /* interval= */ 0);
+            windowEnd = getDeadlineAlarmWindowEndLocked(mProjectedSkippedDeadlineDelivery);
+        } else {
+            // An earlier insertion cannot extend the forecast. It can still contribute a
+            // positive overlap with the alarm that is already armed.
+            final long overlapEnd = AlarmDeliveryWindow.maxTriggerTime(nowElapsedMillis, deadline,
+                    /* interval= */ 0);
+            windowEnd = overlapEnd > mNextJobExpiredElapsedMillis ? overlapEnd : Long.MAX_VALUE;
+        }
+        if (windowEnd < Math.min(mDeadlineAlarmStandardWindowEnd, mDeadlineAlarmWindowEnd)) {
+            mDeadlineAlarmWindowEnd = windowEnd;
+            updateDeadlineAlarmLocked();
+        }
+    }
+
+    private long getDeadlineAlarmWindowEndLocked(long projectedDelivery) {
+        if (projectedDelivery == NO_PROJECTED_DEADLINE_DELIVERY) {
+            return Long.MAX_VALUE;
+        }
+        final long alarmTime = mNextJobExpiredElapsedMillis;
+        final long windowEnd = projectedDelivery >= alarmTime ? projectedDelivery
+                : AlarmDeliveryWindow.maxTriggerTime(projectedDelivery, alarmTime, 0);
+        return windowEnd > alarmTime && windowEnd < mDeadlineAlarmStandardWindowEnd
+                ? windowEnd : Long.MAX_VALUE;
+    }
+
+    private long getProjectedSkippedDeadlineDeliveryLocked(long nowElapsedMillis,
+            long alarmTime) {
+        final JobStatus head = mTrackedJobs.peek();
+        if (alarmTime == Long.MAX_VALUE || head == null || !head.getJob().isPeriodic()) {
+            return NO_PROJECTED_DEADLINE_DELIVERY;
+        }
+        final long earlierDeadline = head.getLatestRunTimeElapsed();
+        if (earlierDeadline <= nowElapsedMillis || earlierDeadline >= alarmTime
+                || wouldBeReadyWithDeadlineLocked(head)
+                || !wouldBeReadyWithConstraintLocked(head, JobStatus.CONSTRAINT_DEADLINE)) {
+            return NO_PROJECTED_DEADLINE_DELIVERY;
+        }
+        final long firstDelivery = AlarmDeliveryWindow.maxTriggerTime(nowElapsedMillis,
+                earlierDeadline, /* interval= */ 0);
+        if (firstDelivery >= alarmTime) {
+            return firstDelivery;
+        }
+        int count = 0;
+        long latestDeadline = Long.MIN_VALUE;
+        for (JobStatus job : mTrackedJobs) {
+            final long deadline = job.getLatestRunTimeElapsed();
+            if (deadline > firstDelivery && deadline < alarmTime && job.getJob().isPeriodic()) {
+                count++;
+                latestDeadline = Math.max(latestDeadline, deadline);
+            }
+        }
+
+        // Skip sorting if even the latest possible skipped delivery leaves the same window.
+        final long latestDelivery = count == 0 ? firstDelivery
+                : AlarmDeliveryWindow.maxTriggerTime(nowElapsedMillis, latestDeadline,
+                        /* interval= */ 0);
+        if (latestDelivery < alarmTime && AlarmDeliveryWindow.maxTriggerTime(latestDelivery,
+                alarmTime, /* interval= */ 0) == mDeadlineAlarmStandardWindowEnd) {
+            return latestDelivery;
+        }
+
+        long projectedDelivery = firstDelivery;
+        if (count != 0) {
+            final long[] skippedDeadlines = new long[count];
+            int index = 0;
+            for (JobStatus job : mTrackedJobs) {
+                final long deadline = job.getLatestRunTimeElapsed();
+                if (deadline > firstDelivery && deadline < alarmTime && job.getJob().isPeriodic()) {
+                    skippedDeadlines[index++] = deadline;
+                }
+            }
+            Arrays.sort(skippedDeadlines);
+            // Estimate the rearm time if the skipped alarms had delivered at their window ends.
+            // This only uses timestamps and does not query eligibility for each earlier job.
+            for (long deadline : skippedDeadlines) {
+                if (projectedDelivery >= alarmTime) {
+                    break;
+                }
+                if (deadline > projectedDelivery) {
+                    projectedDelivery = AlarmDeliveryWindow.maxTriggerTime(projectedDelivery,
+                            deadline, /* interval= */ 0);
+                }
+            }
+        }
+        return projectedDelivery;
     }
 
     private long maybeAdjustAlarmTime(long proposedAlarmTimeElapsedMillis) {
@@ -399,7 +639,7 @@ public final class TimeController extends StateController {
     }
 
     private void updateAlarmWithListenerLocked(String tag, @AlarmManager.AlarmType int alarmType,
-            OnAlarmListener listener, long alarmTimeElapsed, WorkSource ws) {
+            OnAlarmListener listener, long alarmTimeElapsed, long window, WorkSource ws) {
         ensureAlarmServiceLocked();
         if (alarmTimeElapsed == Long.MAX_VALUE) {
             mAlarmService.cancel(listener);
@@ -407,8 +647,7 @@ public final class TimeController extends StateController {
             if (DEBUG) {
                 Slog.d(TAG, "Setting " + tag + " for: " + alarmTimeElapsed);
             }
-            mAlarmService.set(alarmType, alarmTimeElapsed,
-                    AlarmManager.WINDOW_HEURISTIC, 0, tag, listener,
+            mAlarmService.set(alarmType, alarmTimeElapsed, window, 0, tag, listener,
                     AppSchedulingModuleThread.getHandler(), ws);
         }
     }
@@ -424,7 +663,8 @@ public final class TimeController extends StateController {
 
             synchronized (mLock) {
                 mNextJobExpiredElapsedMillis = Long.MAX_VALUE;
-                checkExpiredDeadlinesAndResetAlarm();
+                mNextDeadlineJob = null;
+                checkExpiredDeadlinesAndResetAlarm(/* alarmFired= */ true);
             }
         }
     };

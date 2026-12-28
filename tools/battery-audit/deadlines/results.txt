@@ -1,0 +1,58 @@
+upstream
+Wakeup requests 35, cancellations 0, simulated callbacks 35, callbacks without run requests 31, non-wakeup callbacks 2, completions 5, eligibility queries 72
+Completion times (ms) {override=1900000, ready-periodic=1950000, ready-within-window=2100000, unblocked-after-deadline=2190000, unblocked-before-window=2040000}
+Unordered heap probe, earliest eligible 20000 ms, selected 30000 ms
+Window-end overlap (blocked first), one-off completion 105000 ms, callbacks 1, callbacks without run requests 0
+Window-end overlap (one-off first), one-off completion 105000 ms, callbacks 1, callbacks without run requests 0
+Staggered window-end workload (5h one-off deadline, periodic first), requests 29, callbacks 29, callbacks without run requests 28, one-off completion 21600000 ms
+Staggered window-end workload (4h one-off deadline, periodic first), requests 29, callbacks 29, callbacks without run requests 28, one-off completion 17903554 ms
+Staggered window-end workload (4h one-off deadline, one-off first), requests 30, callbacks 29, callbacks without run requests 28, one-off completion 17903554 ms
+Already-due window probe, both jobs completed at 105000 ms
+Late eligibility probe preserved batching after missed deadline
+30 blocked, median CPU ns/trace 9168, eligibility queries/trace 59
+0 blocked heads, 4096 jobs, warm cache, median CPU ns/scan 22, eligibility queries/scan 1
+1 blocked heads, 4096 jobs, warm cache, median CPU ns/scan 61, eligibility queries/scan 2
+2 blocked heads, 4096 jobs, warm cache, median CPU ns/scan 28, eligibility queries/scan 3
+8 blocked heads, 4096 jobs, warm cache, median CPU ns/scan 54, eligibility queries/scan 9
+8 blocked heads, 4096 jobs, cold cache, median CPU ns/scan 59, eligibility queries/scan 9
+128 blocked heads, 4096 jobs, warm cache, median CPU ns/scan 661, eligibility queries/scan 129
+128 blocked heads, 4096 jobs, cold cache, median CPU ns/scan 692, eligibility queries/scan 129
+branch
+Wakeup requests 35, cancellations 0, simulated callbacks 35, callbacks without run requests 31, non-wakeup callbacks 2, completions 5, eligibility queries 72
+Completion times (ms) {override=1900000, ready-periodic=1950000, ready-within-window=2100000, unblocked-after-deadline=2190000, unblocked-before-window=2040000}
+Unordered heap probe, earliest eligible 20000 ms, selected 30000 ms
+Window-end overlap (blocked first), one-off completion 105000 ms, callbacks 1, callbacks without run requests 0
+Window-end overlap (one-off first), one-off completion 105000 ms, callbacks 1, callbacks without run requests 0
+Staggered window-end workload (5h one-off deadline, periodic first), requests 29, callbacks 29, callbacks without run requests 28, one-off completion 21600000 ms
+Staggered window-end workload (4h one-off deadline, periodic first), requests 29, callbacks 29, callbacks without run requests 28, one-off completion 17903554 ms
+Staggered window-end workload (4h one-off deadline, one-off first), requests 30, callbacks 29, callbacks without run requests 28, one-off completion 17903554 ms
+Already-due window probe, both jobs completed at 105000 ms
+Late eligibility probe preserved batching after missed deadline
+30 blocked, median CPU ns/trace 9465, eligibility queries/trace 59
+0 blocked heads, 4096 jobs, warm cache, median CPU ns/scan 21, eligibility queries/scan 1
+1 blocked heads, 4096 jobs, warm cache, median CPU ns/scan 25, eligibility queries/scan 2
+2 blocked heads, 4096 jobs, warm cache, median CPU ns/scan 29, eligibility queries/scan 3
+8 blocked heads, 4096 jobs, warm cache, median CPU ns/scan 60, eligibility queries/scan 9
+8 blocked heads, 4096 jobs, cold cache, median CPU ns/scan 120, eligibility queries/scan 9
+128 blocked heads, 4096 jobs, warm cache, median CPU ns/scan 641, eligibility queries/scan 129
+128 blocked heads, 4096 jobs, cold cache, median CPU ns/scan 725, eligibility queries/scan 129
+candidate
+Wakeup requests 4, cancellations 0, simulated callbacks 4, callbacks without run requests 0, non-wakeup callbacks 2, completions 5, eligibility queries 6
+Completion times (ms) {override=1900000, ready-periodic=1950000, ready-within-window=2100000, unblocked-after-deadline=2190000, unblocked-before-window=2040000}
+Unordered heap probe, earliest eligible 20000 ms, selected 20000 ms
+Window-end overlap (blocked first), one-off completion 105000 ms, callbacks 1, callbacks without run requests 0
+Window-end overlap (one-off first), one-off completion 105000 ms, callbacks 1, callbacks without run requests 0
+Staggered window-end workload (5h one-off deadline, periodic first), requests 1, callbacks 1, callbacks without run requests 0, one-off completion 21600000 ms
+Staggered window-end workload (4h one-off deadline, periodic first), requests 1, callbacks 1, callbacks without run requests 0, one-off completion 17903554 ms
+Staggered window-end workload (4h one-off deadline, one-off first), requests 2, callbacks 1, callbacks without run requests 0, one-off completion 17903554 ms
+Already-due window probe, both jobs completed at 105000 ms
+Late eligibility probe preserved batching after missed deadline
+Candidate edge checks passed
+30 blocked, median CPU ns/trace 7939, eligibility queries/trace 2
+0 blocked heads, 4096 jobs, warm cache, median CPU ns/scan 13, eligibility queries/scan 1
+1 blocked heads, 4096 jobs, warm cache, median CPU ns/scan 28, eligibility queries/scan 2
+2 blocked heads, 4096 jobs, warm cache, median CPU ns/scan 35, eligibility queries/scan 3
+8 blocked heads, 4096 jobs, warm cache, median CPU ns/scan 78, eligibility queries/scan 9
+8 blocked heads, 4096 jobs, cold cache, median CPU ns/scan 2216, eligibility queries/scan 9
+128 blocked heads, 4096 jobs, warm cache, median CPU ns/scan 1031, eligibility queries/scan 129
+128 blocked heads, 4096 jobs, cold cache, median CPU ns/scan 63775, eligibility queries/scan 129
