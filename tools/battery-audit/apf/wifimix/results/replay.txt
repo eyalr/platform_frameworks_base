@@ -1,0 +1,25 @@
+Passed 5 upstream interpreter fixtures
+Passed quiet with 8 matched timing seeds
+Passed no-querier with 8 matched timing seeds
+Passed mixed with 8 matched timing seeds
+Passed busy with 8 matched timing seeds
+Passed mixed-querier with 8 matched timing seeds
+Passed capacity with 8 matched timing seeds
+Passed short-pio with 8 matched timing seeds
+Passed short-pio-minimum-off with 8 matched timing seeds
+Passed full-mld with 8 matched timing seeds
+Passed full-mld-v61 with 8 matched timing seeds
+Passed legacy-v4 with 8 matched timing seeds
+Medians at 250 ms residence across the generated seeds
+profile deliveries-U/P/C query-replies-U/P/C saved-resumes-vs-U/P awake-ms-saved-vs-U/P illustrative-mJ-saved-vs-U/P
+quiet 73/67/38 0/0/29 33/29 8354/7250 74.48/64.96
+no-querier 44.5/38/38 0/0/0 4.5/0 1125/0 10.12/0
+mixed 500/453.5/425 0/0/29 63/27.5 1.664e+04/6875 145.9/61.58
+busy 2252/2046/2016 0/0/29 72.5/13 2.115e+04/3250 177.9/28.96
+mixed-querier 501/454.5/444.5 0/0/10 45/9 1.202e+04/2250 104.5/20.15
+capacity 667/660/660 0/0/0 7/0 1921/0 16.6/0
+short-pio 611.5/565/429.5 0/0/29 158/125.5 4.119e+04/3.192e+04 363.7/284.9
+short-pio-minimum-off 611.5/565/536.5 0/0/29 61.5/27 1.654e+04/6858 143.9/61
+full-mld 425/425/425 29/29/29 0/0 0/0 -1.6e-05/0
+full-mld-v61 425/425/425 29/29/29 0/0 0/0 -1.6e-05/0
+legacy-v4 595.5/595.5/595.5 0/0/0 0/0 0/0 -1.6e-05/0
