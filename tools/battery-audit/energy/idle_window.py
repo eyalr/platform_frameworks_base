@@ -1,0 +1,645 @@
+#!/usr/bin/env python3
+"""Measure screen-off battery, wakeup attribution, and hardware rail deltas."""
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+from statistics import median
+import subprocess
+import sys
+
+import rail_window
+
+
+SUBSYSTEMS = frozenset((
+    "Alarm", "Bluetooth", "Cellular_data", "Sensor", "Sound_trigger", "Unknown", "Wifi",
+))
+ATTRIBUTION = re.compile(r"([A-Za-z_]+) \[([^\[\]]*)\]")
+EVENT = re.compile(
+    r"Wakeup\{mType=([12]), mElapsedMillis=([0-9]+), mUptimeMillis=([0-9]+), "
+    r"mIrqLines=\[[^\]]*\], mResponsibleSubsystems=0x[0-9a-f]+\}"
+)
+DURATION = re.compile(
+    r"(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?(\d+)ms"
+)
+TIMERS = (
+    "battery_ms", "battery_awake_ms", "realtime_ms", "awake_ms",
+    "screen_off_ms", "screen_off_awake_ms",
+)
+DUMP_COMMANDS = {
+    "battery": "dumpsys -t 10 battery",
+    # -c is the live format. Supplying a package without --charged disables history.
+    "timers": "dumpsys -t 10 batterystats -c android",
+    "rails": f"dumpsys -t 10 {rail_window.HAL}",
+    "wakeups": "dumpsys -t 10 batterystats --wakeups",
+}
+CAPTURE_ORDER = {
+    "before": ("battery", "timers", "rails", "wakeups"),
+    "after": ("wakeups", "battery", "timers", "rails"),
+}
+
+
+def digest(value):
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def read_command(phase, rails):
+    identity = (
+        "cat /proc/sys/kernel/random/boot_id && pidof system_server && "
+        "serial=$(getprop ro.boot.serialno) && "
+        'printf "%s\\n" "${serial:-$(getprop ro.serialno)}" && '
+        "getprop ro.build.fingerprint && "
+        "getprop ro.system.build.fingerprint && getprop ro.build.date.utc && "
+        "getprop ro.build.version.incremental"
+    )
+    commands = [identity]
+    for name in CAPTURE_ORDER[phase]:
+        if name != "rails" or rails:
+            commands.extend((
+                f"printf '\\n=== {name} ===\\n'",
+                "cat /proc/uptime",
+                f"{DUMP_COMMANDS[name]} && rc=0 || rc=$?",
+                'printf "\\n=== status=%s ===\\n" "$rc"',
+                "cat /proc/uptime",
+            ))
+    commands.extend(("printf '\\n=== end ===\\n'", identity))
+    return "set -e; " + "; ".join(commands)
+
+
+def parse_identity(output):
+    lines = output.strip().splitlines()
+    if (
+        len(lines) != 7
+        or not rail_window.BOOT_ID.fullmatch(lines[0])
+        or not re.fullmatch(r"[1-9][0-9]*", lines[1])
+        or not re.fullmatch(r"[A-Za-z0-9._-]+", lines[2])
+        or lines[2].lower() == "unknown"
+        or not all(lines[3:])
+    ):
+        raise ValueError("Device identity, system_server PID or build properties are unavailable.")
+    boot, pid, serial, *build = lines
+    return {
+        "boot": digest(boot),
+        "process": digest(boot + ":" + pid),
+        "device": digest(serial),
+        "build": digest("\n".join(build)),
+    }
+
+
+def one_line(output, pattern, error):
+    matches = re.findall(pattern, output, re.MULTILINE)
+    if len(matches) != 1:
+        raise ValueError(error)
+    return matches[0]
+
+
+def parse_battery(output):
+    error = "Live battery state is missing, simulated, or indicates external power."
+    if (
+        "UPDATES STOPPED" in output
+        or not re.search(r"^Current Battery Service state:$", output, re.MULTILINE)
+    ):
+        raise ValueError(error)
+    for source in ("AC", "USB", "Wireless", "Dock"):
+        if one_line(output, rf"^ +{source} powered: (true|false)$", error) != "false":
+            raise ValueError(error)
+    if int(one_line(output, r"^ +status: ([0-9]+)$", error)) not in (3, 4):
+        raise ValueError(error)
+    if one_line(output, r"^ +present: (true|false)$", error) != "true":
+        raise ValueError(error)
+    charge = re.findall(r"^ +Charge counter: ([^\n]+)$", output, re.MULTILINE)
+    if charge and (len(charge) != 1 or not re.fullmatch(r"-?[0-9]{1,10}", charge[0])):
+        raise ValueError("Fuel-gauge charge counter is malformed.")
+    gauge = int(charge[0]) if charge else 0
+    return {
+        "gauge_uah": gauge if gauge > 0 else None,
+        "level_pct": int(one_line(
+            output, r"^ +level: ([0-9]{1,3})$", "Battery level is missing.",
+        )),
+        "temperature_deci_c": int(one_line(
+            output, r"^ +temperature: (-?[0-9]{1,4})$", "Battery temperature is missing.",
+        )),
+    }
+
+
+def parse_timers(output):
+    fields = one_line(
+        output, r"^9,0,l,bt,([^\n]*)$", "Live BatteryStats battery timer row is missing.",
+    ).split(",")
+    if (
+        len(fields) < 8
+        or any(not re.fullmatch(r"[0-9]{1,20}", field) for field in fields[:8])
+        or int(fields[5]) < 1
+    ):
+        raise ValueError("The BatteryStats timer fields are incomplete or unrecognized.")
+    starts, battery, battery_awake, elapsed, awake, epoch, off, off_awake = map(int, fields[:8])
+    result = {
+        "epoch": digest(f"{starts}:{epoch}"),
+        **dict(zip(TIMERS, (battery, battery_awake, elapsed, awake, off, off_awake))),
+    }
+    misc = re.findall(r"^9,0,l,m,([^\n]*)$", output, re.MULTILINE)
+    if misc:
+        values = misc[0].split(",")
+        if len(misc) != 1 or len(values) < 5 or not all(
+            re.fullmatch(r"[0-9]{1,20}", values[index]) for index in (3, 4)
+        ):
+            raise ValueError("The BatteryStats radio or wakelock fields are invalid.")
+        result["partial_wakelock_ms"] = int(values[3])
+        result["mobile_radio_active_ms"] = int(values[4])
+    return result
+
+
+def parse_attribution(value):
+    if value == "N/A":
+        return {}
+    subsystems = {}
+    for field in re.split(r"(?<=\]), ", value):
+        match = ATTRIBUTION.fullmatch(field)
+        if not match or match[1] not in SUBSYSTEMS or match[1] in subsystems:
+            raise ValueError("Unexpected CPU wakeup attribution format.")
+        subsystems[match[1]] = bool(match[2].strip())
+    return subsystems
+
+
+def parse_wakeups(output, end_cs):
+    error = "CPU wakeup history is missing, incomplete, or has an unsupported format."
+    if not output.startswith("CPU wakeup stats:\n"):
+        raise ValueError(error)
+    durations = {}
+    for name in ("wakeup_stats_retention_ms", "wakeup_matching_window_ms"):
+        value = one_line(output, rf"^ +{name}=([^\n]+)$", error)
+        match = DURATION.fullmatch(value.removeprefix("+"))
+        if not match and value != "0":
+            raise ValueError(error)
+        durations[name] = 0 if not match else sum(
+            int(field or 0) * scale
+            for field, scale in zip(match.groups(), (86400000, 3600000, 60000, 1000, 1))
+        )
+    marker = "\n  Wakeup events:\n"
+    if output.count(marker) != 1:
+        raise ValueError(error)
+    section, marker, footer = output.split(marker, 1)[1].partition("  Attribution stats:\n")
+    if not marker:
+        raise ValueError(error)
+    lines = section.splitlines()
+    count = int(one_line(footer, r"^ +Total: ([0-9]+)$", error))
+    if len(lines) != 3 * count or durations["wakeup_stats_retention_ms"] <= 0:
+        raise ValueError(error)
+    events = {}
+    last = end_cs * 10 + 9  # the uptime clock is truncated to centiseconds
+    for index in range(0, len(lines), 3):
+        offset, event, annotation = (line.strip() for line in lines[index:index + 3])
+        match = EVENT.fullmatch(event)
+        if (
+            not re.fullmatch(r"(?:0|[+-](?:\d+[dhms])*\d+ms|--):", offset)
+            or not match
+            or not annotation.startswith("Attribution:")
+        ):
+            raise ValueError(error)
+        elapsed, awake = int(match[2]), int(match[3])
+        if elapsed > last or awake > elapsed or str(elapsed) in events:
+            raise ValueError(error)
+        events[str(elapsed)] = parse_attribution(annotation.partition(":")[2].strip())
+        last = elapsed
+    return {
+        "retention_ms": durations["wakeup_stats_retention_ms"],
+        "matching_ms": durations["wakeup_matching_window_ms"],
+        "events": events,
+    }
+
+
+def parse_capture(output, phase, rails):
+    sections = re.split(r"\n=== (battery|timers|rails|wakeups|end) ===\n", output)
+    expected = [name for name in CAPTURE_ORDER[phase] if name != "rails" or rails] + ["end"]
+    if sections[1::2] != expected:
+        raise ValueError("ADB returned an incomplete capture.")
+    identity = parse_identity(sections[0])
+    if identity != parse_identity(sections[-1]):
+        raise ValueError("Device, boot, build, or system_server changed during capture.")
+
+    readings = {}
+    for name, block in zip(sections[1:-2:2], sections[2:-1:2]):
+        lines = block.splitlines()
+        if len(lines) < 3:
+            raise ValueError("ADB returned an incomplete capture.")
+        status = re.fullmatch(r"=== status=([0-9]+) ===", lines[-2])
+        start = rail_window.uptime_centiseconds(lines[0])
+        end = rail_window.uptime_centiseconds(lines[-1])
+        if not status or end < start:
+            raise ValueError("Capture status or timing brackets are invalid.")
+        raw = "\n".join(lines[1:-2]).strip()
+        if status[1] != "0" or re.search(r"^\*\*\* SERVICE .+ DUMP TIMEOUT ", raw, re.MULTILINE):
+            hint = " See --no-rails." if name == "rails" else ""
+            raise ValueError(f"The {name} dump did not complete.{hint}")
+        if name == "rails":
+            data = rail_window.parse_meter(raw)
+        elif name == "battery":
+            data = parse_battery(raw)
+        elif name == "timers":
+            data = parse_timers(raw)
+        else:
+            data = parse_wakeups(raw, end)
+        readings[name] = {"bracket_cs": [start, end], "data": data}
+    return {"version": 1, "phase": phase, "identity": identity, "readings": readings}
+
+
+def capture(phase, rails, serial):
+    try:
+        result = subprocess.run(
+            ["adb", *(["-s", serial] if serial else []), "shell", read_command(phase, rails)],
+            capture_output=True, encoding="utf-8", errors="replace", timeout=50,
+        )
+    except FileNotFoundError:
+        raise ValueError("adb was not found. Add Android SDK Platform Tools to PATH.") from None
+    except subprocess.TimeoutExpired:
+        raise ValueError("ADB timed out. Check the device connection and retry.") from None
+    if result.returncode:
+        raise ValueError("The ADB session did not complete. Verify the authorized device connection.")
+    return parse_capture(result.stdout, phase, rails)
+
+
+def is_digest(value):
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)
+
+
+def is_uint(value):
+    return type(value) is int and 0 <= value < 2**63
+
+
+def load_snapshot(path):
+    try:
+        snapshot = json.loads(path.read_text(encoding="utf-8"))
+        phase, identity, readings = (snapshot[key] for key in ("phase", "identity", "readings"))
+        if (
+            type(snapshot["version"]) is not int
+            or snapshot["version"] != 1
+            or identity.keys() != {"boot", "process", "device", "build"}
+            or not all(map(is_digest, identity.values()))
+            or readings.keys() not in (
+                set(CAPTURE_ORDER[phase]), set(CAPTURE_ORDER[phase]) - {"rails"},
+            )
+        ):
+            raise ValueError
+        previous_end = 0
+        for name in CAPTURE_ORDER[phase]:
+            if name not in readings:
+                continue
+            start, end = readings[name]["bracket_cs"]
+            if not is_uint(start) or not is_uint(end) or not previous_end <= start <= end:
+                raise ValueError
+            previous_end = end
+        battery = readings["battery"]["data"]
+        gauge = battery["gauge_uah"]
+        if (
+            (gauge is not None and (not is_uint(gauge) or not gauge))
+            or not is_uint(battery["level_pct"])
+            or battery["level_pct"] > 100
+            or type(battery["temperature_deci_c"]) is not int
+        ):
+            raise ValueError
+        timers = readings["timers"]["data"]
+        if (
+            not is_digest(timers["epoch"])
+            or not set(TIMERS) <= timers.keys()
+            or not all(is_uint(value) for key, value in timers.items() if key != "epoch")
+        ):
+            raise ValueError
+        wakeups = readings["wakeups"]["data"]
+        if (
+            not is_uint(wakeups["retention_ms"])
+            or not wakeups["retention_ms"]
+            or not is_uint(wakeups["matching_ms"])
+        ):
+            raise ValueError
+        for ts, attrs in wakeups["events"].items():
+            if (
+                not re.fullmatch(r"0|[1-9][0-9]{0,18}", ts)
+                or int(ts) > readings["wakeups"]["bracket_cs"][1] * 10 + 9
+                or not attrs.keys() <= SUBSYSTEMS
+                or any(type(value) is not bool for value in attrs.values())
+            ):
+                raise ValueError
+        if "rails" in readings:
+            rails = readings["rails"]["data"]
+            if not rails or any(
+                not re.fullmatch(rail_window.LABEL, name) or name != name.strip()
+                or not is_uint(value) for name, value in rails.items()
+            ):
+                raise ValueError
+    except (AttributeError, KeyError, TypeError, ValueError):
+        raise ValueError(f"Invalid idle snapshot: {path}") from None
+    return snapshot
+
+
+def duration_bounds(first, last):
+    return (
+        last["bracket_cs"][0] * 10 - first["bracket_cs"][1] * 10 - 9,
+        last["bracket_cs"][1] * 10 - first["bracket_cs"][0] * 10 + 9,
+    )
+
+
+def timed_interval(first, last):
+    minimum, maximum = duration_bounds(first, last)
+    return {"seconds": (minimum + maximum) / 2000,
+            "timing_plus_minus_s": (maximum - minimum) / 2000}
+
+
+def timer_report(first, last):
+    start, end = first["data"], last["data"]
+    if start["epoch"] != end["epoch"]:
+        raise ValueError("The BatteryStats accounting period changed during the window.")
+    delta = {key: end[key] - start[key] for key in TIMERS}
+    elapsed = delta["realtime_ms"]
+    low_ms, high_ms = duration_bounds(first, last)
+    if any(value < 0 for value in delta.values()) or not low_ms - 1 <= elapsed <= high_ms + 1:
+        raise ValueError("BatteryStats timers decreased or disagree with elapsed time.")
+    awake = delta["screen_off_awake_ms"]
+    off = delta["screen_off_ms"]
+    if (
+        not off
+        or abs(elapsed - delta["battery_ms"]) > 2
+        or abs(delta["battery_ms"] - off) > 2
+        or abs(delta["awake_ms"] - delta["battery_awake_ms"]) > 2
+        or abs(delta["battery_awake_ms"] - awake) > 2
+        or awake > off
+    ):
+        raise ValueError("BatteryStats indicates the device was plugged in or the screen was on.")
+    report = {
+        "window_s": elapsed / 1000,
+        "screen_off_s": off / 1000,
+        "screen_off_awake_s": awake / 1000,
+        "screen_off_suspend_s": (off - awake) / 1000,
+        "screen_off_awake_pct": 100 * awake / off,
+    }
+    for metric in ("partial_wakelock_ms", "mobile_radio_active_ms"):
+        if (metric in start) != (metric in end):
+            raise ValueError("BatteryStats radio or wakelock availability changed during the window.")
+        if metric in start:
+            difference = end[metric] - start[metric]
+            if difference < 0:
+                raise ValueError("A BatteryStats radio or wakelock counter decreased.")
+            report[metric.removesuffix("_ms") + "_s"] = difference / 1000
+    return report
+
+
+def wakeup_report(first, last):
+    start, end = first["data"], last["data"]
+    settings = ("retention_ms", "matching_ms")
+    if any(start[key] != end[key] for key in settings):
+        raise ValueError("CPU wakeup retention or matching settings changed during the window.")
+    # Exclude bracket edges and allow activity after each wakeup to be matched.
+    guard_ms = max(1000, end["matching_ms"] + 10)
+    begin = first["bracket_cs"][1] * 10 + 9
+    finish = last["bracket_cs"][0] * 10 - guard_ms
+    duration_ms = finish - begin
+    if duration_ms <= 0:
+        raise ValueError("The CPU wakeup window is too short for its attribution settings.")
+    oldest_retained = last["bracket_cs"][1] * 10 + 9 - end["retention_ms"]
+    if begin <= oldest_retained:
+        raise ValueError("The CPU wakeup window exceeds the conservative retention bound.")
+    if any(
+        int(ts) > oldest_retained and ts not in end["events"] for ts in start["events"]
+    ):
+        raise ValueError("Previously recorded CPU wakeups disappeared within the retention bound.")
+    events = [attrs for ts, attrs in end["events"].items() if begin < int(ts) < finish]
+    counts = {
+        name: {"responsible": sum(name in event for event in events),
+               "matched_activity": sum(event.get(name, False) for event in events)}
+        for name in sorted(SUBSYSTEMS)
+    }
+    return {
+        "window_s": duration_ms / 1000,
+        "end_guard_s": guard_ms / 1000,
+        "supported_events": len(events),
+        "events_without_subsystem": sum(not event for event in events),
+        "supported_events_per_hour": len(events) * 3600000 / duration_ms,
+        "by_subsystem": counts,
+    }
+
+
+def compare(before, after, completed=None):
+    identity = before["identity"]
+    if before["phase"] != "before" or after["phase"] != "after":
+        raise ValueError("Expected a before snapshot followed by an after snapshot.")
+    if identity != after["identity"]:
+        raise ValueError("The device, boot, build, or system_server differs between snapshots.")
+    first, last = before["readings"], after["readings"]
+    if first.keys() != last.keys():
+        raise ValueError("Capture sources changed between snapshots.")
+    if max(row["bracket_cs"][1] for row in first.values()) >= min(
+        row["bracket_cs"][0] for row in last.values()
+    ):
+        raise ValueError("Capture windows overlap or are in reverse order.")
+
+    timers = timer_report(first["timers"], last["timers"])
+    wakeups = wakeup_report(first["wakeups"], last["wakeups"])
+    start_battery, end_battery = first["battery"]["data"], last["battery"]["data"]
+    if end_battery["level_pct"] > start_battery["level_pct"]:
+        raise ValueError("Battery level increased during the window.")
+    gauge_start, gauge_end = start_battery["gauge_uah"], end_battery["gauge_uah"]
+    if (gauge_start is None) != (gauge_end is None):
+        raise ValueError("Fuel-gauge charge availability changed during the window.")
+    charge = None
+    if gauge_start is not None:
+        timing = timed_interval(first["battery"], last["battery"])
+        mah_used = (gauge_start - gauge_end) / 1000
+        if mah_used < 0:
+            raise ValueError("Fuel-gauge charge increased during the window.")
+        charge = {
+            **timing, "used_mAh": mah_used, "mean_mA": mah_used * 3600 / timing["seconds"],
+        }
+    rails = None
+    if "rails" in first:
+        timing = timed_interval(first["rails"], last["rails"])
+        deltas = rail_window.rail_deltas(first["rails"]["data"], last["rails"]["data"])
+        rails = {
+            **timing,
+            "channels": {name: {"delta_mJ": value / 100,
+                                "mean_mW": value / (100 * timing["seconds"])}
+                         for name, value in sorted(deltas.items())},
+        }
+    if completed:
+        wakeups["supported_events_per_completed_job"] = wakeups["supported_events"] / completed
+        if charge:
+            charge["mAh_per_completed_job"] = charge["used_mAh"] / completed
+        if rails:
+            for channel in rails["channels"].values():
+                channel["mJ_per_completed_job"] = channel["delta_mJ"] / completed
+    return {
+        "completed_jobs": completed,
+        "battery_endpoints": {
+            "level_pct": [start_battery["level_pct"], end_battery["level_pct"]],
+            "temperature_c": [start_battery["temperature_deci_c"] / 10,
+                              end_battery["temperature_deci_c"] / 10],
+        },
+        "timers": timers,
+        "wakeups": wakeups,
+        "charge": charge,
+        "rails": rails,
+    }
+
+
+BUILDS = ("upstream", "prior_fork", "candidate")
+
+
+def study_metrics(report):
+    timers, wakeups = report["timers"], report["wakeups"]
+    metrics = {
+        "screen_off_awake_pct": timers["screen_off_awake_pct"],
+        "supported_wakeups_per_hour": wakeups["supported_events_per_hour"],
+    }
+    for metric in ("partial_wakelock_s", "mobile_radio_active_s"):
+        if metric in timers:
+            metrics[metric + "_per_hour"] = timers[metric] * 3600 / timers["window_s"]
+    if report["completed_jobs"]:
+        metrics["supported_wakeups_per_completed_job"] = wakeups["supported_events_per_completed_job"]
+    for subsystem, counts in wakeups["by_subsystem"].items():
+        for key, count in counts.items():
+            metrics[f"{subsystem}/{key}_per_hour"] = count * 3600 / wakeups["window_s"]
+    if report["charge"]:
+        for key in ("mean_mA", "mAh_per_completed_job"):
+            if key in report["charge"]:
+                metrics[key] = report["charge"][key]
+    if report["rails"]:
+        for name, channel in report["rails"]["channels"].items():
+            for key in ("mean_mW", "mJ_per_completed_job"):
+                if key in channel:
+                    metrics[f"{name}/{key}"] = channel[key]
+    return metrics
+
+
+def summarize(values):
+    return {"median": median(values), "min": min(values), "max": max(values)}
+
+
+def study(path):
+    try:
+        plan = json.loads(path.read_text(encoding="utf-8"))
+        target, offered, blocks = (plan[key] for key in ("target_seconds", "offered_jobs", "blocks"))
+        if not is_uint(target) or not target or not is_uint(offered) or not isinstance(blocks, list):
+            raise ValueError
+        if not blocks:
+            raise ValueError
+    except (KeyError, TypeError, ValueError):
+        raise ValueError("Invalid study manifest.") from None
+
+    identities = {}
+    used_intervals = {}
+    sample_keys = None
+    matched_completions = None
+    all_reports = []
+    for index, block in enumerate(blocks, 1):
+        reports = {}
+        try:
+            if block.keys() != set(BUILDS):
+                raise ValueError("A block needs exactly upstream, prior_fork and candidate.")
+            for build in BUILDS:
+                spec = block[build]
+                completed = spec["completed_jobs"]
+                if not is_uint(completed) or completed > offered:
+                    raise ValueError("Completed jobs must be between zero and the offered job count.")
+                if matched_completions is None:
+                    matched_completions = completed
+                if completed != matched_completions:
+                    raise ValueError("All study windows need the same number of completed jobs.")
+                before = load_snapshot(path.parent / spec["before"])
+                after = load_snapshot(path.parent / spec["after"])
+                report = compare(before, after, completed)
+                identity = before["identity"]
+                key = (identity["device"], identity["build"])
+                if identities.setdefault(build, key) != key:
+                    raise ValueError("A study arm changed devices or builds.")
+                timing = report["timers"]["window_s"]
+                if abs(timing - target) > max(2, target * 0.02):
+                    raise ValueError("A window fell outside the study duration tolerance.")
+                start = min(row["bracket_cs"][0] for row in before["readings"].values())
+                finish = max(row["bracket_cs"][1] for row in after["readings"].values())
+                intervals = used_intervals.setdefault(identity["boot"], [])
+                if any(start <= end and finish >= begin for begin, end in intervals):
+                    raise ValueError("Study windows overlap or reuse a capture from the same boot.")
+                intervals.append((start, finish))
+                reports[build] = report
+
+            for field, tolerance in (("level_pct", 5), ("temperature_c", 2)):
+                values = [report["battery_endpoints"][field][0] for report in reports.values()]
+                if max(values) - min(values) > tolerance:
+                    raise ValueError("Starting battery levels or temperatures differ across the block.")
+            for report in reports.values():
+                channels = report["rails"]["channels"] if report["rails"] else {}
+                keys = (report["charge"] is not None, channels.keys(), report["timers"].keys())
+                if sample_keys is None:
+                    sample_keys = keys
+                if sample_keys != keys:
+                    raise ValueError("Measurement sources or exposed rail labels differ across runs.")
+        except (AttributeError, KeyError, TypeError):
+            raise ValueError(f"Block {index} has invalid run fields.") from None
+        except ValueError as exc:
+            raise ValueError(f"Block {index}. {exc}") from None
+        all_reports.append(reports)
+
+    if len({device for device, build in identities.values()}) != 1:
+        raise ValueError("The three builds must be tested on the same phone.")
+    if len({build for device, build in identities.values()}) != len(BUILDS):
+        raise ValueError("The three builds must expose distinct build identities.")
+
+    metrics = {build: [study_metrics(block[build]) for block in all_reports] for build in BUILDS}
+    common_keys = set.intersection(*(set(sample) for samples in metrics.values() for sample in samples))
+    return {
+        "target_seconds": target, "offered_jobs_per_window": offered,
+        "blocks": all_reports,
+        "per_build": {
+            build: {key: summarize([sample[key] for sample in metrics[build]])
+                    for key in sorted(common_keys)}
+            for build in BUILDS
+        },
+        "candidate_minus_control_paired": {
+            control: {
+                key: summarize([candidate[key] - baseline[key] for candidate, baseline in
+                                zip(metrics["candidate"], metrics[control])])
+                for key in sorted(common_keys)
+            }
+            for control in ("upstream", "prior_fork")
+        },
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("-s", "--serial", help="ADB transport to select before the subcommand")
+    actions = parser.add_subparsers(dest="action", required=True)
+    snapshot = actions.add_parser("snapshot", help="Capture a read-only endpoint to a new local file")
+    snapshot.add_argument("phase", choices=CAPTURE_ORDER)
+    snapshot.add_argument("path", type=Path)
+    snapshot.add_argument("--no-rails", action="store_true", help="Skip the optional live HAL read")
+    comparison = actions.add_parser("compare", help="Report window deltas and rates in JSON")
+    comparison.add_argument("before", type=Path)
+    comparison.add_argument("after", type=Path)
+    comparison.add_argument("--completed", type=int, help="Successful workload jobs in the window")
+    matched = actions.add_parser("study", help="Compare repeated blocks of all three builds")
+    matched.add_argument("manifest", type=Path)
+    args = parser.parse_args()
+    try:
+        if args.action == "snapshot":
+            result = capture(args.phase, not args.no_rails, args.serial)
+            with args.path.open("x", encoding="utf-8") as file:
+                json.dump(result, file, indent=2, sort_keys=True)
+                file.write("\n")
+            print(f"Saved idle {args.phase} snapshot to {args.path}.")
+            return 0
+        if args.action == "compare":
+            if args.completed is not None and not is_uint(args.completed):
+                raise ValueError("Completed jobs must be a nonnegative integer.")
+            result = compare(load_snapshot(args.before), load_snapshot(args.after), args.completed)
+        else:
+            result = study(args.manifest)
+        print(json.dumps(result, indent=2, sort_keys=True, allow_nan=False))
+    except (OSError, ValueError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

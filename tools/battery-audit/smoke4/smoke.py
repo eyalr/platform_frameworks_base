@@ -10,6 +10,7 @@ import sys
 import tempfile
 
 BASE = "008444ab4b0b846a884dcbe6de97d8d5cd4e7451"
+BATTERY_PRIOR = "060bfa8cdb62efb3359229883a97ad06cfa649a2"
 SCROLL_BASE = "e4383d5b6508c8114e7d58c5a7e0e9d8197d7394"
 SYNC4 = "fd893a2a54e13c15702335a11990f944a9117c6f"
 LAUNCHER_BASE = "91b64952f67240db038e90bfeed2c7e297697d9c"
@@ -26,6 +27,19 @@ EDGE = WIDGET / "EdgeEffect.java"
 SHARED_EDGE = WIDGET / "ScrollStretchEdgeEffect.java"
 CONTENT = Path("services/core/java/com/android/server/content")
 SCHEDULER = Path("apex/jobscheduler/service/java/com/android/server/job/JobSchedulerService.java")
+CONTROLLERS = SCHEDULER.parent / "controllers"
+ALARMS = SCHEDULER.parent.parent / "alarm"
+CONTROLLER_TESTS = Path("services/tests/mockingservicestests/src/com/android/server/job/controllers")
+ALARM_SERVICE = ALARMS / "AlarmManagerService.java"
+ALARM_WINDOW = ALARMS / "AlarmDeliveryWindow.java"
+SCHEDULER_OUTPUTS = (
+    SCHEDULER, CONTROLLERS / "ConnectivityController.java", CONTROLLERS / "TimeController.java",
+    CONTROLLER_TESTS / "ConnectivityControllerTest.java", CONTROLLER_TESTS / "TimeControllerTest.java",
+    ALARM_SERVICE, ALARM_WINDOW,
+)
+SCHEDULER_REPLAY_INPUTS = (
+    *SCHEDULER_OUTPUTS[:3], CONTROLLERS / "JobStatus.java", CONTROLLERS / "StateController.java",
+)
 GNSS = Path("services/core/java/com/android/server/location/gnss")
 FAST_SCROLL = Path("src/com/android/launcher3/views/RecyclerViewFastScroller.java")
 HERE = Path(__file__).resolve().parent
@@ -120,6 +134,64 @@ def verify_final_sync(fixtures, framework, reconnect, perf, work):
     verify_patch(framework, reconnect, perf, patch, work)
 
 
+def scheduler_hashes(fixtures):
+    try:
+        manifest = deliver(fixtures, "smoke4", "jobscheduler-blobs.txt")
+    except FileNotFoundError:
+        return {}
+    entries = {}
+    for line in manifest.read_text().splitlines():
+        match = re.fullmatch(r"([0-9a-f]{40})  (\S+)", line)
+        if not match or Path(match[2]) in entries:
+            raise ValueError(f"Invalid JobScheduler blob manifest: {manifest}")
+        entries[Path(match[2])] = match[1]
+    if entries.keys() != set(SCHEDULER_OUTPUTS):
+        raise ValueError(f"Unexpected paths in JobScheduler blob manifest: {manifest}")
+    return entries
+
+
+def smoke_scheduler(fixtures, framework, perf, work):
+    patch = deliver(fixtures, "activehandoff", "network_activity_handoff.patch")
+    handoff_outputs = {path: pair[1] for path, pair in patch_entries(patch).items()}
+    expected = scheduler_hashes(fixtures)
+
+    def published(path, optional=False):
+        try:
+            return git(framework, "rev-parse", "--verify", "--quiet",
+                       f"{perf}:{path.as_posix()}").decode().strip()
+        except subprocess.CalledProcessError:
+            if not optional:
+                raise
+            return None
+
+    legacy = all(published(path) == sha for path, sha in handoff_outputs.items())
+    if legacy and expected:
+        legacy = not any(published(path, optional=True) == sha for path, sha in expected.items())
+    handoff = verify_patch(framework, BASE, perf if legacy else BATTERY_PRIOR,
+                           patch, work / "activehandoff")
+    run(handoff_fixture(fixtures, work), handoff)
+    if legacy:
+        return
+    if not expected:
+        raise ValueError("Missing smoke4/jobscheduler-blobs.txt for the selected performance ref")
+    for path, sha in expected.items():
+        actual = published(path)
+        if actual != sha:
+            raise ValueError(f"{perf}:{path}: expected {sha}, published {actual}")
+        print(f"PASS published {path} {actual}", flush=True)
+
+    roots = [export(framework, ref, work / label, SCHEDULER_REPLAY_INPUTS)
+             for label, ref in (("scheduler-base", BASE), ("scheduler-prior", BATTERY_PRIOR),
+                                ("scheduler-candidate", perf))]
+    export(framework, BATTERY_PRIOR, roots[1], (ALARM_SERVICE,))
+    export(framework, perf, roots[2], (ALARM_SERVICE, ALARM_WINDOW))
+    for name in ("activation", "deadlines"):
+        run(deliver(fixtures, name, "replay.py"), *roots)
+
+    energy = deliver(fixtures, "energy", "idle_window.py").parent
+    subprocess.run([sys.executable, "-B", "-m", "unittest", "discover", "-s", energy], check=True)
+
+
 def smoke(args, work):
     fw, launcher = args.framework, args.launcher
     perf, lists = revision(fw, args.framework_perf), revision(fw, args.list_perf)
@@ -165,8 +237,7 @@ def smoke(args, work):
     export(fw, BASE, gnss / GNSS, (GNSS / "ExponentialBackOff.java",), flat=True)
     run(fixture("psds", "run_host.py"), gnss / GNSS)
 
-    handoff = verified("activehandoff", "network_activity_handoff.patch")
-    run(handoff_fixture(args.fixtures, work), handoff)
+    smoke_scheduler(args.fixtures, fw, perf, work)
 
     sync = verified("sync4", "0001-sync-preserve-bound-adapters.patch", after=sync_perf)
     export(fw, BASE, sync, (CONTENT / "SyncStorageEngine.java", SCHEDULER))

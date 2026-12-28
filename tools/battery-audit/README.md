@@ -6,6 +6,27 @@ This review uses public Android 17 QPR2 sources. No retail phone was connected, 
 
 The five original changes cover Launcher3, ranking transport, SystemUI, JobScheduler and alarm delivery. The framework branch also includes [compact notification ranking keys](https://github.com/eyalr/platform_frameworks_base/commit/e298ade4654dcc31dc8820d87a19bd4f016b57e4). Patch files in the test folders are inputs for the verifiers. Use the clean revisions specified in each folder. The separate experiment branches start at the pinned framework revision so each change can be evaluated on its own.
 
+## JobScheduler wakeups and radio activity
+
+The [deadline change](deadlines/README.md) is enabled by default. A periodic deadline only removes the time constraint. For example, a job that still needs charging cannot use that wakeup while the phone is unplugged. The scheduler keeps one-off override deadlines, revisits blocked work when constraints change, and selects the earliest eligible job even when the head of the deadline queue is blocked. Apps keep the same JobScheduler API.
+
+These host replays compare [Android 17 QPR2](https://github.com/eyalr/platform_frameworks_base/tree/008444ab4b0b846a884dcbe6de97d8d5cd4e7451), the [preceding battery branch](https://github.com/eyalr/platform_frameworks_base/tree/060bfa8cdb62efb3359229883a97ad06cfa649a2), and this revision. The last column enables an additional [network activity experiment](activation/README.md) on this revision.
+
+| Scenario | Upstream | Prior fork | Current default | Experiment enabled |
+| --- | ---: | ---: | ---: | ---: |
+| Wake-capable deadline callbacks with prompt delivery | 35 | 35 | 4 | 4 |
+| Wake-capable deadline callbacks with staggered blocked jobs and delivery at the end of the alarm window | 29 | 29 | 1 | 1 |
+| Modeled incremental radio energy when a late minimum-latency timer misses an active network | 3,060 mJ | 3,060 mJ | 3,060 mJ | 18 mJ |
+| Modeled incremental radio energy when a later transfer already covers the job and the first offer waits 750 ms | 0 mJ | 0 mJ | 0 mJ | 135 mJ |
+
+The deadline replay exercises the same time controller in both configurations. All five simulated dispatch times matched in the prompt-delivery scenario. Each staggered run delivered the same one-off job. The counts are simulated alarm deliveries. The device may already be awake or multiple alarms may share a resume.
+
+Registering the useful alarm earlier can give Android more time to defer it. The scheduler uses the skipped timestamps to limit that effect without waking the device at those timestamps. This adds work when programming a new alarm behind many blocked jobs. Unrelated alarms and changing constraints can still alter actual delivery times. The [deadline results](deadlines/results.txt) include the registration and queue scan costs.
+
+The radio replay uses one 128 KiB transfer and a 16-second tail model. A fresh signal can let eligible work use the current network activity, but it cannot tell the scheduler that another transfer would have covered that work later. The experiment stays off by default. The minimum-latency alarm itself cannot wake the phone.
+
+Use the [offline suite](smoke4/README.md) to verify the source revisions and replay the scenarios. The [screen-off measurement guide](energy/README.md#benchmark-screen-off-jobscheduler-changes) covers matched phone runs, CPU wakeup attribution, suspend time, charge and per-rail energy. Device measurements are pending.
+
 ## Animation frames and cellular transfers
 
 The following changes were added to the two performance branches. Each row describes a particular host test. These counts measure different kinds of work and cannot be added together.

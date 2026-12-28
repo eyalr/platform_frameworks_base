@@ -53,3 +53,87 @@ If the live HAL is unavailable, inaccessible, or returns an unexpected format, t
 - The Android 17 AIDL specifies measured energy since boot per available channel. The public Pixel HAL reads its meter on demand and formats cumulative energy in `mWs`. [Android 17 interface](https://android.googlesource.com/platform/hardware/interfaces/+/android17-release/power/stats/aidl/android/hardware/power/stats/IPowerStats.aidl#104) · [Public Pixel HAL implementation](https://android.googlesource.com/platform/hardware/google/pixel/+/refs/heads/main/powerstats/PowerStatsAidl.cpp#227)
 - The framework `dumpsys powerstats` provides inventories and logger statistics. Its `--proto meter` path exports logged samples, so the script requests the Pixel HAL directly for each endpoint. [Framework binder dump](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/services/core/java/com/android/server/powerstats/PowerStatsService.java) · [PowerStatsLogger](https://android.googlesource.com/platform/frameworks/base/+/17a9444321c934e85fb1db985ed2d442cb5999b7/services/core/java/com/android/server/powerstats/PowerStatsLogger.java)
 - Run `python -B -m unittest -v` with the test files beside the scripts. The tests use synthetic dumps shaped like the public implementations and exercise both report commands. Hardware access and exact label formatting on a retail Pixel 9 Pro XL build are unverified.
+
+## Benchmark screen-off JobScheduler changes
+
+Use the same unplugged phone with three images built from upstream, the prior fork, and the candidate containing both JobScheduler fixes. Use images with distinct build properties, and record the exact source revisions and build settings for your results. Use wireless ADB, disable Always-on Display or keep its setting identical, and let the phone settle after each install. Match the location, signal conditions, apps, radio settings, starting battery level and temperature. Alternate the order of the builds across at least three blocks. Each block contains one run of each build for the same scenario.
+
+Use a workload driver that can schedule the same work locally, verify successes, and record offered jobs, successful jobs, and relevant timing. Check the installed scheduler flags and thresholds before the window with `battery_baseline.py`. Keep the display off and leave the phone alone throughout each recording. The scripts read existing state twice over ADB and leave no polling or trace running.
+
+- **Charging-blocked periodic jobs.** Schedule the same periodic jobs requiring charging in each run and leave the phone unplugged for enough periods to exercise the old deadline behavior. Begin before the first relevant deadline and record zero successful completions on each build. Run a one-off control separately.
+- **Cellular burst with a delayed eligibility timer.** Use metered-permitted one-off jobs, enable per-network connectivity batching, and keep batches below the count-based release threshold before the burst. Arrange for a job's minimum latency to elapse while its nonwakeup timer can be delayed during suspend, then trigger a fresh activity burst on the same active cellular network. Log offered jobs, exact alarm or burst timing from the driver, actual completion times, and successful execution count to distinguish same-wake dispatch from delayed execution. Finish the same work by the end of each window. Verify that cellular is the system default network and carries the workload during the burst. One possible management setup is an isolated Wi-Fi LAN for ADB while validated cellular remains the system default. Verify that routing arrangement on each build before interpreting the result.
+
+Run two separate three-way cellular studies. In the first, use upstream, the prior fork, and the candidate with its experimental activation path at the default setting. For the second, use fresh windows for all three arms and opt in on the same candidate build using the [internal activation experiment configuration](../activation/README.md). Record the gate state with each study and keep the per-network batching flag, thresholds, workload, and radio setup matched across them. Apply and verify any configuration changes before taking the first snapshot. Test both the delayed-callback case and a case where the ordinary callback already overlaps a warm radio period. The host model shows that earlier dispatch can save radio time in the former case and add radio-active time in the latter. Measure both on the device.
+
+Use Python 3.10 or later and Platform Tools. This example takes a 30-minute window on a POSIX host. Adjust the duration for the scenario and keep it below the reported wakeup retention, normally one day. Start with 30–60 minutes for the cellular case and extend when charge deltas are noisy. Put `-s DEVICE` before `snapshot` when selecting an authorized ADB transport.
+
+```sh
+umask 077
+python3 idle_window.py snapshot before run-before.json &&
+  sleep 1800 &&
+  python3 idle_window.py snapshot after run-after.json
+python3 idle_window.py compare run-before.json run-after.json --completed 12 > run-report.json
+```
+
+Use the same rail mode at both endpoints and across every build. Where the live Power Stats HAL meter is unavailable, pass `--no-rails` to both snapshot commands. The other reads still run. Keep snapshots local because they contain device and boot digests and boot-relative event times. The report contains aggregate metrics, rail labels and endpoint temperature and level. Raw dumps, package names, UIDs and IRQ details are excluded.
+
+### Match three builds and report paired differences
+
+Use one manifest per workload and repeat the block for each matched set. Paths are relative to the manifest. `offered_jobs` is the fixed work offered per window, and `completed_jobs` is the successful count from the workload driver. Use `0` in all arms for deliberately blocked work. Start phase, work unit and completion criterion must be the same across all arms.
+
+```json
+{
+  "target_seconds": 1800,
+  "offered_jobs": 12,
+  "blocks": [
+    {
+      "upstream": {"before": "upstream-1-before.json", "after": "upstream-1-after.json", "completed_jobs": 12},
+      "prior_fork": {"before": "prior-1-before.json", "after": "prior-1-after.json", "completed_jobs": 12},
+      "candidate": {"before": "candidate-1-before.json", "after": "candidate-1-after.json", "completed_jobs": 12}
+    }
+  ]
+}
+```
+
+```sh
+python3 idle_window.py study manifest.json > study-report.json
+```
+
+The study verifies one phone, distinct and stable builds, no reused or overlapping intervals from a boot, matching sources and completions, and window duration within 2% or 2 seconds of the target, whichever is larger. Within each block, starting levels must be within five percentage points and starting temperatures within 2 °C. It reports per-build medians and ranges and calculates candidate-minus-control differences within each block against both upstream and the prior fork. Treat differences comparable to run-to-run spread as inconclusive. A study of the combined candidate tests its net effect. Use the separate scenarios to exercise each path, and include individual-fix builds in separate runs if causal isolation is needed.
+
+### Read the measurements
+
+- `timers` reports screen-off elapsed, awake and suspended seconds. The suspended interval is the difference between screen-off realtime and uptime. BatteryStats real and on-battery elapsed times must agree and screen-off time must cover the interval, within 2 ms of counter rounding. Mobile-radio-active time and the aggregate partial-wakelock timer are reported when their BatteryStats fields are present. Overlapping wakelock holds can contribute to the aggregate timer. Use an available modem rail to measure energy. [BatteryStats counters](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/core/java/android/os/BatteryStats.java)
+- `wakeups` counts each retained and supported CPU wakeup once. `responsible` counts events attributed to an IRQ-mapped subsystem, and `matched_activity` counts those with at least one matching activity for that subsystem. An event can contribute to several subsystems. These counters omit aborts, unsupported or unmapped reasons, and wakeups outside the guarded interval. They also omit any unexposed wakeups lost below the Android framework. The end guard allows matching activity to be recorded and reduces contamination from the after ADB connection. ADB can still disturb the idle state. [Framework attribution](../../../services/core/java/com/android/server/power/stats/wakeups/CpuWakeupStats.java)
+- `charge` reports endpoint fuel-gauge change in mAh and mean current in mA. Battery voltage varies, so the report keeps charge in mAh. Zero can indicate gauge resolution or a stale reading, and an increasing gauge reading invalidates the run. Hardware `rails` report each exposed channel independently in mJ and mean mW, with separate timing bounds. The earlier rail timing and channel coverage limitations also apply here.
+- Compare mode accepts a successful completion count for per-job charge, rail and supported wakeup ratios. A zero completion count yields time-normalized metrics only. Entries for the wakeup, gauge and rail sources show their own intervals. Keep the workload away from the capture brackets to give each source the same work.
+
+### Confirm suspend and resume in a separate Perfetto run
+
+Run this optional diagnostic with the same phone setup to correlate the timing of suspends and resumes with the workload. The trace contains only the requested suspend tracepoint and Perfetto metadata. Keep it local. Trace collection and the open ADB connection can change idle behavior, so collect battery and wakeup figures in separate untraced windows. [Perfetto command line](https://perfetto.dev/docs/reference/perfetto-cli) · [Android suspend analysis](https://perfetto.dev/docs/analysis/stdlib-docs#android-suspend)
+
+```sh
+adb shell -T perfetto --txt -c - -o - > suspend.perfetto-trace <<'EOF'
+buffers { size_kb: 2048 fill_policy: RING_BUFFER }
+duration_ms: 1800000
+data_sources {
+  config {
+    name: "linux.ftrace"
+    ftrace_config { ftrace_events: "power/suspend_resume" }
+  }
+}
+EOF
+```
+
+Open the trace with `trace_processor_shell suspend.perfetto-trace` and run these queries. Confirm a suspend track is present and check for ftrace loss, data loss, or parsing errors in `stats` before interpreting the totals. Inspect the suspend slices through both edges of the trace and treat partial edge intervals as incomplete.
+
+```sql
+SELECT name, value FROM stats WHERE severity IN ('error', 'data_loss') AND value != 0;
+INCLUDE PERFETTO MODULE android.suspend;
+SELECT power_state, count(*) AS intervals, sum(dur) / 1e9 AS seconds
+FROM android_suspend_state
+WHERE dur > 0
+GROUP BY power_state;
+```
+
+The paired capture and study commands have been checked with synthetic Android dumps. Phone measurements are pending.

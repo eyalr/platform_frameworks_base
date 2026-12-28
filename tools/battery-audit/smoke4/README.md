@@ -16,6 +16,7 @@ By default the runner checks the locally available `origin/perf/android17-batter
 | Stock frameworks/base | `008444ab4b0b846a884dcbe6de97d8d5cd4e7451` |
 | Earlier framework stretch base | `e4383d5b6508c8114e7d58c5a7e0e9d8197d7394` |
 | Sync reconnect publication | `fd893a2a54e13c15702335a11990f944a9117c6f` |
+| Prior framework battery branch before the activation and periodic-deadline changes | `060bfa8cdb62efb3359229883a97ad06cfa649a2` |
 | Stock Launcher3 | `91b64952f67240db038e90bfeed2c7e297697d9c` |
 | Launcher3 width fix before instrumented test | `c59b50a73046edb3100a361912e69746cfc61769` |
 | Launcher3 publication with regression test | `63a5b821c5c9e3f38f957c61616c4c016bd84e3b` |
@@ -25,3 +26,5 @@ The suite checks both scroll axes, ListView and GridView stretch, the solid text
 When the sibling [combined sync patch](../sync8/combined-after-reconnect.patch) is present, the runner also applies it to the pinned reconnect revision and checks the resulting four files against the selected performance ref. The [additional sparse verification](sync8-sparse-verification.txt) includes deliberate one-byte changes in each output and an explicit skip test with the patch missing. Use the [full scheduler comparison](../sync8/README.md) to exercise the final decoder and key formatter.
 
 The handoff replay uses a temporary copy that stops at its existing benchmark boundary. Sync reconnect uses the original runner with `--forks 1`, which includes one round of its built-in timings. This suite reports no benchmark conclusions.
+
+For a performance ref containing the two revised JobScheduler paths, the runner checks the original handoff patch against the pinned prior battery revision. It then verifies the selected ref's JobScheduler service, two controllers, two platform test files, AlarmManagerService, and AlarmDeliveryWindow against [jobscheduler-blobs.txt](jobscheduler-blobs.txt). It runs the [activation replay](../activation/README.md) and [periodic deadline replay](../deadlines/README.md) with all three staged source trees and runs the [energy harness](../energy/README.md) unit tests. The activation replay checks the candidate with the experiment both disabled and enabled. For the deadline replay, the runner stages AlarmManagerService from the prior fork and candidate, and AlarmDeliveryWindow from the candidate. Selecting an older performance ref with the original handoff blobs preserves its original handoff check.

@@ -34,15 +34,13 @@ def uptime_centiseconds(line):
     return int(match[1].replace(".", ""))
 
 
-def parse_capture(output):
+def parse_meter(output):
     lines = output.strip().splitlines()
-    if len(lines) < 3 or not BOOT_ID.fullmatch(lines[0]):
-        raise ValueError("Device boot ID is unavailable or has an unexpected format.")
-    if METER_START not in lines or METER_END not in lines:
+    if lines.count(METER_START) != 1 or lines.count(METER_END) != 1:
         raise ValueError("Live HAL meter section unavailable, denied or incomplete.")
     start = lines.index(METER_START)
     end = lines.index(METER_END)
-    if start < 2 or end <= start + 1 or end == len(lines) - 1:
+    if end <= start + 1:
         raise ValueError("Live HAL meter section has an unexpected layout.")
     if not METER_HEADER.fullmatch(lines[start + 1].strip()):
         raise ValueError("Live HAL meter section has an unexpected header.")
@@ -59,7 +57,14 @@ def parse_capture(output):
         rails[label] = int(energy.replace(".", ""))
     if not rails:
         raise ValueError("The Power Stats HAL returned no meter channels.")
+    return rails
 
+
+def parse_capture(output):
+    lines = output.strip().splitlines()
+    if len(lines) < 3 or not BOOT_ID.fullmatch(lines[0]):
+        raise ValueError("Device boot ID is unavailable or has an unexpected format.")
+    rails = parse_meter("\n".join(lines[2:-1]))
     start_cs = uptime_centiseconds(lines[1])
     end_cs = uptime_centiseconds(lines[-1])
     if end_cs < start_cs:
@@ -120,6 +125,15 @@ def load_snapshot(path):
     return snapshot
 
 
+def rail_deltas(first, last):
+    if first.keys() != last.keys():
+        raise ValueError("The exposed rail set changed between captures. Repeat the window.")
+    deltas = {name: last[name] - first[name] for name in first}
+    if any(delta < 0 for delta in deltas.values()):
+        raise ValueError("A rail counter decreased. Repeat the window after counters stabilize.")
+    return deltas
+
+
 def write_report(before, after, output):
     if before["boot_digest"] != after["boot_digest"]:
         raise ValueError("The snapshots came from different boots or devices.")
@@ -127,13 +141,7 @@ def write_report(before, after, output):
     max_cs = after["end_cs"] - before["start_cs"]
     if min_cs <= 0:
         raise ValueError("Capture windows overlap or are in reverse order.")
-    first = before["rails_hundredths_mj"]
-    last = after["rails_hundredths_mj"]
-    if first.keys() != last.keys():
-        raise ValueError("The exposed rail set changed between captures. Repeat the window.")
-    deltas = {name: last[name] - first[name] for name in first}
-    if any(delta < 0 for delta in deltas.values()):
-        raise ValueError("A rail counter decreased. Repeat the window after counters stabilize.")
+    deltas = rail_deltas(before["rails_hundredths_mj"], after["rails_hundredths_mj"])
 
     seconds = Decimal(min_cs + max_cs) / 200
     uncertainty = Decimal(max_cs - min_cs + 2) / 200  # includes uptime resolution
