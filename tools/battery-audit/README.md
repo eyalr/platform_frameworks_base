@@ -8,6 +8,12 @@ The five original changes cover Launcher3, ranking transport, SystemUI, JobSched
 
 ## Wi-Fi and cellular activity
 
+The [cellular study](cellular-study.md) covers concurrent clock updates during
+a switch from Wi-Fi to cellular. Android's location and time services now share
+a fresh response. In ten successful overlaps the host received ten time requests
+instead of twenty. Failed requests still triggered the second exchange. The
+study also explains why this branch leaves ready jobs free to run after a switch.
+
 The [radio study](radio-study.md) compares upstream, the previous fork and the new changes.
 It covers Wi-Fi listening after suspend, IPv6 registration traffic, and a duplicate GPS assistance
 download that can use cellular data. The [measurement harness](energy/README.md#wi-fi-and-modem-activity)
