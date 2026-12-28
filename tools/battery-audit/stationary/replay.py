@@ -9,6 +9,15 @@ from pathlib import Path
 
 SOURCE = Path("apex/jobscheduler/service/java/com/android/server/AnyMotionDetector.java")
 STUBS = {
+    "android/app/AlarmManager.java": '''
+        public abstract class AlarmManager {
+            public static final int ELAPSED_REALTIME_WAKEUP = 2;
+            public interface OnAlarmListener { void onAlarm(); }
+            public abstract void setExact(int type, long when, String tag,
+                    OnAlarmListener listener, android.os.Handler handler);
+            public abstract void cancel(OnAlarmListener listener);
+        }
+    ''',
     "android/annotation/Nullable.java": "public @interface Nullable {}",
     "com/android/internal/annotations/GuardedBy.java": '''
         public @interface GuardedBy { String value(); }
@@ -66,7 +75,9 @@ STUBS = {
     "android/os/SystemClock.java": '''
         public class SystemClock {
             public static long now;
+            public static long uptime;
             public static long elapsedRealtime() { return now; }
+            public static long uptimeMillis() { return uptime; }
         }
     ''',
     "android/util/Slog.java": '''
@@ -79,7 +90,9 @@ STUBS = {
 }
 
 
-def replay(source, label):
+def replay(source, label, fixture=None, capture_output=False):
+    if fixture is None:
+        fixture = Path(__file__).with_name("Replay.java")
     with tempfile.TemporaryDirectory(prefix="stationary-") as temp:
         root = Path(temp)
         for filename, body in STUBS.items():
@@ -89,12 +102,14 @@ def replay(source, label):
             path.write_text(f"package {package};\n{body}\n")
         detector = root / "AnyMotionDetector.java"
         detector.write_text(source)
-        fixture = Path(__file__).with_name("Replay.java")
         subprocess.run(
             ["javac", "-d", temp, *(str(path) for path in sorted(root.rglob("*.java"))),
              str(fixture)], check=True
         )
-        subprocess.run(["java", "-cp", temp, "com.android.server.Replay", label], check=True)
+        return subprocess.run(
+            ["java", "-cp", temp, f"com.android.server.{fixture.stem}", label],
+            check=True, text=True, capture_output=capture_output
+        ).stdout
 
 
 def main():

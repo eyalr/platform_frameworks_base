@@ -17,10 +17,11 @@ that alarm calls `becomeInactiveIfAppropriateLocked()`, which starts normal deep
 A successfully registered accelerometer can still deliver too few samples or no samples. Its
 measurement timeout and the existing retry path remain in use. Normal deep maintenance does not
 restart the accelerometer checks. The two successful windows and five-second interval preserve
-both the average-gravity comparison and the existing detection timing. The interval uses a Handler
-uptime deadline and runs with the partial wake lock held. Releasing the lock during the interval
-could delay the second window across suspend. DeviceIdleController's separate motion sensor stays
-registered when deep Doze or a stationary observer needs it to detect future movement.
+both the average-gravity comparison and the existing detection timing. The five-argument
+constructor used here schedules the interval on a Handler uptime deadline with the partial wake
+lock held. The controller's eligible suspend path uses a wakeup alarm and has a separate replay.
+DeviceIdleController's separate motion sensor stays registered when deep Doze or a stationary
+observer needs it to detect future movement. See [motion gap replay](../motiongap/README.md).
 
 On a successful result, the detector cancels its wake-lock watchdog once under its own lock.
 The sensor callback and the measurement timeout previously repeated the cancellation after
@@ -32,6 +33,7 @@ own watchdog, so a callback already dequeued when a check ends cannot stop a lat
 
 Run from the frameworks/base checkout with Python 3 and JDK 17 or newer. Pass the upstream and
 previous battery branch checkouts or extracted snapshots with their source directory structure.
+Use upstream `008444ab` and the battery branch at `fc47cfc9` for the original failure comparison.
 
 ```sh
 python3 tools/battery-audit/stationary/replay.py /path/to/upstream /path/to/prior .

@@ -22,6 +22,22 @@ STATIONARY_METHODS = (
     "scheduleMotionRegistrationAlarmLocked",
     "scheduleMotionTimeoutAlarmLocked",
 )
+# Exact edits in the later accelerometer gap change, allowed only in the candidate.
+GAP_CONTROL_EDITS = (
+    (
+        "                mIdlePendingStartSuspendTime = delay > 0 ? getTotalSuspendTimeMillis() : -1;\n",
+        "",
+    ),
+    (
+        "                final boolean allowSuspend = canSuspendDuringMotionCheckLocked();\n"
+        "                mIdlePendingStartSuspendTime = -1;\n",
+        "",
+    ),
+    (
+        "                    mAnyMotionDetector.checkForAnyMotion(allowSuspend);",
+        "                    mAnyMotionDetector.checkForAnyMotion();",
+    ),
+)
 IDLE_CONTROLS = (
     "stepIdleStateLocked",
     "stepLightIdleStateLocked",
@@ -82,10 +98,16 @@ def main():
     for label, path in vars(args).items():
         source = snapshot(path, label == "candidate")
         for name in IDLE_CONTROLS:
-            if method(source, name) != method(upstream, name):
+            current = method(source, name)
+            if label == "candidate" and name == "stepIdleStateLocked":
+                if all(current.count(new) == 1 for new, _ in GAP_CONTROL_EDITS):
+                    for new, original in GAP_CONTROL_EDITS:
+                        current = current.replace(new, original, 1)
+            if current != method(upstream, name):
                 raise ValueError(f"{label} differs from upstream in Doze control {name}")
         replay(source, label)
-    print(f"Verified {len(IDLE_CONTROLS)} deep/light Doze and sensing control methods unchanged.")
+    print(f"Verified {len(IDLE_CONTROLS)} deep/light Doze and sensing controls, "
+          "allowing the exact idle-pending history and accelerometer call edits.")
 
 
 if __name__ == "__main__":

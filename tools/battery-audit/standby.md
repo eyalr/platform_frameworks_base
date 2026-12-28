@@ -20,6 +20,11 @@ and substitutes for Android services.
 | Motion detector lock when the second registration fails | 30 s | 7.52 s |
 | Successful stationary or rotated check | 126 samples in 10.04 s | 126 samples in 10.04 s |
 
+These motion rows use the original Handler restart. The later
+[motion gap replay](motiongap/README.md) tests the controller's suspend policy separately.
+On an eligible check with on-time delivery, the detector holds its lock for 5.04 s of the
+same 10.04 s interval. This adds one wakeup alarm between measurements.
+
 The display alarm can wake the processor. Discarding a callback that has already been
 dispatched cannot undo that wakeup. The proximity timers use a Handler and can wait through
 suspend. The replay counts their callbacks and sensor activations separately. It also

@@ -30,7 +30,8 @@ registration, cancellation, alarm callbacks, sensor listener, and motion handlin
 verbatim from each source snapshot. A test clock and simple fakes model sensor and alarm
 delivery, dispatch, and idle state. Windowed runs deliver at the modeled end of the window and
 legacy runs use the earliest requested time. The script also checks that nine production Doze
-progression, maintenance, and sensing methods match upstream.
+progression, maintenance, and sensing methods match upstream after accounting for the exact
+idle-pending suspend history and accelerometer call edits in the candidate.
 
 | Scenario | Upstream deliveries | Prior deliveries | Candidate deliveries |
 | --- | ---: | ---: | ---: |
