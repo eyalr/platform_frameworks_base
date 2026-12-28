@@ -3,6 +3,7 @@ import copy
 import io
 import json
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -161,19 +162,100 @@ def snapshot(phase, offset=0, rails=True, details=False):
 
 
 class IdleWindowTest(unittest.TestCase):
-    def with_controller_rows(self, phase, *rows, offset=0):
+    def with_checkin_rows(self, phase, *rows, count=None, network=None, version="36", offset=0):
         raw = capture_fixture(phase, offset).replace(
-            "\n9,0,l,bt,", "\n" + "\n".join(rows) + "\n9,0,l,bt,",
+            "9,0,i,vers,36,", f"9,0,i,vers,{version},",
         )
+        if count is not None:
+            raw = re.sub(r"^(9,0,l,m,[^\n]+)$", rf"\g<1>,0,0,0,0,{count},0,0,0,0,0,0,0",
+                         raw, flags=re.MULTILINE)
+        if network is not None:
+            rows += (f"9,0,l,gn{network}",)
+        if rows:
+            raw = raw.replace("\n9,0,l,bt,", "\n" + "\n".join(rows) + "\n9,0,l,bt,")
         return idle.parse_capture(raw, phase, True)
 
+    def test_radio_activity_and_global_network_deltas(self):
+        before = self.with_checkin_rows("before", count=40, network=",100,200,300,400,10,20,30,40,900,901")
+        after = self.with_checkin_rows("after", count=45, network=",120,230,340,450,16,27,38,49,920,930")
+        report = idle.compare(before, after, completed=2)
+        expected = {
+            "mobile_radio_active_count": 5,
+            "cellular_rx_bytes": 20, "cellular_tx_bytes": 30,
+            "wifi_rx_bytes": 40, "wifi_tx_bytes": 50,
+            "cellular_rx_packets": 6, "cellular_tx_packets": 7,
+            "wifi_rx_packets": 8, "wifi_tx_packets": 9,
+        }
+        self.assertEqual(report["radio_and_traffic"], {
+            "counts": expected,
+            "per_hour": {key: value * 2 for key, value in expected.items()},
+            "per_completed_job": {key: value / 2 for key, value in expected.items()},
+        })
+        baseline = idle.compare(snapshot("before"), snapshot("after"), completed=2)
+        for source in ("timers", "wakeups", "rails", "charge"):
+            self.assertEqual(report[source], baseline[source])
+        metrics = idle.study_metrics(report)
+        self.assertEqual(metrics["radio_and_traffic/mobile_radio_active_count_per_hour"], 10)
+        self.assertEqual(metrics["radio_and_traffic/wifi_tx_packets_per_completed_job"], 4.5)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "before.json"
+            path.write_text(json.dumps(before), encoding="utf-8")
+            self.assertEqual(idle.load_snapshot(path), before)
+
+    def test_radio_rows_require_supported_version_and_two_endpoints(self):
+        zeros = ",0,0,0,0,0,0,0,0,0,0"
+        before = self.with_checkin_rows("before", count=0, network=zeros)
+        traffic_only = self.with_checkin_rows("after", network=zeros)
+        count_only = self.with_checkin_rows("after", count=0)
+        report = idle.compare(before, traffic_only, completed=0)["radio_and_traffic"]
+        self.assertIsNone(report["counts"]["mobile_radio_active_count"])
+        self.assertEqual(report["counts"]["cellular_rx_packets"], 0)
+        self.assertNotIn("mobile_radio_active_count", report["per_hour"])
+        self.assertNotIn("per_completed_job", report)
+        report = idle.compare(before, count_only)["radio_and_traffic"]
+        self.assertEqual(report["counts"]["mobile_radio_active_count"], 0)
+        self.assertIsNone(report["counts"]["wifi_rx_bytes"])
+        self.assertEqual(report["per_hour"], {"mobile_radio_active_count": 0})
+        for version in ("35", "37", "", "36,0,0,0\n9,0,i,vers"):
+            with self.subTest(version=version):
+                unsupported = self.with_checkin_rows("before", count="invalid", network=",invalid", version=version)
+                self.assertEqual(unsupported, snapshot("before"))
+        self.assertNotIn("radio_and_traffic", idle.compare(snapshot("before"), snapshot("after")))
+        raw = capture_fixture("before").replace(
+            "\n9,0,l,bt,", "\n9,123,l,gn,invalid\n9,0,u,gn,invalid\n9,0,l,bt,",
+        )
+        self.assertEqual(idle.parse_capture(raw, "before", True), snapshot("before"))
+
+    def test_rejects_malformed_or_reset_radio_and_traffic_counters(self):
+        for count in ("", -1, "1.0", 2**31):
+            with self.subTest(count=count), self.assertRaisesRegex(ValueError, "active count"):
+                self.with_checkin_rows("before", count=count)
+        zeros = ",0,0,0,0,0,0,0,0,0,0"
+        for fields in ("", zeros[:-2], zeros + ",0", zeros.replace(",0", ",-1", 1),
+                       zeros.replace(",0", f",{2**63}", 1), zeros + "\n9,0,l,gn" + zeros):
+            with self.subTest(fields=fields), self.assertRaisesRegex(ValueError, "global network row"):
+                self.with_checkin_rows("before", network=fields)
+        before = self.with_checkin_rows("before", count=10, network=",10,20,30,40,1,2,3,4,5,6")
+        for after in (self.with_checkin_rows("after", count=9), self.with_checkin_rows("after", count=11, network=zeros)):
+            with self.assertRaisesRegex(ValueError, "counter decreased"):
+                idle.compare(before, after)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "invalid.json"
+            for key, invalid in (("wifi_rx_bytes", True), ("wifi_tx_packets", -1),
+                                 ("mobile_radio_active_count", 2**31), ("bt_rx_bytes", 0)):
+                altered = copy.deepcopy(before)
+                altered["readings"]["timers"]["data"]["radio_and_traffic"][key] = invalid
+                path.write_text(json.dumps(altered), encoding="utf-8")
+                with self.subTest(key=key), self.assertRaisesRegex(ValueError, "Invalid idle snapshot"):
+                    idle.load_snapshot(path)
+
     def test_controller_activity_delta(self):
-        before = self.with_controller_rows(
+        before = self.with_checkin_rows(
             "before", "9,0,l,gwfcd,1000,120,0.25,0.5,10",
             "9,0,l,gmcd,2000,45,1.25,0,1,3,5,7,9",
             "9,123,l,gmcd,0,0,0,0,0", "9,0,u,gmcd,0,0,0,0,0",
         )
-        after = self.with_controller_rows(
+        after = self.with_checkin_rows(
             "after", "9,0,l,gwfcd,3000,520,0.75,5.0E-1,110",
             "9,0,l,gmcd,2100,145,1.75,1.25E-1,3,6,9,12,15",
         )
@@ -202,8 +284,8 @@ class IdleWindowTest(unittest.TestCase):
 
     def test_controller_activity_zero_and_missing_samples(self):
         self.assertNotIn("controller_activity", idle.compare(snapshot("before"), snapshot("after")))
-        before = self.with_controller_rows("before", "9,0,l,gwfcd,0,0,0.0,0.0,0")
-        after = self.with_controller_rows("after", "9,0,l,gwfcd,0,0,0.0,0.0,0")
+        before = self.with_checkin_rows("before", "9,0,l,gwfcd,0,0,0.0,0.0,0")
+        after = self.with_checkin_rows("after", "9,0,l,gwfcd,0,0,0.0,0.0,0")
         self.assertEqual(idle.compare(before, snapshot("after"))["controller_activity"], {"wifi": None})
         self.assertEqual(idle.compare(snapshot("before"), after)["controller_activity"], {"wifi": None})
         result = idle.compare(before, after)
@@ -226,9 +308,9 @@ class IdleWindowTest(unittest.TestCase):
             ",0,0,0,0,1\n9,0,l,gmcd,0,0,0,0,1",
         ):
             with self.subTest(body=body), self.assertRaisesRegex(ValueError, "controller row"):
-                self.with_controller_rows("before", "9,0,l,gmcd" + body)
+                self.with_checkin_rows("before", "9,0,l,gmcd" + body)
 
-        before = self.with_controller_rows("before", "9,0,l,gmcd,100,200,1.25,0.5,10,20")
+        before = self.with_checkin_rows("before", "9,0,l,gmcd,100,200,1.25,0.5,10,20")
         for body, error in (
             ("99,201,1.25,0.5,10,20", "counter decreased"),
             ("100,201,1.25,0.5,9,21", "counter decreased"),
@@ -237,7 +319,7 @@ class IdleWindowTest(unittest.TestCase):
             ("100,201,1.25,0.5,30", "TX levels changed"),
         ):
             with self.subTest(body=body), self.assertRaisesRegex(ValueError, error):
-                idle.compare(before, self.with_controller_rows("after", "9,0,l,gmcd," + body))
+                idle.compare(before, self.with_checkin_rows("after", "9,0,l,gmcd," + body))
 
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "invalid.json"
@@ -503,7 +585,13 @@ class IdleWindowTest(unittest.TestCase):
                         if arm != "upstream" or phase != "before":
                             rows.append("9,0,l,gmcd,100,0,0,0,0,10" if phase == "before"
                                         else "9,0,l,gmcd,200,1,0,0,1,20")
-                        sample = self.with_controller_rows(phase, *rows, offset=index * 2000000)
+                        count = 21 if phase == "before" else (24 if arm == "candidate" else 27)
+                        network = ",1,2,3,4,5,6,7,8,9,10"
+                        if arm == "upstream" and phase == "before":
+                            network = None
+                        sample = self.with_checkin_rows(
+                            phase, *rows, count=count, network=network, offset=index * 2000000,
+                        )
                         sample["identity"]["boot"] = idle.digest(arm)
                         sample["identity"]["build"] = idle.digest("build-" + arm)
                         if phase == "after" and arm == "candidate":
@@ -533,6 +621,16 @@ class IdleWindowTest(unittest.TestCase):
                                  output["per_build"][arm])
                 self.assertNotIn("controller_activity/cellular/idle_ms_per_hour",
                                  output["per_build"][arm])
+                self.assertNotIn("radio_and_traffic/wifi_rx_packets_per_hour", output["per_build"][arm])
+            self.assertEqual(
+                output["candidate_minus_control_paired"]["upstream"]
+                ["radio_and_traffic/mobile_radio_active_count_per_completed_job"]["median"],
+                -0.25,
+            )
+            self.assertEqual(
+                output["per_build"]["candidate"]["radio_and_traffic/mobile_radio_active_count_per_hour"]
+                ["median"], 6,
+            )
             self.assertIsNone(output["blocks"][0]["upstream"]["controller_activity"]["cellular"])
             plan["blocks"][0]["candidate"]["completed_jobs"] = 10
             manifest.write_text(json.dumps(plan), encoding="utf-8")

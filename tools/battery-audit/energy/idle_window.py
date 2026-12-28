@@ -35,6 +35,13 @@ CONTROLLER_CHARGE_SOURCES = {"wifi": "controller_reported", "cellular": "power_p
 CONTROLLER_CHARGE_FIELDS = ("controller_charge_mAh", "monitored_rail_charge_mAh")
 CONTROLLER_CHARGE_NUMBER = re.compile(r"[0-9]{1,19}(?:\.[0-9]{1,19})?(?:[Ee][+-]?[0-9]{1,3})?")
 MILLIAMP_MILLISECONDS_PER_MAH = 3_600_000
+# Ordered as written by BatteryStats.dumpCheckinLocked. The GN row ends with two Bluetooth fields.
+NETWORK_COUNTERS = (
+    "cellular_rx_bytes", "cellular_tx_bytes", "wifi_rx_bytes", "wifi_tx_bytes",
+    "cellular_rx_packets", "cellular_tx_packets", "wifi_rx_packets", "wifi_tx_packets",
+)
+MOBILE_RADIO_COUNT = "mobile_radio_active_count"
+MOBILE_RADIO_COUNT_INDEX = 13
 DUMP_COMMANDS = {
     "battery": "dumpsys -t 10 battery",
     # -c is the live format. Supplying a package without --charged disables history.
@@ -154,25 +161,27 @@ def parse_timers(output):
         **dict(zip(TIMERS, (battery, battery_awake, elapsed, awake, off, off_awake))),
     }
     misc = re.findall(r"^9,0,l,m,([^\n]*)$", output, re.MULTILINE)
+    values = misc[0].split(",") if misc else ()
     if misc:
-        values = misc[0].split(",")
         if len(misc) != 1 or len(values) < 5 or not all(
             re.fullmatch(r"[0-9]{1,20}", values[index]) for index in (3, 4)
         ):
             raise ValueError("The BatteryStats radio or wakelock fields are invalid.")
         result["partial_wakelock_ms"] = int(values[3])
         result["mobile_radio_active_ms"] = int(values[4])
-    controllers = parse_controller_activity(output)
-    if controllers:
-        result["controller_activity"] = controllers
+    versions = re.findall(r"^9,0,i,vers(?:,([^,\n]*)(?:,[^\n]*)?)?$", output, re.MULTILINE)
+    if versions == ["36"]:  # Android 17 QPR2 CHECKIN_VERSION
+        controllers = parse_controller_activity(output)
+        if controllers:
+            result["controller_activity"] = controllers
+        radio = parse_radio_and_traffic(output, values)
+        if radio:
+            result["radio_and_traffic"] = radio
     return result
 
 
 def parse_controller_activity(output):
-    """Read BatteryStats.dumpControllerActivityLine's global checkin rows."""
-    versions = re.findall(r"^9,0,i,vers,([^,\n]+)(?:,|$)", output, re.MULTILINE)
-    if versions != ["36"]:  # Android 17 QPR2 CHECKIN_VERSION
-        return {}
+    """Read BatteryStats.dumpControllerActivityLine's global v36 checkin rows."""
     controllers = {}
     for transport, tag in CONTROLLER_TAGS.items():
         rows = re.findall(rf"^9,0,l,{tag}(?:,([^\n]*))?$", output, re.MULTILINE)
@@ -198,6 +207,25 @@ def parse_controller_activity(output):
             raise ValueError(error)
         controllers[transport] = counters
     return controllers
+
+
+def parse_radio_and_traffic(output, misc):
+    counters = {}
+    if len(misc) > MOBILE_RADIO_COUNT_INDEX:
+        value = misc[MOBILE_RADIO_COUNT_INDEX]
+        if not re.fullmatch(r"[0-9]{1,10}", value) or int(value) >= 2**31:
+            raise ValueError("The BatteryStats mobile radio active count is invalid.")
+        counters[MOBILE_RADIO_COUNT] = int(value)
+    rows = re.findall(r"^9,0,l,gn(?:,([^\n]*))?$", output, re.MULTILINE)
+    if rows:
+        fields = rows[0].split(",")
+        if len(rows) != 1 or len(fields) != 10 or any(
+            not re.fullmatch(r"[0-9]{1,19}", value) or not is_uint(int(value))
+            for value in fields
+        ):
+            raise ValueError("The BatteryStats global network row is invalid.")
+        counters.update(zip(NETWORK_COUNTERS, map(int, fields)))
+    return counters
 
 
 def parse_attribution(value):
@@ -374,7 +402,7 @@ def load_snapshot(path):
             or not set(TIMERS) <= timers.keys()
             or not all(
                 is_uint(value) for key, value in timers.items()
-                if key not in ("epoch", "controller_activity")
+                if key not in ("epoch", "controller_activity", "radio_and_traffic")
             )
         ):
             raise ValueError
@@ -383,6 +411,14 @@ def load_snapshot(path):
             not isinstance(controllers, dict)
             or not controllers.keys() <= CONTROLLER_TAGS.keys()
             or not all(map(controller_counters_valid, controllers.values()))
+        ):
+            raise ValueError
+        radio = timers.get("radio_and_traffic", {})
+        if (
+            not isinstance(radio, dict)
+            or radio.keys() - {MOBILE_RADIO_COUNT} not in (set(), set(NETWORK_COUNTERS))
+            or not all(map(is_uint, radio.values()))
+            or radio.get(MOBILE_RADIO_COUNT, 0) >= 2**31
         ):
             raise ValueError
         wakeups = readings["wakeups"]["data"]
@@ -497,6 +533,28 @@ def controller_activity_report(first, last):
             **deltas, "tx_ms": sum(tx), "tx_level_ms": tx,
             "controller_charge_source": CONTROLLER_CHARGE_SOURCES[transport],
         }
+    return report
+
+
+def radio_and_traffic_report(start, end, seconds, completed):
+    before = start.get("radio_and_traffic", {})
+    after = end.get("radio_and_traffic", {})
+    if not before and not after:
+        return {}
+    counts = {
+        name: after[name] - before[name] if name in before and name in after else None
+        for name in (MOBILE_RADIO_COUNT, *NETWORK_COUNTERS)
+        if name in before or name in after
+    }
+    available = {name: count for name, count in counts.items() if count is not None}
+    if any(count < 0 for count in available.values()):
+        raise ValueError("A BatteryStats mobile radio count or network counter decreased.")
+    report = {
+        "counts": counts,
+        "per_hour": {name: count * 3600 / seconds for name, count in available.items()},
+    }
+    if completed:
+        report["per_completed_job"] = {name: count / completed for name, count in available.items()}
     return report
 
 
@@ -618,6 +676,11 @@ def compare(before, after, completed=None):
     controllers = controller_activity_report(first["timers"], last["timers"])
     if controllers:
         result["controller_activity"] = controllers
+    radio = radio_and_traffic_report(
+        first["timers"]["data"], last["timers"]["data"], timers["window_s"], completed,
+    )
+    if radio:
+        result["radio_and_traffic"] = radio
     return result
 
 
@@ -650,6 +713,10 @@ def study_metrics(report):
                     metrics[f"controller_activity/{transport}/{name}_per_hour"] = (
                         value * 3600 / timers["window_s"]
                     )
+    radio = report.get("radio_and_traffic", {})
+    for normalization in ("per_hour", "per_completed_job"):
+        for name, value in radio.get(normalization, {}).items():
+            metrics[f"radio_and_traffic/{name}_{normalization}"] = value
     if report["charge"]:
         for key in ("mean_mA", "mAh_per_completed_job"):
             if key in report["charge"]:

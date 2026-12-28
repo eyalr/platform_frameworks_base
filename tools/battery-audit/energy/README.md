@@ -110,7 +110,13 @@ The study verifies one phone, distinct and stable builds, no reused or overlappi
 
 ### Wi-Fi and modem activity
 
-On Android 17 QPR2, `idle_window.py` can also read the global Wi-Fi and modem activity rows from the same BatteryStats capture. It makes no additional ADB calls. The [checkin format](https://android.googlesource.com/platform/frameworks/base/+/008444ab4b0b846a884dcbe6de97d8d5cd4e7451/core/java/android/os/BatteryStats.java) must identify version 36. In the comparison JSON, look for `controller_activity.wifi` and `controller_activity.cellular`.
+On Android 17 QPR2, `idle_window.py` reads global Wi-Fi and modem controller activity, mobile radio timer starts, and traffic counters from the existing BatteryStats capture when its checkin schema is version 36. [BatteryStats checkin format](https://android.googlesource.com/platform/frameworks/base/+/008444ab4b0b846a884dcbe6de97d8d5cd4e7451/core/java/android/os/BatteryStats.java)
+
+`radio_and_traffic.counts` includes `mobile_radio_active_count`, the change in Android's on-battery mobile-radio-active timer count, and separate cellular and Wi-Fi RX and TX bytes and packets. The timer counts activity as Android observes and accounts for it. Physical modem state transitions such as RRC promotions require modem telemetry. CPU wakeup attribution and kernel suspend counters come from separate measurements. The traffic counters include system and app traffic across the device, so even per-job ratios include background traffic. Compare these alongside completed work to help distinguish reduced activity from reduced traffic. [BatteryStatsImpl](https://android.googlesource.com/platform/frameworks/base/+/008444ab4b0b846a884dcbe6de97d8d5cd4e7451/services/core/java/com/android/server/power/stats/BatteryStatsImpl.java)
+
+`radio_and_traffic` reports deltas per hour and, when the completion count is positive, per completed job. A missing endpoint gives a `null` delta for that counter. A decrease invalidates the window. Study summaries include a radio or traffic metric when all runs have both endpoints. Earlier snapshots without these fields remain usable.
+
+`controller_activity.wifi` and `controller_activity.cellular` report the following deltas when available.
 
 | Field | How to interpret the interval delta |
 | --- | --- |
