@@ -28,7 +28,6 @@ import android.os.SystemClock;
 import android.text.format.Formatter;
 import android.util.Log;
 
-import androidx.annotation.AnyThread;
 import androidx.annotation.MainThread;
 import androidx.annotation.VisibleForTesting;
 
@@ -36,11 +35,9 @@ import com.android.systemui.dagger.qualifiers.Background;
 import com.android.systemui.dagger.qualifiers.Main;
 import com.android.systemui.doze.dagger.DozeScope;
 import com.android.systemui.statusbar.phone.DozeParameters;
-import com.android.systemui.util.AlarmTimeout;
 import com.android.systemui.util.concurrency.DelayableExecutor;
 import com.android.systemui.util.wakelock.WakeLock;
 
-import java.util.Calendar;
 import java.util.Set;
 
 import javax.inject.Inject;
@@ -50,16 +47,18 @@ import javax.inject.Inject;
  */
 @DozeScope
 public class DozeUi implements DozeMachine.Part {
+    private static final long TIME_TICK_INTERVAL_MILLIS = 60_000;
     private static final long TIME_TICK_DEADLINE_MILLIS = 90 * 1000; // 1.5min
     private static final long AOD_REFRESH_DELAY_MS = 500;
     private static final String AOD_REFRESH_WAKE_LOCK = "DozeUi#aodRefresh";
     private final Context mContext;
+    private final AlarmManager mAlarmManager;
     private final DozeHost mHost;
     private final Handler mHandler;
+    private final Handler mBgHandler;
     private final WakeLock mWakeLock;
     private DozeMachine mMachine;
-    private DozeMachine.State mState = null;
-    private final AlarmTimeout mTimeTicker;
+    private DozeMachine.State mState = DozeMachine.State.UNINITIALIZED;
     private final boolean mCanAnimateTransition;
     private final DozeParameters mDozeParameters;
     private final DozeLog mDozeLog;
@@ -67,20 +66,11 @@ public class DozeUi implements DozeMachine.Part {
     // The transition and the delayed refresh both run on the main thread.
     private boolean mAodRefreshPending;
     private final Runnable mAodRefresh = this::refreshAod;
-    private volatile long mLastTimeTickElapsed = 0;
-    // If time tick is scheduled and there's not a pending runnable to cancel:
-    private volatile boolean mTimeTickScheduled;
+    // The main thread owns the active interval. Alarm delivery reads the listener to reject
+    // callbacks from an interval that has already ended.
+    private volatile TimeTicker mTimeTicker;
     private final Set<DozeMachine.State> invalidTimeTickStates =
             Set.of(DOZE, DOZE_AOD_PAUSED, DOZE_SUSPEND_TRIGGERS, FINISH);
-    private final Runnable mCancelTimeTickerRunnable =  new Runnable() {
-        @Override
-        public void run() {
-            mDozeLog.tracePendingUnscheduleTimeTick(false, mTimeTickScheduled);
-            if (!mTimeTickScheduled) {
-                mTimeTicker.cancel();
-            }
-        }
-    };
 
     @Inject
     public DozeUi(Context context, AlarmManager alarmManager,
@@ -90,13 +80,14 @@ public class DozeUi implements DozeMachine.Part {
             @Background DelayableExecutor bgExecutor,
             DozeLog dozeLog) {
         mContext = context;
+        mAlarmManager = alarmManager;
         mWakeLock = wakeLock;
         mHost = host;
         mHandler = handler;
+        mBgHandler = bgHandler;
         mBgExecutor = bgExecutor;
         mCanAnimateTransition = !params.getDisplayNeedsBlanking();
         mDozeParameters = params;
-        mTimeTicker = new AlarmTimeout(alarmManager, this::onTimeTick, "doze_time_tick", bgHandler);
         mDozeLog = dozeLog;
     }
 
@@ -144,6 +135,7 @@ public class DozeUi implements DozeMachine.Part {
     public void transitionTo(DozeMachine.State oldState, DozeMachine.State newState) {
         mState = newState;
         if (invalidTimeTickStates.contains(newState)) {
+            unscheduleTimeTick();
             cancelAodRefresh();
         }
         switch (newState) {
@@ -161,11 +153,6 @@ public class DozeUi implements DozeMachine.Part {
             case DOZE_AOD_PAUSING:
                 scheduleTimeTick();
                 break;
-            case DOZE:
-            case DOZE_AOD_PAUSED:
-            case DOZE_SUSPEND_TRIGGERS:
-                unscheduleTimeTick();
-                break;
             case DOZE_REQUEST_PULSE:
                 scheduleTimeTick();
                 pulseWhileDozing(mMachine.getPulseReason());
@@ -175,7 +162,6 @@ public class DozeUi implements DozeMachine.Part {
                 break;
             case FINISH:
                 mHost.stopDozing();
-                unscheduleTimeTick();
                 break;
         }
         updateAnimateWakeup(newState);
@@ -184,6 +170,7 @@ public class DozeUi implements DozeMachine.Part {
     @Override
     @MainThread
     public void destroy() {
+        unscheduleTimeTick();
         cancelAodRefresh();
     }
 
@@ -236,8 +223,9 @@ public class DozeUi implements DozeMachine.Part {
     }
 
     @VisibleForTesting
+    @MainThread
     void scheduleTimeTick() {
-        if (mTimeTickScheduled) {
+        if (mTimeTicker != null) {
             return;
         }
         if (invalidTimeTickStates.contains(mState)) {
@@ -245,53 +233,87 @@ public class DozeUi implements DozeMachine.Part {
             return;
         }
 
-        mTimeTickScheduled = true;
-
-        long time = System.currentTimeMillis();
-        long delta = roundToNextMinute(time) - time;
-        boolean scheduled = mTimeTicker.schedule(delta, AlarmTimeout.MODE_RESCHEDULE_IF_SCHEDULED);
-        if (scheduled) {
-            mDozeLog.traceTimeTickScheduled(time, time + delta);
-        }
-        mLastTimeTickElapsed = SystemClock.elapsedRealtime();
+        TimeTicker ticker = new TimeTicker();
+        mTimeTicker = ticker;
+        ticker.schedule();
     }
 
+    @MainThread
     private void unscheduleTimeTick() {
-        if (!mTimeTickScheduled) {
+        TimeTicker ticker = mTimeTicker;
+        if (ticker == null) {
             return;
         }
-        mTimeTickScheduled = false;
-        mDozeLog.tracePendingUnscheduleTimeTick(true, mTimeTickScheduled);
-        mBgExecutor.execute(mCancelTimeTickerRunnable);
+        mTimeTicker = null;
+        mDozeLog.tracePendingUnscheduleTimeTick(true, false);
+        // Cancellation and any in-flight rearm are serialized on the background looper.
+        mBgExecutor.execute(() -> {
+            ticker.cancel();
+            mDozeLog.tracePendingUnscheduleTimeTick(false, mTimeTicker != null);
+        });
     }
 
-    private void verifyLastTimeTick() {
-        long millisSinceLastTick = SystemClock.elapsedRealtime() - mLastTimeTickElapsed;
-        if (millisSinceLastTick > TIME_TICK_DEADLINE_MILLIS) {
-            String delay = Formatter.formatShortElapsedTime(mContext, millisSinceLastTick);
-            mDozeLog.traceMissedTick(delay);
-            Log.e(DozeMachine.TAG, "Missed AOD time tick by " + delay);
+    /** Separate listener identities keep old alarm deliveries from consuming a new interval. */
+    private final class TimeTicker implements AlarmManager.OnAlarmListener {
+        private final Runnable mDeliverTick = this::deliverTick;
+        private volatile long mLastTimeTickElapsed;
+        private volatile boolean mAlarmScheduled;
+
+        void schedule() {
+            long time = System.currentTimeMillis();
+            // Use the same wall-clock minute boundary as the system TIME_TICK broadcast.
+            long delay = TIME_TICK_INTERVAL_MILLIS - Math.floorMod(time, TIME_TICK_INTERVAL_MILLIS);
+            long elapsed = SystemClock.elapsedRealtime();
+            mLastTimeTickElapsed = elapsed;
+            mAlarmScheduled = true;
+            mAlarmManager.setExact(AlarmManager.ELAPSED_REALTIME_WAKEUP, elapsed + delay,
+                    "doze_time_tick", this, mBgHandler);
+            mDozeLog.traceTimeTickScheduled(time, time + delay);
         }
-    }
 
-    private long roundToNextMinute(long timeInMillis) {
-        Calendar calendar = Calendar.getInstance();
-        calendar.setTimeInMillis(timeInMillis);
-        calendar.set(Calendar.MILLISECOND, 0);
-        calendar.set(Calendar.SECOND, 0);
-        calendar.add(Calendar.MINUTE, 1);
+        @Override
+        public void onAlarm() {
+            mAlarmScheduled = false;
+            if (mTimeTicker != this) {
+                return;
+            }
+            verifyLastTimeTick();
 
-        return calendar.getTimeInMillis();
-    }
+            // Keep the wake lock until the main thread has pushed the frame.
+            mWakeLock.acquire(WakeLock.REASON_WRAP);
+            if (!mHandler.post(mDeliverTick)) {
+                mWakeLock.release(WakeLock.REASON_WRAP);
+            }
+            if (mTimeTicker == this) {
+                schedule();
+            }
+        }
 
-    @AnyThread
-    private void onTimeTick() {
-        verifyLastTimeTick();
+        void cancel() {
+            if (mAlarmScheduled) {
+                mAlarmManager.cancel(this);
+                mAlarmScheduled = false;
+            }
+        }
 
-        // Keep wakelock until a frame has been pushed.
-        mHandler.post(mWakeLock.wrap(mHost::dozeTimeTick));
+        @MainThread
+        private void deliverTick() {
+            try {
+                if (mTimeTicker == this) {
+                    mHost.dozeTimeTick();
+                }
+            } finally {
+                mWakeLock.release(WakeLock.REASON_WRAP);
+            }
+        }
 
-        mTimeTickScheduled = false;
-        scheduleTimeTick();
+        private void verifyLastTimeTick() {
+            long millisSinceLastTick = SystemClock.elapsedRealtime() - mLastTimeTickElapsed;
+            if (millisSinceLastTick > TIME_TICK_DEADLINE_MILLIS) {
+                String delay = Formatter.formatShortElapsedTime(mContext, millisSinceLastTick);
+                mDozeLog.traceMissedTick(delay);
+                Log.e(DozeMachine.TAG, "Missed AOD time tick by " + delay);
+            }
+        }
     }
 }

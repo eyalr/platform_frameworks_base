@@ -26,6 +26,7 @@ import static com.android.systemui.doze.DozeMachine.State.INITIALIZED;
 import static com.android.systemui.doze.DozeMachine.State.UNINITIALIZED;
 
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -181,6 +182,91 @@ public class DozeUiTest extends SysuiTestCase {
     }
 
     @Test
+    public void minuteAlarmWhileVisible_postsTickAndRearms() {
+        mDozeUi.transitionTo(INITIALIZED, DOZE_AOD);
+        AlarmManager.OnAlarmListener listener = captureMinuteAlarm();
+        clearInvocations(mAlarmManager);
+
+        listener.onAlarm();
+
+        assertTrue(mWakeLock.isHeld());
+        verify(mAlarmManager).setExact(eq(AlarmManager.ELAPSED_REALTIME_WAKEUP), anyLong(),
+                eq("doze_time_tick"), eq(listener), any());
+        advanceMainLooper(0);
+        verify(mHost).dozeTimeTick();
+        assertFalse(mWakeLock.isHeld());
+    }
+
+    @Test
+    public void minuteAlarmAfterPauseBeforeCancellation_skipsTickAndWakeLock() {
+        mDozeUi.transitionTo(INITIALIZED, DOZE_AOD);
+        AlarmManager.OnAlarmListener listener = captureMinuteAlarm();
+        clearInvocations(mAlarmManager);
+        mDozeUi.transitionTo(DOZE_AOD, DOZE_AOD_PAUSED);
+
+        listener.onAlarm();
+
+        assertFalse(mWakeLock.isHeld());
+        advanceMainLooper(0);
+        verify(mHost, never()).dozeTimeTick();
+        verify(mAlarmManager, never()).setExact(anyInt(), anyLong(), any(), any(), any());
+    }
+
+    @Test
+    public void canceledMinuteAlarmAfterReentry_leavesNewListenerArmed() {
+        mDozeUi.transitionTo(INITIALIZED, DOZE_AOD);
+        AlarmManager.OnAlarmListener canceled = captureMinuteAlarm();
+        clearInvocations(mAlarmManager);
+        mDozeUi.transitionTo(DOZE_AOD, DOZE_AOD_PAUSED);
+        mDozeUi.transitionTo(DOZE_AOD_PAUSED, DOZE_AOD);
+        AlarmManager.OnAlarmListener current = captureMinuteAlarm();
+        assertNotSame(canceled, current);
+
+        mFakeExecutor.runAllReady();
+        verify(mAlarmManager).cancel(canceled);
+        verify(mAlarmManager, never()).cancel(current);
+
+        canceled.onAlarm();
+        advanceMainLooper(0);
+        verify(mHost).dozeTimeTick(); // Immediate AOD entry refresh.
+
+        current.onAlarm();
+        advanceMainLooper(0);
+        verify(mHost, times(2)).dozeTimeTick();
+    }
+
+    @Test
+    public void postedMinuteTickAfterDestroy_skipsRenderingAndReleasesWakeLock() {
+        mDozeUi.transitionTo(INITIALIZED, DOZE_AOD);
+        captureMinuteAlarm().onAlarm();
+        assertTrue(mWakeLock.isHeld());
+
+        mDozeUi.destroy();
+        advanceMainLooper(0);
+
+        verify(mHost, never()).dozeTimeTick();
+        assertFalse(mWakeLock.isHeld());
+    }
+
+    @Test
+    public void rejectedMinuteTickPost_releasesWakeLock() {
+        Handler stoppedHandler = mHandlerThread.getThreadHandler();
+        mHandlerThread.quit();
+        mDozeUi = new DozeUi(mContext, mAlarmManager, mWakeLock, mHost, stoppedHandler,
+                stoppedHandler, mDozeParameters, mFakeExecutor, mDozeLog);
+        mDozeUi.transitionTo(INITIALIZED, DOZE_AOD);
+        AlarmManager.OnAlarmListener listener = captureMinuteAlarm();
+        clearInvocations(mAlarmManager);
+
+        listener.onAlarm();
+
+        assertFalse(mWakeLock.isHeld());
+        verify(mHost, never()).dozeTimeTick();
+        verify(mAlarmManager).setExact(eq(AlarmManager.ELAPSED_REALTIME_WAKEUP), anyLong(),
+                eq("doze_time_tick"), eq(listener), any());
+    }
+
+    @Test
     public void attemptToScheduleTimeTickWhileInInvalidStateFails() {
         mDozeUi.transitionTo(UNINITIALIZED, INITIALIZED);
         mDozeUi.transitionTo(INITIALIZED, DOZE_AOD);
@@ -188,7 +274,7 @@ public class DozeUiTest extends SysuiTestCase {
         verify(mAlarmManager).setExact(anyInt(), anyLong(), eq("doze_time_tick"), any(), any());
         clearInvocations(mAlarmManager);
 
-        // This relys on the fakeExecutor not running so that the unschedule isn't called
+        // Keep asynchronous cancellation queued while checking the state's scheduling guard.
         mDozeUi.transitionTo(DOZE_AOD, DOZE_AOD_PAUSED);
 
         // Now request an errant time tick while in this invalid state
@@ -305,6 +391,14 @@ public class DozeUiTest extends SysuiTestCase {
 
     private void capturePulseCallback(int pulseReason) {
         verify(mHost).pulseWhileDozing(mPulseCallbackCaptor.capture(), eq(pulseReason));
+    }
+
+    private AlarmManager.OnAlarmListener captureMinuteAlarm() {
+        ArgumentCaptor<AlarmManager.OnAlarmListener> listener =
+                ArgumentCaptor.forClass(AlarmManager.OnAlarmListener.class);
+        verify(mAlarmManager).setExact(eq(AlarmManager.ELAPSED_REALTIME_WAKEUP), anyLong(),
+                eq("doze_time_tick"), listener.capture(), any());
+        return listener.getValue();
     }
 
     private void advanceMainLooper(long millis) {
