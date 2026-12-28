@@ -270,7 +270,9 @@ public class GnssLocationProvider extends AbstractLocationProvider implements
     private boolean mShutdown;
     private boolean mStarted;
     private boolean mBatchingStarted;
-    private AlarmManager.OnAlarmListener mBatchingAlarm;
+    // Updated by provider requests and alarm callbacks on the foreground thread.
+    @Nullable
+    private BatchingAlarm mBatchingAlarm;
     private long mStartedChangedElapsedRealtime;
     private int mFixInterval = 1000;
 
@@ -1345,41 +1347,72 @@ public class GnssLocationProvider extends AbstractLocationProvider implements
         }
         if (mGnssNative.startBatch(MILLISECONDS.toNanos(mFixInterval), 0, true)) {
             mBatchingStarted = true;
-
-            if (batchSize < getBatchSize()) {
-                // if the batch size is smaller than the hardware batch size, use an alarm to flush
-                // locations as appropriate
-                mBatchingAlarm = () -> {
-                    boolean flush = false;
-                    synchronized (mLock) {
-                        if (mBatchingAlarm != null) {
-                            flush = true;
-                            mAlarmManager.setExact(ELAPSED_REALTIME_WAKEUP,
-                                    SystemClock.elapsedRealtime() + batchLengthMs, TAG,
-                                    mBatchingAlarm, FgThread.getHandler());
-                        }
-                    }
-
-                    if (flush) {
-                        mGnssNative.flushBatch();
-                    }
-                };
-                mAlarmManager.setExact(ELAPSED_REALTIME_WAKEUP,
-                        SystemClock.elapsedRealtime() + batchLengthMs, TAG,
-                        mBatchingAlarm, FgThread.getHandler());
-            }
+            updateBatchingAlarm(batchSize < getBatchSize() ? batchLengthMs : 0);
         } else {
             Log.e(TAG, "native_start_batch failed in startBatching()");
+        }
+    }
+
+    private void updateBatchingAlarm(long intervalMs) {
+        final BatchingAlarm previousAlarm = mBatchingAlarm;
+        if (previousAlarm != null && previousAlarm.mIntervalMs == intervalMs) {
+            return;
+        }
+
+        long triggerAtMs = intervalMs > 0
+                ? SystemClock.elapsedRealtime() + intervalMs : Long.MAX_VALUE;
+        if (previousAlarm != null) {
+            // The HAL can retain buffered locations when its configuration changes. Keep their
+            // earlier deadline, even when the new configuration relies on the hardware FIFO.
+            triggerAtMs = Math.min(triggerAtMs, previousAlarm.mTriggerAtMs);
+            cancelBatchingAlarm();
+        }
+        if (triggerAtMs != Long.MAX_VALUE) {
+            mBatchingAlarm = new BatchingAlarm(intervalMs);
+            mBatchingAlarm.schedule(triggerAtMs);
+        }
+    }
+
+    private void cancelBatchingAlarm() {
+        final BatchingAlarm alarm = mBatchingAlarm;
+        if (alarm != null) {
+            mBatchingAlarm = null;
+            mAlarmManager.cancel(alarm);
+        }
+    }
+
+    private final class BatchingAlarm implements AlarmManager.OnAlarmListener {
+        private final long mIntervalMs;
+        private long mTriggerAtMs;
+
+        BatchingAlarm(long intervalMs) {
+            mIntervalMs = intervalMs;
+        }
+
+        private void schedule(long triggerAtMs) {
+            mTriggerAtMs = triggerAtMs;
+            mAlarmManager.setExact(ELAPSED_REALTIME_WAKEUP, triggerAtMs, TAG, this, mHandler);
+        }
+
+        @Override
+        public void onAlarm() {
+            // Cancellation can race with a callback that is already queued.
+            if (mBatchingAlarm != this) {
+                return;
+            }
+            if (mIntervalMs > 0) {
+                schedule(SystemClock.elapsedRealtime() + mIntervalMs);
+            } else {
+                mBatchingAlarm = null;
+            }
+            mGnssNative.flushBatch();
         }
     }
 
     private void stopBatching() {
         if (DEBUG) Log.d(TAG, "stopBatching");
         if (mBatchingStarted) {
-            if (mBatchingAlarm != null) {
-                mAlarmManager.cancel(mBatchingAlarm);
-                mBatchingAlarm = null;
-            }
+            cancelBatchingAlarm();
             mGnssNative.flushBatch();
             mGnssNative.stopBatch();
             mBatchingStarted = false;
