@@ -935,7 +935,7 @@ public class DeviceIdleControllerTest {
         verifyStateConditions(STATE_IDLE_PENDING);
         verify(mDeviceIdleController).scheduleAlarmLocked(0);
 
-        mInjector.nowElapsed += 1_000;
+        mInjector.nowElapsed += 6_000;
         mDeviceIdleController.stepIdleStateLocked("testing");
 
         assertTrue(mAnyMotionDetector.isMonitoring);
@@ -2458,9 +2458,9 @@ public class DeviceIdleControllerTest {
     }
 
     @Test
-    public void testSensingAllowsSuspendAfterOneSecondOfIdlePendingSuspend() {
+    public void testSensingAllowsSuspendAfterSixSecondsOfIdlePendingSuspend() {
         enterIdlePendingForMotionSensing();
-        advanceIdlePendingTime(1_000);
+        advanceIdlePendingTime(6_000);
 
         mDeviceIdleController.stepIdleStateLocked("testing");
 
@@ -2471,7 +2471,7 @@ public class DeviceIdleControllerTest {
     @Test
     public void testSensingUsesHandlerWhenIdlePendingSuspendIsBelowThreshold() {
         enterIdlePendingForMotionSensing();
-        advanceIdlePendingTime(999);
+        advanceIdlePendingTime(5_999);
 
         mDeviceIdleController.stepIdleStateLocked("testing");
 
@@ -2481,7 +2481,7 @@ public class DeviceIdleControllerTest {
 
     @Test
     public void testSensingUsesHandlerWhenSuspendWasBeforeIdlePending() {
-        mInjector.nowElapsed += 5_000;
+        mInjector.nowElapsed += 6_000;
         enterIdlePendingForMotionSensing();
         advanceIdlePendingTime(0);
 
@@ -2495,7 +2495,7 @@ public class DeviceIdleControllerTest {
     public void testSensingUsesHandlerWhenDeepIdleUsesNonWakeupAlarms() {
         enterIdlePendingForMotionSensing();
         mConstants.USE_NON_WAKE_UP_DEEP_ALARMS = true;
-        advanceIdlePendingTime(1_000);
+        advanceIdlePendingTime(6_000);
 
         mDeviceIdleController.stepIdleStateLocked("testing");
 
@@ -2507,7 +2507,7 @@ public class DeviceIdleControllerTest {
     public void testSensingUsesHandlerWhenMotionRegistrationFails() {
         doReturn(false).when(mSensorManager).registerListener(any(), eq(mMotionSensor), anyInt());
         enterIdlePendingForMotionSensing();
-        advanceIdlePendingTime(1_000);
+        advanceIdlePendingTime(6_000);
 
         mDeviceIdleController.stepIdleStateLocked("testing");
 
@@ -2519,7 +2519,7 @@ public class DeviceIdleControllerTest {
     public void testSensingUsesHandlerWithScreenOnBehindKeyguard() {
         mConstants.WAIT_FOR_UNLOCK = true;
         enterIdlePendingForMotionSensing();
-        advanceIdlePendingTime(1_000);
+        advanceIdlePendingTime(6_000);
         setScreenLocked(true);
         setScreenOn(true);
 
@@ -2544,7 +2544,7 @@ public class DeviceIdleControllerTest {
         assertEquals(0, mDeviceIdleController.onShellCommand(shell, "force-inactive"));
 
         mDeviceIdleController.stepIdleStateLocked("testing");
-        advanceIdlePendingTime(1_000);
+        advanceIdlePendingTime(6_000);
         mDeviceIdleController.stepIdleStateLocked("testing");
 
         assertEquals(STATE_SENSING, mDeviceIdleController.getState());

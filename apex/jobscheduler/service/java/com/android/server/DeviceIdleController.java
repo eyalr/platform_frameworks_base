@@ -530,8 +530,8 @@ public class DeviceIdleController extends SystemService
     @GuardedBy("this")
     private long mIdlePendingStartSuspendTime = -1;
 
-    // Recent suspend is a heuristic for whether a wakeup alarm can replace time awake.
-    private static final long MIN_IDLE_PENDING_SUSPEND_MILLIS = 1_000;
+    // Require recent suspend equal to the 5-second AnyMotion gap plus a 1-second margin.
+    private static final long MIN_IDLE_PENDING_SUSPEND_MILLIS = 6_000;
 
     /** How long a light idle maintenance window should last. */
     @GuardedBy("this")

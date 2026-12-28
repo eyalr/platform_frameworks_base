@@ -59,8 +59,8 @@ public class Eligibility {
 
     public static void main(String[] args) {
         for (int flags = 0; flags < 16; flags++) {
-            for (long delay : new long[] {0, 5_000}) {
-                for (long sleep : new long[] {0, 999, 1_000, 1_001}) {
+            for (long delay : new long[] {0, 15_000}) {
+                for (long sleep : new long[] {0, 1_000, 5_000, 5_999, 6_000, 6_001}) {
                     new Eligibility().run(flags, delay, sleep);
                 }
             }
@@ -79,15 +79,17 @@ public class Eligibility {
         mInjector.uptime = 3_000;
         require(!enterSensing(), "eligible without an idle-pending snapshot");
         enterIdlePending(delay);
-        mInjector.elapsed += 5_000 + sleep;
-        mInjector.uptime += 5_000;
-        boolean expected = flags == 4 && delay > 0 && sleep >= 1_000;
+        long elapsed = Math.max(delay, sleep);
+        mInjector.elapsed += elapsed;
+        mInjector.uptime += elapsed - sleep;
+        boolean expected = flags == 4 && delay > 0 && sleep >= 6_000;
         require(enterSensing() == expected, "unexpected eligibility: flags=" + flags
                 + " delay=" + delay + " sleep=" + sleep);
         require(!enterSensing(), "eligible after consuming an idle-pending snapshot");
 
-        enterIdlePending(5_000);
-        mInjector.elapsed += 10_000;
+        enterIdlePending(15_000);
+        mInjector.elapsed += 15_000;
+        mInjector.uptime += 5_000;
         reset();
         require(!enterSensing(), "eligible after controller reset");
     }
@@ -97,12 +99,12 @@ public class Eligibility {
         mInjector.elapsed = 10_000;
         mInjector.uptime = 3_000;
         if (pauseAtEntry) {
-            mInjector.awakeDelayAfterNextClockRead = 1_200;
+            mInjector.awakeDelayAfterNextClockRead = 6_200;
         }
-        enterIdlePending(5_000);
-        mInjector.advanceAwake(5_000);
+        enterIdlePending(15_000);
+        mInjector.advanceAwake(15_000);
         if (!pauseAtEntry) {
-            mInjector.awakeDelayAfterNextClockRead = 1_200;
+            mInjector.awakeDelayAfterNextClockRead = 6_200;
         }
         String position = pauseAtEntry ? "idle-pending entry" : "sensing entry";
         require(!enterSensing(), "awake pause at " + position + " counted as suspend");

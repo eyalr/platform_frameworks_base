@@ -79,7 +79,7 @@ def verify_wiring(path):
         test = Path(temp) / "Eligibility.java"
         test.write_text(fixture)
         subprocess.run(["java", str(test)], check=True)
-    print("Verified 128 eligibility combinations using DeviceIdleController source.", file=sys.stderr)
+    print("Verified 192 eligibility combinations using DeviceIdleController source.", file=sys.stderr)
 
 
 SWEEP_CASES = 256

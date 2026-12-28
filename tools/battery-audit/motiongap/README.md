@@ -4,8 +4,9 @@ An ordinary complete accelerometer check registers at elapsed 0 and 7,520 ms, co
 per window, and makes its decision at 10,040 ms when delivery is on time. During an eligible gap
 the detector schedules one exact elapsed-realtime wakeup alarm before releasing its partial wake
 lock. It reacquires the lock before the next sensor registration. The controller requires a
-screen-off, unplugged check with its trigger motion listener active, at least one second of suspend
-observed during the preceding idle-pending interval, and the wakeup deep-alarm policy.
+screen-off, unplugged check with its trigger motion listener active, at least six seconds of suspend
+observed during the preceding idle-pending interval, and the wakeup deep-alarm policy. The observed
+suspend requirement covers the five-second measurement gap with one second of margin.
 
 ## Replay
 
@@ -24,10 +25,10 @@ the production Handler, and an unregistered accelerometer. A fake sensor refuses
 unregistration, or sample delivery without the detector's partial wake lock. The controller
 checks verify constructor wiring, the sensing call, and detector cancellation on reset and entry
 to deep idle. The eligibility fixture extracts the controller's actual fields, helper methods and
-state-transition statements and checks 128 combinations. It tests zero and nonzero idle-pending
-intervals, 0, 999, 1,000 and 1,001 ms of prior suspend, both deep-alarm policies, and all eight
-screen, charging, and motion-listener states. It also checks reset and consumption of the snapshot.
-An injected 1,200 ms awake scheduling delay between clock reads, at entry to idle pending or at
+state-transition statements and checks 192 combinations. It tests zero and 15,000 ms idle-pending
+delays, 0, 1,000, 5,000, 5,999, 6,000 and 6,001 ms of prior suspend, both deep-alarm policies, and all
+eight screen, charging, and motion-listener states. It also checks reset and consumption of the snapshot.
+An injected 6,200 ms awake scheduling delay between clock reads, at entry to idle pending or at
 the later sensing decision, cannot count toward the suspend threshold.
 
 [results.csv](results.csv) lists elapsed timestamps in milliseconds. A pipe separates multiple
