@@ -9,7 +9,10 @@ import re
 from statistics import median
 import subprocess
 import sys
+import time
 
+import field_study
+from field_study import BUILDS, is_uint
 import rail_window
 import wake_details
 
@@ -298,6 +301,7 @@ def parse_capture(output, phase, rails, include_wake_details=False):
         raise ValueError("Device, boot, build, or system_server changed during capture.")
 
     readings = {}
+    previous_end = 0
     for name, block in zip(sections[1:-2:2], sections[2:-1:2]):
         lines = block.splitlines()
         if len(lines) < 3:
@@ -305,8 +309,9 @@ def parse_capture(output, phase, rails, include_wake_details=False):
         status = re.fullmatch(r"=== status=([0-9]+) ===", lines[-2])
         start = rail_window.uptime_centiseconds(lines[0])
         end = rail_window.uptime_centiseconds(lines[-1])
-        if not status or end < start:
+        if not status or not previous_end <= start <= end:
             raise ValueError("Capture status or timing brackets are invalid.")
+        previous_end = end
         raw = "\n".join(lines[1:-2]).strip()
         if status[1] != "0" or re.search(r"^\*\*\* SERVICE .+ DUMP TIMEOUT ", raw, re.MULTILINE):
             hint = " See --no-rails." if name == "rails" else ""
@@ -344,10 +349,6 @@ def capture(phase, rails, serial, include_wake_details=False):
 
 def is_digest(value):
     return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)
-
-
-def is_uint(value):
-    return type(value) is int and 0 <= value < 2**63
 
 
 def controller_counters_valid(counters):
@@ -684,9 +685,6 @@ def compare(before, after, completed=None):
     return result
 
 
-BUILDS = ("upstream", "prior_fork", "candidate")
-
-
 def study_metrics(report):
     timers, wakeups = report["timers"], report["wakeups"]
     metrics = {
@@ -726,6 +724,13 @@ def study_metrics(report):
             for key in ("mean_mW", "mJ_per_completed_job"):
                 if key in channel:
                     metrics[f"{name}/{key}"] = channel[key]
+    if "field_run" in report:
+        for key in (
+            "median_completion_latency_ms", "p95_completion_latency_ms",
+            "max_completion_latency_ms", "jobs_exceeding_latency_budget",
+        ):
+            if key in report["field_run"]:
+                metrics[key] = report["field_run"][key]
     return metrics
 
 
@@ -743,6 +748,9 @@ def study(path):
             raise ValueError
     except (KeyError, TypeError, ValueError):
         raise ValueError("Invalid study manifest.") from None
+    field = None
+    if "field_protocol" in plan:
+        field = field_study.FieldRuns(field_study.validate_plan(plan), target, offered)
 
     identities = {}
     used_intervals = {}
@@ -752,20 +760,25 @@ def study(path):
     for index, block in enumerate(blocks, 1):
         reports = {}
         try:
-            if block.keys() != set(BUILDS):
+            if not field and block.keys() != set(BUILDS):
                 raise ValueError("A block needs exactly upstream, prior_fork and candidate.")
-            for build in BUILDS:
+            for build in (block["order"] if field else BUILDS):
                 spec = block[build]
-                completed = spec["completed_jobs"]
+                before = load_snapshot(path.parent / spec["before"])
+                after = load_snapshot(path.parent / spec["after"])
+                field_run = None
+                if field:
+                    field_run = field.check(path.parent / spec["workload"], before, after)
+                completed = field_run["completed_jobs"] if field_run else spec["completed_jobs"]
                 if not is_uint(completed) or completed > offered:
                     raise ValueError("Completed jobs must be between zero and the offered job count.")
                 if matched_completions is None:
                     matched_completions = completed
                 if completed != matched_completions:
                     raise ValueError("All study windows need the same number of completed jobs.")
-                before = load_snapshot(path.parent / spec["before"])
-                after = load_snapshot(path.parent / spec["after"])
                 report = compare(before, after, completed)
+                if field_run:
+                    report["field_run"] = field_run
                 identity = before["identity"]
                 key = (identity["device"], identity["build"])
                 if identities.setdefault(build, key) != key:
@@ -781,9 +794,9 @@ def study(path):
                 intervals.append((start, finish))
                 reports[build] = report
 
-            for field, tolerance in (("level_pct", 5), ("temperature_c", 2)):
-                values = [report["battery_endpoints"][field][0] for report in reports.values()]
-                if max(values) - min(values) > tolerance:
+            for endpoint, tolerance in (("level_pct", 5), ("temperature_c", 2)):
+                values = [report["battery_endpoints"][endpoint][0] for report in reports.values()]
+                if round(max(values) - min(values), 1) > tolerance:
                     raise ValueError("Starting battery levels or temperatures differ across the block.")
             for report in reports.values():
                 channels = report["rails"]["channels"] if report["rails"] else {}
@@ -793,6 +806,10 @@ def study(path):
                     sample_keys = keys
                 if sample_keys != keys:
                     raise ValueError("Measurement sources or exposed rail labels differ across runs.")
+            if field:
+                field.check_block(reports)
+                for report in reports.values():
+                    field_study.hide_unresolved_energy(report)
         except (AttributeError, KeyError, TypeError):
             raise ValueError(f"Block {index} has invalid run fields.") from None
         except ValueError as exc:
@@ -806,7 +823,7 @@ def study(path):
 
     metrics = {build: [study_metrics(block[build]) for block in all_reports] for build in BUILDS}
     common_keys = set.intersection(*(set(sample) for samples in metrics.values() for sample in samples))
-    return {
+    result = {
         "target_seconds": target, "offered_jobs_per_window": offered,
         "blocks": all_reports,
         "per_build": {
@@ -823,6 +840,14 @@ def study(path):
             for control in ("upstream", "prior_fork")
         },
     }
+    if field:
+        primary = field.protocol["primary_metric"]
+        if primary not in common_keys:
+            raise ValueError(f"Primary metric {primary!r} is unavailable in one or more field runs.")
+        result["field_protocol"] = field.protocol
+        result["scheduled_orders"] = [block["order"] for block in blocks]
+        result["primary_uncertainty"] = field_study.uncertainty(metrics, primary)
+    return result
 
 
 def main():
@@ -835,20 +860,43 @@ def main():
     snapshot.add_argument("--no-rails", action="store_true", help="Skip the optional live HAL read")
     snapshot.add_argument("--wake-details", action="store_true",
                           help="Include kernel suspend and selected alarm delivery counts")
+    snapshot.add_argument("--field", action="store_true", help="Record host times for field study order")
     comparison = actions.add_parser("compare", help="Report window deltas and rates in JSON")
     comparison.add_argument("before", type=Path)
     comparison.add_argument("after", type=Path)
     comparison.add_argument("--completed", type=int, help="Successful workload jobs in the window")
     matched = actions.add_parser("study", help="Compare repeated blocks of all three builds")
     matched.add_argument("manifest", type=Path)
+    planner = actions.add_parser("plan-field", help="Write a counterbalanced field study manifest")
+    planner.add_argument("manifest", type=Path)
+    planner.add_argument("--target-seconds", type=int, required=True)
+    planner.add_argument("--offered-jobs", type=int, required=True)
+    planner.add_argument("--cycles", type=int, default=2, help="Number of six-block cycles")
+    planner.add_argument("--seed", type=int, required=True)
+    planner.add_argument("--workload-sha256", required=True)
+    planner.add_argument("--primary-metric", required=True)
+    planner.add_argument("--latency-budget-ms", type=int)
     args = parser.parse_args()
     try:
         if args.action == "snapshot":
+            started = time.time_ns() if args.field else None
             result = capture(args.phase, not args.no_rails, args.serial, args.wake_details)
+            if args.field:
+                result["host_unix_ns"] = [started, time.time_ns()]
             with args.path.open("x", encoding="utf-8") as file:
                 json.dump(result, file, indent=2, sort_keys=True)
                 file.write("\n")
             print(f"Saved idle {args.phase} snapshot to {args.path}.")
+            return 0
+        if args.action == "plan-field":
+            plan = field_study.make_plan(
+                args.target_seconds, args.offered_jobs, args.cycles, args.seed,
+                args.workload_sha256, args.primary_metric, args.latency_budget_ms,
+            )
+            with args.manifest.open("x", encoding="utf-8") as file:
+                json.dump(plan, file, indent=2)
+                file.write("\n")
+            print(f"Saved field plan with {len(plan['blocks'])} blocks to {args.manifest}.")
             return 0
         if args.action == "compare":
             if args.completed is not None and not is_uint(args.completed):

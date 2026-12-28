@@ -1,0 +1,20 @@
+a33a3cf03cc29a535ba55d6dcd762618b48c7b9c  Mobility/Bus/Idle/ue8_bg.csv
+70b671cf1928ce1de80e767a4288f2ace64a5256  Mobility/Bus/Mixed Usage/ue8.csv
+c37447e2f24644d6913e21cba310151e89f93f38  Mobility/Car/Idle/ue9_bg.csv
+f314b19456f365db1a561fc9dba0bc5e88c97e91  Mobility/Car/Mixed Usage/ue9.csv
+6440b461c390fb51bb94375dc6a7c2ad0dc5106b  Mobility/Subway/Idle/ue10_bg.csv
+04f67b6ffb42d3480834fb42b2ab43812a7c3c3f  Mobility/Subway/Mixed Usage/ue10.csv
+782cf8c0195dab54c8c648bdf46da5bf1efff379  Stationary/Idle/ue1_bg.csv
+37cc97e0f6422535b5a7d39d45ff7f8247daf08c  Stationary/Idle/ue2_bg.csv
+06e4214d6652c95ad5ffe836cc3fcb54475d544b  Stationary/Idle/ue3_bg.csv
+9a96177093eac433be6f71767a3a8ae2b5d6fb7a  Stationary/Idle/ue4_bg.csv
+9f3f6f246a68823f1999907db5ba3a99164afc70  Stationary/Idle/ue5_bg.csv
+13694a80b2073f8f27b877a4197624e656600231  Stationary/Idle/ue6_bg.csv
+4860396c4a3662999bed1717d5180ef54462c56d  Stationary/Idle/ue7_bg.csv
+db67c5ded76dea6fc02620b29e631adc9e080358  Stationary/Mixed/ue1.csv
+8234fae402baea4c3fa1204fcd8c141512e3e468  Stationary/Mixed/ue2.csv
+13742f2447809c01c4cb856076e91a4d6261017f  Stationary/Mixed/ue3.csv
+586f46376629e6b5bc05570b2efb5a2b3b1572cf  Stationary/Mixed/ue4.csv
+59673ae05a90c4f6a2f2047df60794cf8738494b  Stationary/Mixed/ue5.csv
+5a4f8811fe55a0d5559a625d649af4c8c484a26f  Stationary/Mixed/ue6.csv
+5ac0fd06ce9c388d3c9bd941a6d04d36a2480225  Stationary/Mixed/ue7.csv

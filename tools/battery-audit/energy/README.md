@@ -54,6 +54,53 @@ If the live HAL is unavailable, inaccessible, or returns an unexpected format, t
 - The framework `dumpsys powerstats` provides inventories and logger statistics. Its `--proto meter` path exports logged samples, so the script requests the Pixel HAL directly for each endpoint. [Framework binder dump](https://android.googlesource.com/platform/frameworks/base/+/refs/heads/main/services/core/java/com/android/server/powerstats/PowerStatsService.java) · [PowerStatsLogger](https://android.googlesource.com/platform/frameworks/base/+/17a9444321c934e85fb1db985ed2d442cb5999b7/services/core/java/com/android/server/powerstats/PowerStatsLogger.java)
 - Run `python -B -m unittest -v` with the test files beside the scripts. The tests use synthetic dumps shaped like the public implementations and exercise both report commands. Hardware access and exact label formatting on a retail Pixel 9 Pro XL build are unverified.
 
+
+## Counterbalanced phone study
+
+Use `plan-field` for confirmatory comparisons against upstream and the previous fork on one phone. Each cycle includes all six build orders, so each build appears equally often in each position and each ordered pair occurs equally often in adjacent runs. Select the duration, workload, primary metric, seed and number of cycles before measuring. Run two complete cycles for the primary interval. A single cycle is useful for checking the protocol and estimating variability.
+
+```sh
+python3 idle_window.py plan-field manifest.json --target-seconds 1800 \
+  --offered-jobs 12 --cycles 2 --seed 42 --workload-sha256 "$WORKLOAD_SHA256" \
+  --primary-metric mAh_per_completed_job --latency-budget-ms 30000
+```
+
+Compute `WORKLOAD_SHA256` over the fixed workload configuration and input data. Save the original plan and record the tested source revisions, release settings, setup and capture options with it. Pilot the workload and meter on each build before choosing the duration. Use a fuel gauge with observable changes over a typical window for `mean_mA` or `mAh_per_completed_job`. Use an individual rail's exact key, such as `[S1]:MODEM/mean_mW`, when testing a specific component. Choose a wakeup or radio-activity metric if the hardware offers no usable energy measurement.
+
+Follow each block's explicit `order`. Install the corresponding build and reboot before every run. The defaults require at least 20 minutes after boot and 15 minutes between recorded runs. During setup, apply the same configuration, let initial jobs finish, and unplug before settling. Match signal, location, app state, and ambient temperature within a block. Keep the radio routing and wireless ADB arrangement identical. Use the same capture options at both endpoints and across all arms. Take endpoints with `snapshot --field` on the same host with a stable clock.
+
+```sh
+python3 idle_window.py snapshot before 001-prior_fork-before.json --field
+# The on-device driver runs and records the prearranged workload.
+# Take the after snapshot at the planned endpoint using the same options.
+python3 idle_window.py snapshot after 001-prior_fork-after.json --field
+python3 idle_window.py study manifest.json > study-report.json
+```
+
+Use the exact filenames generated for each run. Pre-arm the on-device driver so it starts at the same offset after the before capture and finishes before the wakeup end guard. Leave the phone alone between endpoints. Retrieve the driver's local workload record after the after capture. Each record contains a fixed workload digest, elapsed time from boot in milliseconds (`SystemClock.elapsedRealtime()`), and the trace of offered work. For example, a single job record could look like this, with the digest and timestamps supplied by the driver.
+
+```json
+{
+  "workload_sha256": "<64 lowercase hex digits>",
+  "started_elapsed_ms": 2040000,
+  "finished_elapsed_ms": 2110000,
+  "jobs": [
+    {
+      "id": "upload-001",
+      "offered_elapsed_ms": 2050000,
+      "completed_elapsed_ms": 2060000,
+      "work_units": 65536
+    }
+  ]
+}
+```
+
+Use stable job IDs and the same verifiable unit of work across runs, such as confirmed payload bytes. Record zero work units and a null completion timestamp for an unsuccessful job. Use an empty list for zero offered jobs. For a non-job scenario such as GNSS or an alarm train, retain a separate driver log confirming equivalent work. The comparison checks work by job ID and offer timing and reports completion latency, including any jobs exceeding the planned budget. Keep and investigate failures that prevent matching. A completed-only battery comparison cannot describe a build that dropped work.
+
+The validation also checks run order using capture timestamps, distinct boots, endpoint speed, clock agreement, workload containment, comparable charge and temperature, and temperature drift. These checks use endpoint observations. Record any external disturbance, signal change, or thermal excursion you saw. Charging behavior, meter update lag, and measurement noise can differ across devices, and a counter with an unchanged reading cannot resolve consumption. Field reports omit such energy metrics from the affected runs and require the primary metric in every run.
+
+The primary report uses one candidate-minus-baseline difference per matched block and gives exact sign intervals for the median. At 97.5% coverage per baseline the pair has at least 95% joint coverage under independent, comparable blocks with a common median paired effect. With six blocks no finite two-sided interval meets that coverage, so both intervals are null. The reported interval covers repeatability across blocks. It cannot remove bias from the chosen phone, traffic conditions, endpoint instrumentation or meter resolution. Auxiliary metrics retain descriptive medians and ranges.
+
 ## Benchmark screen-off JobScheduler changes
 
 Use the same unplugged phone with three images built from upstream, the prior fork, and the candidate containing both JobScheduler fixes. Use images with distinct build properties, and record the exact source revisions and build settings for your results. Use wireless ADB, disable Always-on Display or keep its setting identical, and let the phone settle after each install. Match the location, signal conditions, apps, radio settings, starting battery level and temperature. Alternate the order of the builds across at least three blocks. Each block contains one run of each build for the same scenario.
