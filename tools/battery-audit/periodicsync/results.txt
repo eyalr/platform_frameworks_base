@@ -1,0 +1,37 @@
+upstream a501ba36349a1964ffbaa8d0b05666806e25ad5c51733441053d3a1d07b714e4 1f10b9bac36c08e2c90577245ffcdd5859b468cfa041166f416caa5819f4593e 8b8199f7de8f7ad42620d1560d9b312b0e2d623fe333c2e7dbfda2990a170997
+STALE_EXPEDITED       starts=12 cancels=6 completed= 6 digest=69d869e1 bytes=589824 wakeups=12 promotions=12 tail_ms= 84000 idle_mJ=26989.8 long_promotions= 6 long_mJ=55189.8 shared_mJ=589.8
+ELIGIBLE_EXPEDITED    starts=18 cancels=6 completed=12 digest=e3eb8281 bytes=983040 wakeups=12 promotions=12 tail_ms=114000 idle_mJ=36383.0 long_promotions= 6 long_mJ=55583.0 shared_mJ=983.0
+SETTINGS_OVERRIDE     starts=18 cancels=6 completed=12 digest=017e1ac1 bytes=983040 wakeups=12 promotions=12 tail_ms=114000 idle_mJ=36383.0 long_promotions= 6 long_mJ=55583.0 shared_mJ=983.0
+LOWER_OR_EQUAL_BIAS   starts=12 cancels=0 completed=12 digest=ec0b9761 bytes=786432 wakeups=12 promotions=12 tail_ms=108000 idle_mJ=34386.4 long_promotions= 6 long_mJ=55386.4 shared_mJ=786.4
+NO_OVERLAP            starts= 6 cancels=0 completed= 6 digest=69d869e1 bytes=393216 wakeups=12 promotions= 6 tail_ms= 54000 idle_mJ=17193.2 long_promotions= 6 long_mJ=35193.2 shared_mJ=393.2
+PARALLEL_ACCOUNTS     starts=12 cancels=0 completed=12 digest=e3eb8281 bytes=786432 wakeups= 6 promotions= 6 tail_ms= 60000 idle_mJ=19386.4 long_promotions= 6 long_mJ=37386.4 shared_mJ=786.4
+LOST_ACCOUNT          starts=12 cancels=6 completed= 6 digest=69d869e1 bytes=589824 wakeups=12 promotions=12 tail_ms= 84000 idle_mJ=26989.8 long_promotions= 6 long_mJ=55189.8 shared_mJ=589.8
+LOST_ACCESS           starts=12 cancels=6 completed= 6 digest=69d869e1 bytes=589824 wakeups=12 promotions=12 tail_ms= 84000 idle_mJ=26989.8 long_promotions= 6 long_mJ=55189.8 shared_mJ=589.8
+CANCEL_RACE           starts=12 cancels=6 completed= 6 digest=69d869e1 bytes=589824 wakeups=12 promotions=12 tail_ms= 84000 idle_mJ=26989.8 long_promotions= 6 long_mJ=55189.8 shared_mJ=589.8
+TIMEOUT               starts=12 cancels=6 completed= 6 digest=69d869e1 bytes=589824 wakeups=12 promotions=12 tail_ms= 84000 idle_mJ=26989.8 long_promotions=12 long_mJ=62989.8 shared_mJ=589.8
+IO_FAILURE            starts=12 cancels=0 completed= 6 digest=69d869e1 bytes=589824 wakeups=12 promotions=12 tail_ms= 84000 idle_mJ=26989.8 long_promotions=12 long_mJ=62989.8 shared_mJ=589.8
+fork 5cfd272d51e96e1c8790f41b7c90eea20095099cecbc537c6b778121f27881f0 7be19efe15b2de8574d80a45d36d6345d3f5a83e7f2247f2eafdfbc863e5f529 8b8199f7de8f7ad42620d1560d9b312b0e2d623fe333c2e7dbfda2990a170997
+STALE_EXPEDITED       starts=12 cancels=6 completed= 6 digest=69d869e1 bytes=589824 wakeups=12 promotions=12 tail_ms= 84000 idle_mJ=26989.8 long_promotions= 6 long_mJ=55189.8 shared_mJ=589.8
+ELIGIBLE_EXPEDITED    starts=18 cancels=6 completed=12 digest=e3eb8281 bytes=983040 wakeups=12 promotions=12 tail_ms=114000 idle_mJ=36383.0 long_promotions= 6 long_mJ=55583.0 shared_mJ=983.0
+SETTINGS_OVERRIDE     starts=18 cancels=6 completed=12 digest=017e1ac1 bytes=983040 wakeups=12 promotions=12 tail_ms=114000 idle_mJ=36383.0 long_promotions= 6 long_mJ=55583.0 shared_mJ=983.0
+LOWER_OR_EQUAL_BIAS   starts=12 cancels=0 completed=12 digest=ec0b9761 bytes=786432 wakeups=12 promotions=12 tail_ms=108000 idle_mJ=34386.4 long_promotions= 6 long_mJ=55386.4 shared_mJ=786.4
+NO_OVERLAP            starts= 6 cancels=0 completed= 6 digest=69d869e1 bytes=393216 wakeups=12 promotions= 6 tail_ms= 54000 idle_mJ=17193.2 long_promotions= 6 long_mJ=35193.2 shared_mJ=393.2
+PARALLEL_ACCOUNTS     starts=12 cancels=0 completed=12 digest=e3eb8281 bytes=786432 wakeups= 6 promotions= 6 tail_ms= 60000 idle_mJ=19386.4 long_promotions= 6 long_mJ=37386.4 shared_mJ=786.4
+LOST_ACCOUNT          starts=12 cancels=6 completed= 6 digest=69d869e1 bytes=589824 wakeups=12 promotions=12 tail_ms= 84000 idle_mJ=26989.8 long_promotions= 6 long_mJ=55189.8 shared_mJ=589.8
+LOST_ACCESS           starts=12 cancels=6 completed= 6 digest=69d869e1 bytes=589824 wakeups=12 promotions=12 tail_ms= 84000 idle_mJ=26989.8 long_promotions= 6 long_mJ=55189.8 shared_mJ=589.8
+CANCEL_RACE           starts=12 cancels=6 completed= 6 digest=69d869e1 bytes=589824 wakeups=12 promotions=12 tail_ms= 84000 idle_mJ=26989.8 long_promotions= 6 long_mJ=55189.8 shared_mJ=589.8
+TIMEOUT               starts=12 cancels=6 completed= 6 digest=69d869e1 bytes=589824 wakeups=12 promotions=12 tail_ms= 84000 idle_mJ=26989.8 long_promotions=12 long_mJ=62989.8 shared_mJ=589.8
+IO_FAILURE            starts=12 cancels=0 completed= 6 digest=69d869e1 bytes=589824 wakeups=12 promotions=12 tail_ms= 84000 idle_mJ=26989.8 long_promotions=12 long_mJ=62989.8 shared_mJ=589.8
+candidate 743fcb6cdf89affb8f4ba45d0af8ba96eb969f9001f912392ab9ad06d307ebf7 7be19efe15b2de8574d80a45d36d6345d3f5a83e7f2247f2eafdfbc863e5f529 8b8199f7de8f7ad42620d1560d9b312b0e2d623fe333c2e7dbfda2990a170997
+STALE_EXPEDITED       starts= 6 cancels=0 completed= 6 digest=69d869e1 bytes=393216 wakeups= 6 promotions= 6 tail_ms= 54000 idle_mJ=17193.2 long_promotions= 6 long_mJ=35193.2 shared_mJ=393.2
+ELIGIBLE_EXPEDITED    starts=18 cancels=6 completed=12 digest=e3eb8281 bytes=983040 wakeups=12 promotions=12 tail_ms=114000 idle_mJ=36383.0 long_promotions= 6 long_mJ=55583.0 shared_mJ=983.0
+SETTINGS_OVERRIDE     starts=18 cancels=6 completed=12 digest=017e1ac1 bytes=983040 wakeups=12 promotions=12 tail_ms=114000 idle_mJ=36383.0 long_promotions= 6 long_mJ=55583.0 shared_mJ=983.0
+LOWER_OR_EQUAL_BIAS   starts=12 cancels=0 completed=12 digest=ec0b9761 bytes=786432 wakeups=12 promotions=12 tail_ms=108000 idle_mJ=34386.4 long_promotions= 6 long_mJ=55386.4 shared_mJ=786.4
+NO_OVERLAP            starts= 6 cancels=0 completed= 6 digest=69d869e1 bytes=393216 wakeups=12 promotions= 6 tail_ms= 54000 idle_mJ=17193.2 long_promotions= 6 long_mJ=35193.2 shared_mJ=393.2
+PARALLEL_ACCOUNTS     starts=12 cancels=0 completed=12 digest=e3eb8281 bytes=786432 wakeups= 6 promotions= 6 tail_ms= 60000 idle_mJ=19386.4 long_promotions= 6 long_mJ=37386.4 shared_mJ=786.4
+LOST_ACCOUNT          starts= 6 cancels=0 completed= 6 digest=69d869e1 bytes=393216 wakeups= 6 promotions= 6 tail_ms= 54000 idle_mJ=17193.2 long_promotions= 6 long_mJ=35193.2 shared_mJ=393.2
+LOST_ACCESS           starts= 6 cancels=0 completed= 6 digest=69d869e1 bytes=393216 wakeups= 6 promotions= 6 tail_ms= 54000 idle_mJ=17193.2 long_promotions= 6 long_mJ=35193.2 shared_mJ=393.2
+CANCEL_RACE           starts=12 cancels=6 completed= 6 digest=69d869e1 bytes=589824 wakeups=12 promotions=12 tail_ms= 84000 idle_mJ=26989.8 long_promotions= 6 long_mJ=55189.8 shared_mJ=589.8
+TIMEOUT               starts=12 cancels=6 completed= 6 digest=69d869e1 bytes=589824 wakeups=12 promotions=12 tail_ms= 84000 idle_mJ=26989.8 long_promotions=12 long_mJ=62989.8 shared_mJ=589.8
+IO_FAILURE            starts=12 cancels=0 completed= 6 digest=69d869e1 bytes=589824 wakeups=12 promotions=12 tail_ms= 84000 idle_mJ=26989.8 long_promotions=12 long_mJ=62989.8 shared_mJ=589.8
+PASS identical controls and successful content across all three trees
