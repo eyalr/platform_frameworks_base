@@ -18,6 +18,7 @@ package com.android.systemui.doze;
 
 import static android.hardware.biometrics.BiometricAuthenticator.TYPE_FINGERPRINT;
 
+import static com.android.systemui.doze.DozeLog.REASON_SENSOR_QUICK_PICKUP;
 import static com.android.systemui.doze.DozeLog.REASON_SENSOR_TAP;
 import static com.android.systemui.doze.DozeLog.REASON_SENSOR_UDFPS_LONG_PRESS;
 import static com.android.systemui.plugins.SensorManagerPlugin.Sensor.TYPE_WAKE_LOCK_SCREEN;
@@ -430,6 +431,39 @@ public class DozeSensorsTest extends SysuiTestCase {
 
         // THEN mRegistered = TRUE
         assertTrue(triggerSensor.mRegistered);
+
+        when(mAuthController.isUdfpsEnrolled(anyInt())).thenReturn(false);
+        mAuthControllerCallback.onEnrollmentsChanged(TYPE_FINGERPRINT);
+
+        assertFalse(triggerSensor.mConfigured);
+        assertFalse(triggerSensor.mRegistered);
+        verify(mSensorManager).cancelTriggerSensor(triggerSensor, mockSensor);
+
+        when(mAuthController.isUdfpsEnrolled(anyInt())).thenReturn(true);
+        mAuthControllerCallback.onEnrollmentsChanged(TYPE_FINGERPRINT);
+
+        assertTrue(triggerSensor.mRegistered);
+        verify(mSensorManager, times(2)).requestTriggerSensor(triggerSensor, mockSensor);
+    }
+
+    @Test
+    public void testOpticalEnrollmentRemovedCancelsQuickPickup() {
+        Sensor sensor = mock(Sensor.class);
+        TriggerSensor trigger = mDozeSensors.createDozeSensorForPosture(
+                sensor, REASON_SENSOR_QUICK_PICKUP, /* configured */ false);
+        mDozeSensors.addSensor(trigger);
+        when(mSensorManager.requestTriggerSensor(trigger, sensor)).thenReturn(true);
+        when(mAmbientDisplayConfiguration.quickPickupSensorEnabled(anyInt())).thenReturn(true);
+        when(mAuthController.isOpticalUdfpsEnrolled(anyInt())).thenReturn(true);
+        trigger.setListening(true);
+        mAuthControllerCallback.onEnrollmentsChanged(TYPE_FINGERPRINT);
+        assertTrue(trigger.mRegistered);
+
+        when(mAuthController.isOpticalUdfpsEnrolled(anyInt())).thenReturn(false);
+        mAuthControllerCallback.onEnrollmentsChanged(TYPE_FINGERPRINT);
+
+        verify(mSensorManager).cancelTriggerSensor(trigger, sensor);
+        assertFalse(trigger.mRegistered);
     }
 
     @Test
@@ -534,18 +568,7 @@ public class DozeSensorsTest extends SysuiTestCase {
                 eq(mockUdfpsSensor));
         assertTrue(udfpsLongPressSensor.mRegistered);
 
-        TriggerEvent mockEvent = mock(TriggerEvent.class);
-        float[] dummyValues = new float[]{-1f, -1f};
-
-        try {
-            Field valuesField = TriggerEvent.class.getField("values");
-            valuesField.setAccessible(true);
-            valuesField.set(mockEvent, dummyValues);
-        } catch (NoSuchFieldException | IllegalAccessException e) {
-            throw new RuntimeException("Failed to set final field 'values' via reflection", e);
-        }
-
-        mockEvent.sensor = mockUdfpsSensor;
+        TriggerEvent mockEvent = createTriggerEvent(mockUdfpsSensor);
         udfpsLongPressSensor.onTrigger(mockEvent);
         mTestableLooper.processAllMessages();
 
@@ -556,6 +579,45 @@ public class DozeSensorsTest extends SysuiTestCase {
 
         verify(mSensorManager, times(1)).requestTriggerSensor(eq(udfpsLongPressSensor),
                 eq(mockUdfpsSensor));
+    }
+
+    @Test
+    public void testQueuedUdfpsLongPressDoesNotClearNewRegistration() {
+        doAnswer(invocation -> invocation.getArgument(0)).when(mWakeLock).wrap(any(Runnable.class));
+        Sensor sensor = mock(Sensor.class);
+        TriggerSensor trigger = mDozeSensors.createUdfpsLongPressSensor(
+                sensor, /* configured */ true, /* immediatelyReRegister */ false);
+        mDozeSensors.addSensor(trigger);
+        when(mSensorManager.requestTriggerSensor(trigger, sensor)).thenReturn(true);
+        trigger.setListening(true);
+
+        TriggerEvent event = createTriggerEvent(sensor);
+        trigger.onTrigger(event);
+        trigger.setConfigured(false);
+        trigger.setConfigured(true);
+        mTestableLooper.processAllMessages();
+
+        verify(mCallback).onSensorPulse(eq(REASON_SENSOR_UDFPS_LONG_PRESS), eq(-1f), eq(-1f),
+                eq(event.values));
+        verify(mSensorManager, times(2)).requestTriggerSensor(trigger, sensor);
+        assertTrue(trigger.mRegistered);
+
+        mDozeSensors.destroy();
+        verify(mSensorManager, times(2)).cancelTriggerSensor(trigger, sensor);
+        assertFalse(trigger.mRegistered);
+    }
+
+    private static TriggerEvent createTriggerEvent(Sensor sensor) {
+        TriggerEvent event = mock(TriggerEvent.class);
+        try {
+            Field valuesField = TriggerEvent.class.getField("values");
+            valuesField.setAccessible(true);
+            valuesField.set(event, new float[]{-1f, -1f});
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
+        event.sensor = sensor;
+        return event;
     }
 
     private class TestableDozeSensors extends DozeSensors {

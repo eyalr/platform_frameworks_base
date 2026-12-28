@@ -557,6 +557,7 @@ public class DozeSensors {
         protected boolean mDisabled;
         protected boolean mIgnoresSetting;
         private @DevicePostureController.DevicePostureInt int mPosture;
+        private volatile int mRegistrationGeneration;
 
         TriggerSensor(
                 Sensor sensor,
@@ -701,9 +702,11 @@ public class DozeSensors {
         public void updateListening() {
             final Sensor sensor = mSensors[mPosture];
 
-            if (!mConfigured || sensor == null) return;
-            if (mRequested && !mDisabled && (enabledBySetting() || mIgnoresSetting)) {
+            if (sensor == null) return;
+            if (mConfigured && mRequested && !mDisabled
+                    && (enabledBySetting() || mIgnoresSetting)) {
                 if (!mRegistered) {
+                    mRegistrationGeneration++;
                     mRegistered = mSensorManager.requestTriggerSensor(this, sensor);
                     mDozeLog.traceSensorRegisterAttempt(sensor.toString(), mRegistered);
                 } else {
@@ -747,13 +750,17 @@ public class DozeSensors {
         @AnyThread
         public void onTrigger(TriggerEvent event) {
             final Sensor sensor = mSensors[mPosture];
+            final int registrationGeneration = mRegistrationGeneration;
             mDozeLog.traceSensor(mPulseReason);
             mHandler.post(mWakeLock.wrap(() -> {
                 if (sensor != null && sensor.getType() == Sensor.TYPE_PICK_UP_GESTURE) {
                     UI_EVENT_LOGGER.log(DozeSensorsUiEvent.ACTION_AMBIENT_GESTURE_PICKUP);
                 }
 
-                mRegistered = false;
+                // Enrollment or posture may have armed the sensor again while this was queued.
+                if (registrationGeneration == mRegistrationGeneration) {
+                    mRegistered = false;
+                }
                 float screenX = -1;
                 float screenY = -1;
                 if (mReportsTouchCoordinates && event.values.length >= 2) {
