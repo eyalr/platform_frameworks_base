@@ -1,12 +1,16 @@
 # Wi-Fi wakeup opportunities in Android Packet Filter
 
+**[Current results with room for every filter](available-space.md)** cover repeated IPv6 router advertisements and multicast listener reports. The [NetworkStack branch](https://github.com/eyalr/platform_packages_modules_NetworkStack/tree/perf/android17-battery) contains both changes and the earlier sizing fix. The capacity experiment below reproduces the sizing fix in isolation.
+
+## Fitting more router advertisements
+
 Android can teach the Wi-Fi chip to discard repeated IPv6 router advertisements (RAs) for a limited time. The compiler budgets up to four bytes per jump displacement, even for short jumps within one RA rule. Devices with little program space can miss out on several rules as a result.
 
 [The NetworkStack patch](0001-apf-fit-ra-filters.patch) retries sizing when the next RA would be skipped. It only credits resolved jumps in RA code. Forward distances within that block can only decrease as assembly proceeds. The estimate accounts for immediates that share a width, keeps external targets conservative and preserves the mDNS, counter and default handling reservations.
 
 If the retry admits a rule, the compiler moves the existing ICMPv6 type check ahead of the additional rules so unrelated traffic skips them. The original RA match, priority, age and lifetime tests still decide what firmware may discard. If no additional rule fits, the compiler emits the original bytecode. App APIs and the firmware ABI are unchanged.
 
-## Results
+## Capacity results
 
 The production Java generators and selected [NetworkStack methods](host/README.md) ran with a fixed dual-stack link configuration. The AOSP C interpreters executed the resulting programs offline. Upstream and the prior fork produced identical results.
 
@@ -42,7 +46,7 @@ A host delivery can wake the application processor. It can also arrive when the 
 
 This model excludes firmware, radio, installation and host processing costs. We did not measure physical resumes, hardware energy or battery life. The host build uses shims for Android services. The Android test target and a physical Wi-Fi interoperability run remain outstanding.
 
-## Reproduce the comparison
+## Reproduce the capacity comparison
 
 Run from the framework fork in a Linux AOSP checkout with Git, Python 3.10+, JDK 21 and a C compiler. Upstream and the [prior framework branch](https://github.com/eyalr/platform_frameworks_base/tree/7dd1d6ad7482048dc2f717323bd0d449497adcf8) use the same [NetworkStack revision](https://github.com/aosp-mirror-neo/platform_packages_modules_NetworkStack/tree/86761b27ac465267c08ad1d722651890ea6a6bc4). The replay compiles them separately. All three arms use the same [AOSP interpreter revision](https://github.com/aosp-mirror-neo/platform_hardware_google_apf/tree/23df5c5b9013be2fe08a40a3981a202d4cd037fd).
 
@@ -75,13 +79,11 @@ The TSV records verdicts, APF counter changes, transmitted bytes and executed op
 
 ## Apply to Android
 
-The implementation and Android tests are in [0001-apf-fit-ra-filters.patch](0001-apf-fit-ra-filters.patch). The framework checkout alone does not change the installed network module. From an AOSP root with NetworkStack at the revision above, use the following commands in a configured Android build environment.
+Build with the [NetworkStack branch](https://github.com/eyalr/platform_packages_modules_NetworkStack/tree/perf/android17-battery) in `packages/modules/NetworkStack`. The framework checkout alone leaves the installed network module unchanged. The patch used above is already in the NetworkStack branch. From an AOSP root with a configured Android build environment, run the module tests.
 
 ```sh
-patch_file="$PWD/frameworks/base/tools/battery-audit/apf/0001-apf-fit-ra-filters.patch"
-git -C packages/modules/NetworkStack apply --check "$patch_file"
-git -C packages/modules/NetworkStack apply "$patch_file"
-atest NetworkStackTests:android.net.apf.ApfFilterTest NetworkStackTests:android.net.apf.ApfGeneratorTest
+atest NetworkStackTests:android.net.apf.ApfFilterTest \
+    NetworkStackTests:android.net.apf.ApfGeneratorTest NetworkStackTests:android.net.apf.ApfTest
 ```
 
 ## Measure on a phone
@@ -101,6 +103,8 @@ python3 device.py compare before-apf.json after-apf.json
 python3 ../energy/idle_window.py compare before-power.json after-power.json
 ```
 
-APF reads sit outside the power window so their collection overhead stays outside it. Only count test traffic inside the common interval. Match the boot digest and check the timestamps. The helper reports total packets, passed RAs and dropped RAs. It rejects a changed program ID, boot changes, backwards counters and stale-program warnings. A reset that reuses the same program ID and recovers all counter values between reads can escape detection. Repeat shorter stable intervals if the filter is frequently reinstalled.
+APF reads sit outside the power window so their collection overhead stays outside it. Only count test traffic inside the common interval. Match the boot digest and check the timestamps. The helper reports total packets and passed and dropped RAs. Version 2 adds `PASSED_IPV6_HOPOPTS` and `DROPPED_IPV6_MLD_REPORT`. The former includes other hop-by-hop traffic. The latter can include v1 reports and Done messages under full MLD offload. Use a controlled workload to isolate MLDv2. The helper still accepts pairs of version 1 captures.
+
+The comparison rejects mixed versions, a changed program ID, boot changes, backwards counters and stale-program warnings. A reset that reuses the same program ID and recovers all counter values between reads can escape detection. Repeat shorter stable intervals if the filter is frequently reinstalled. A stable-program comparison excludes relearning events. Use the independent power window across the full traffic sequence to include the cost of reinstalls.
 
 Use longer matched windows for charge and rail energy. Compare Wi-Fi-attributed CPU wakeups, screen-off awake time, charge and exposed rail energy separately. Include a quiet one-router control and a network with verified APF capacity pressure. A Wi-Fi-attributed wake can have other causes. Report the spread across runs and treat changes within that spread as inconclusive.

@@ -55,6 +55,9 @@ SHIMS = {
         public final class Log {
             public static void i(String tag, String msg) {}
             public static void e(String tag, String msg) { System.err.println(tag + ": " + msg); }
+            public static void e(String tag, String msg, Throwable error) {
+                System.err.println(tag + ": " + msg + ": " + error);
+            }
             public static void wtf(String tag, String msg) { e(tag, msg); }
             public static void wtf(String tag, String msg, Throwable error) {
                 throw new IllegalStateException(msg, error);

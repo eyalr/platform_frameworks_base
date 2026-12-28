@@ -4,19 +4,15 @@
 """Build production-generated APF bytecode and packet manifests for offline replay."""
 
 import argparse
-import os
 from pathlib import Path
-import subprocess
 import sys
 import tempfile
 
 # Running the replay should not create __pycache__ in a source tree.
 sys.dont_write_bytecode = True
-from extract import extract_filter
 from fixtures import write_packets
-from shims import write_shims
+from replay_compiler import EXECUTABLE_BUDGETS, compile_variant, run_batch
 
-HOST = Path(__file__).resolve().parent
 VERSIONS = (4, 6000, 6100)
 # Each profile is (name, physical RAM, installable program size clamp).
 PROFILES = (
@@ -28,30 +24,8 @@ PROFILES = (
 )
 
 
-def compile_variant(root, build):
-    apf = root / "src/android/net/apf"
-    generated = build / "HostFilter.java"
-    generated.write_text(extract_filter((apf / "ApfFilter.java").read_text(encoding="utf-8"),
-                                        (HOST / "HostFilter.java.in").read_text(encoding="utf-8")),
-                         encoding="utf-8")
-    sources = [generated, *write_shims(build), *sorted(apf.glob("*Generator*.java")),
-               apf / "ApfConstants.java", apf / "ApfCounterTracker.java"]
-    subprocess.run([os.environ.get("JAVAC", "javac"), "-encoding", "UTF-8",
-                    "-d", str(build), *map(str, sources)], check=True)
-
-
-def run_batch(temporary, jobs):
-    job_file = temporary / "jobs.tsv"
-    job_file.write_text("\n".join(jobs) + "\n", encoding="utf-8")
-    result = subprocess.run(
-        [os.environ.get("JAVA", "java"), str(HOST / "ReplayBatch.java"), str(job_file)],
-        check=True, text=True, stdout=subprocess.PIPE,
-    )
-    return [tuple(map(int, line.split("\t"))) for line in result.stdout.splitlines()]
-
-
 def check_budget_sweep(temporary, learned, variants):
-    budgets = sorted(set(range(650, 3805, 16)) | {732, 1024, 1244, 1756, 3804})
+    budgets = EXECUTABLE_BUDGETS
     jobs = []
     programs = {}
     for variant in variants:

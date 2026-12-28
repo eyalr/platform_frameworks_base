@@ -53,6 +53,14 @@ def upstream_examples(source_root):
     return result
 
 
+def upstream_test_packet(source_root, test_name, variable):
+    test = source_root / "tests/unit/src/android/net/apf/ApfFilterTest.kt"
+    body = test.read_text(encoding="utf-8").split(f"fun {test_name}()", 1)[1]
+    body = body.split("\n    fun ", 1)[0]
+    packet = re.search(rf'(?:val|var) {variable} = """\s*([\da-fA-F\s]+)"""', body)[1]
+    return bytes.fromhex("".join(packet.split()))
+
+
 def write_packets(output, upstream):
     packet_dir = output / "packets"
     packet_dir.mkdir(parents=True, exist_ok=True)

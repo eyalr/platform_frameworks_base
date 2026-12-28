@@ -1,0 +1,144 @@
+AOSP APF interpreter fixture checks passed: 5
+Constrained APF coverage checked at 203 caps per version (235074 packet replays across work and roomy)
+apf	training	variant	budget_bytes	program_bytes	ra_rules	exact_duplicate_host_pass	equivalent_duplicate_host_pass	total_host_pass	frames	tx_replies	apf_instructions	instructions_exact	instructions_equivalent	instructions_changed	instructions_controls
+4	single-unpadded	upstream	3804	664	1	0	3	22	30	0	1511	79	165	671	596
+4	single-unpadded	work	3804	664	1	0	3	22	30	0	1511	79	165	671	596
+4	single-unpadded	roomy	3804	659	1	0	0	19	30	0	1595	79	237	683	596
+4	single-padded	upstream	3804	664	1	0	3	22	31	0	1600	79	244	677	600
+4	single-padded	work	3804	664	1	0	3	22	31	0	1600	79	244	677	600
+4	single-padded	roomy	3804	659	1	0	0	19	31	0	1674	79	316	683	596
+4	single-reserved2	upstream	3804	664	1	0	2	20	28	0	1419	79	119	625	596
+4	single-reserved2	work	3804	664	1	0	2	20	28	0	1419	79	119	625	596
+4	single-reserved2	roomy	3804	659	1	0	0	18	28	0	1466	79	158	633	596
+4	single-aosp-unpadded	upstream	3804	640	1	0	2	19	27	0	1340	76	116	552	596
+4	single-aosp-unpadded	work	3804	640	1	0	2	19	27	0	1340	76	116	552	596
+4	single-aosp-unpadded	roomy	3804	636	1	0	0	17	27	0	1384	76	152	560	596
+4	single-aosp-captured	upstream	3804	640	1	0	2	19	28	0	1416	76	192	552	596
+4	single-aosp-captured	work	3804	640	1	0	2	19	28	0	1416	76	192	552	596
+4	single-aosp-captured	roomy	3804	636	1	0	0	17	28	0	1460	76	228	560	596
+4	ten-mixed	upstream	3804	2419	10	0	20	135	153	0	11695	873	1736	8454	632
+4	ten-mixed	work	3804	2419	10	0	20	135	153	0	11695	873	1736	8454	632
+4	ten-mixed	roomy	3804	2379	10	0	0	115	153	0	11395	853	1782	8128	632
+6000	single-unpadded	upstream	3804	613	1	0	3	21	30	1	1057	62	117	479	399
+6000	single-unpadded	work	3804	613	1	0	3	21	30	1	1057	62	117	479	399
+6000	single-unpadded	roomy	3804	609	1	0	0	18	30	1	1138	62	186	491	399
+6000	single-padded	upstream	3804	613	1	0	3	21	31	1	1129	62	179	485	403
+6000	single-padded	work	3804	613	1	0	3	21	31	1	1129	62	179	485	403
+6000	single-padded	roomy	3804	609	1	0	0	18	31	1	1200	62	248	491	399
+6000	single-reserved2	upstream	3804	613	1	0	2	19	28	1	997	62	87	449	399
+6000	single-reserved2	work	3804	613	1	0	2	19	28	1	997	62	87	449	399
+6000	single-reserved2	roomy	3804	609	1	0	0	17	28	1	1042	62	124	457	399
+6000	single-aosp-unpadded	upstream	3804	594	1	0	2	18	27	1	934	59	84	392	399
+6000	single-aosp-unpadded	work	3804	594	1	0	2	18	27	1	934	59	84	392	399
+6000	single-aosp-unpadded	roomy	3804	590	1	0	0	16	27	1	976	59	118	400	399
+6000	single-aosp-captured	upstream	3804	594	1	0	2	18	28	1	993	59	143	392	399
+6000	single-aosp-captured	work	3804	594	1	0	2	18	28	1	993	59	143	392	399
+6000	single-aosp-captured	roomy	3804	590	1	0	0	16	28	1	1035	59	177	400	399
+6000	ten-mixed	upstream	3804	2330	10	0	20	134	153	1	9263	703	1399	6726	435
+6000	ten-mixed	work	3804	2330	10	0	20	134	153	1	9263	703	1399	6726	435
+6000	ten-mixed	roomy	3804	2290	10	0	0	114	153	1	8943	683	1425	6400	435
+6100	single-unpadded	upstream	3804	610	1	0	3	21	30	1	1001	61	111	455	374
+6100	single-unpadded	work	3804	610	1	0	3	21	30	1	1001	61	111	455	374
+6100	single-unpadded	roomy	3804	606	1	0	0	18	30	1	1085	61	183	467	374
+6100	single-padded	upstream	3804	610	1	0	3	21	31	1	1072	61	172	461	378
+6100	single-padded	work	3804	610	1	0	3	21	31	1	1072	61	172	461	378
+6100	single-padded	roomy	3804	606	1	0	0	18	31	1	1146	61	244	467	374
+6100	single-reserved2	upstream	3804	610	1	0	2	19	28	1	945	61	83	427	374
+6100	single-reserved2	work	3804	610	1	0	2	19	28	1	945	61	83	427	374
+6100	single-reserved2	roomy	3804	606	1	0	0	17	28	1	992	61	122	435	374
+6100	single-aosp-unpadded	upstream	3804	591	1	0	2	18	27	1	884	58	80	372	374
+6100	single-aosp-unpadded	work	3804	591	1	0	2	18	27	1	884	58	80	372	374
+6100	single-aosp-unpadded	roomy	3804	587	1	0	0	16	27	1	928	58	116	380	374
+6100	single-aosp-captured	upstream	3804	591	1	0	2	18	28	1	942	58	138	372	374
+6100	single-aosp-captured	work	3804	591	1	0	2	18	28	1	942	58	138	372	374
+6100	single-aosp-captured	roomy	3804	587	1	0	0	16	28	1	986	58	174	380	374
+6100	ten-mixed	upstream	3804	2327	10	0	20	134	153	1	8971	693	1358	6510	410
+6100	ten-mixed	work	3804	2327	10	0	20	134	153	1	8971	693	1358	6510	410
+6100	ten-mixed	roomy	3804	2287	10	0	0	114	153	1	8671	673	1404	6184	410
+4	burst-stable	upstream	3804	640	1	0	0	0	12	0	912	912	0	0	0
+4	burst-stable	work	3804	640	1	0	0	0	12	0	912	912	0	0	0
+4	burst-stable	roomy	3804	636	1	0	0	0	12	0	912	912	0	0	0
+4	burst-alternating	upstream	3804	838	2	0	1	1	12	0	894	468	426	0	0
+4	burst-alternating	work	3804	838	2	0	1	1	12	0	894	468	426	0	0
+4	burst-alternating	roomy	3804	636	1	0	0	0	12	0	912	456	456	0	0
+4	burst-varying	upstream	3804	1793	7	0	6	6	12	0	762	0	762	0	0
+4	burst-varying	work	3804	1793	7	0	6	6	12	0	762	0	762	0	0
+4	burst-varying	roomy	3804	636	1	0	0	0	12	0	912	0	912	0	0
+6000	burst-stable	upstream	3804	594	1	0	0	0	12	0	708	708	0	0	0
+6000	burst-stable	work	3804	594	1	0	0	0	12	0	708	708	0	0	0
+6000	burst-stable	roomy	3804	590	1	0	0	0	12	0	708	708	0	0	0
+6000	burst-alternating	upstream	3804	781	2	0	1	1	12	0	691	366	325	0	0
+6000	burst-alternating	work	3804	781	2	0	1	1	12	0	691	366	325	0	0
+6000	burst-alternating	roomy	3804	590	1	0	0	0	12	0	708	354	354	0	0
+6000	burst-varying	upstream	3804	1716	7	0	6	6	12	0	564	0	564	0	0
+6000	burst-varying	work	3804	1716	7	0	6	6	12	0	564	0	564	0	0
+6000	burst-varying	roomy	3804	590	1	0	0	0	12	0	708	0	708	0	0
+6100	burst-stable	upstream	3804	591	1	0	0	0	12	0	696	696	0	0	0
+6100	burst-stable	work	3804	591	1	0	0	0	12	0	696	696	0	0	0
+6100	burst-stable	roomy	3804	587	1	0	0	0	12	0	696	696	0	0	0
+6100	burst-alternating	upstream	3804	778	2	0	1	1	12	0	678	360	318	0	0
+6100	burst-alternating	work	3804	778	2	0	1	1	12	0	678	360	318	0	0
+6100	burst-alternating	roomy	3804	587	1	0	0	0	12	0	696	348	348	0	0
+6100	burst-varying	upstream	3804	1713	7	0	6	6	12	0	546	0	546	0	0
+6100	burst-varying	work	3804	1713	7	0	6	6	12	0	546	0	546	0	0
+6100	burst-varying	roomy	3804	587	1	0	0	0	12	0	696	0	696	0	0
+
+Avoided host deliveries across the individual fixture sets and RA bursts
+Conditional energy uses 1 mJ per isolated resume and the supplied fractions.
+A host delivery is a wake opportunity. Physical resumes and battery energy were unmeasured.
+The scenario excludes APF, radio and host processing energy.
+apf	training	baseline	host_passes_avoided	avoided_mJ_at_0_isolated	avoided_mJ_at_0.25_isolated	avoided_mJ_at_1_isolated
+4	single-unpadded	upstream	3	0	0.75	3
+4	single-unpadded	work	3	0	0.75	3
+4	single-padded	upstream	3	0	0.75	3
+4	single-padded	work	3	0	0.75	3
+4	single-reserved2	upstream	2	0	0.5	2
+4	single-reserved2	work	2	0	0.5	2
+4	single-aosp-unpadded	upstream	2	0	0.5	2
+4	single-aosp-unpadded	work	2	0	0.5	2
+4	single-aosp-captured	upstream	2	0	0.5	2
+4	single-aosp-captured	work	2	0	0.5	2
+4	ten-mixed	upstream	20	0	5	20
+4	ten-mixed	work	20	0	5	20
+6000	single-unpadded	upstream	3	0	0.75	3
+6000	single-unpadded	work	3	0	0.75	3
+6000	single-padded	upstream	3	0	0.75	3
+6000	single-padded	work	3	0	0.75	3
+6000	single-reserved2	upstream	2	0	0.5	2
+6000	single-reserved2	work	2	0	0.5	2
+6000	single-aosp-unpadded	upstream	2	0	0.5	2
+6000	single-aosp-unpadded	work	2	0	0.5	2
+6000	single-aosp-captured	upstream	2	0	0.5	2
+6000	single-aosp-captured	work	2	0	0.5	2
+6000	ten-mixed	upstream	20	0	5	20
+6000	ten-mixed	work	20	0	5	20
+6100	single-unpadded	upstream	3	0	0.75	3
+6100	single-unpadded	work	3	0	0.75	3
+6100	single-padded	upstream	3	0	0.75	3
+6100	single-padded	work	3	0	0.75	3
+6100	single-reserved2	upstream	2	0	0.5	2
+6100	single-reserved2	work	2	0	0.5	2
+6100	single-aosp-unpadded	upstream	2	0	0.5	2
+6100	single-aosp-unpadded	work	2	0	0.5	2
+6100	single-aosp-captured	upstream	2	0	0.5	2
+6100	single-aosp-captured	work	2	0	0.5	2
+6100	ten-mixed	upstream	20	0	5	20
+6100	ten-mixed	work	20	0	5	20
+4	burst-stable	upstream	0	0	0	0
+4	burst-stable	work	0	0	0	0
+4	burst-alternating	upstream	1	0	0.25	1
+4	burst-alternating	work	1	0	0.25	1
+4	burst-varying	upstream	6	0	1.5	6
+4	burst-varying	work	6	0	1.5	6
+6000	burst-stable	upstream	0	0	0	0
+6000	burst-stable	work	0	0	0	0
+6000	burst-alternating	upstream	1	0	0.25	1
+6000	burst-alternating	work	1	0	0.25	1
+6000	burst-varying	upstream	6	0	1.5	6
+6000	burst-varying	work	6	0	1.5	6
+6100	burst-stable	upstream	0	0	0	0
+6100	burst-stable	work	0	0	0	0
+6100	burst-alternating	upstream	1	0	0.25	1
+6100	burst-alternating	work	1	0	0.25	1
+6100	burst-varying	upstream	6	0	1.5	6
+6100	burst-varying	work	6	0	1.5	6

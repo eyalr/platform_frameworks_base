@@ -25,6 +25,7 @@ COUNTERS = (
     "FILTER_AGE_16384THS: 1572864 [INFO: zero fractional portion]\n"
     "APF_PROGRAM_ID: 75\n"
     "PASSED_IPV4_UNICAST: 19\n"
+    "PASSED_IPV6_HOPOPTS: 12\n"
     "DROPPED_RA: 9"
 )
 
@@ -33,25 +34,59 @@ class DeviceTest(unittest.TestCase):
     def setUp(self):
         self.before = device.parse_capture(capture_text(COUNTERS))
         self.after = device.parse_capture(capture_text(
-            COUNTERS.replace("400", "450").replace("DROPPED_RA: 9", "DROPPED_RA: 17")
-            + "\nPASSED_RA: 2",
+            COUNTERS.replace("400", "450")
+            .replace("DROPPED_RA: 9", "DROPPED_RA: 17")
+            .replace("PASSED_IPV6_HOPOPTS: 12", "PASSED_IPV6_HOPOPTS: 18")
+            + "\nPASSED_RA: 2\nDROPPED_IPV6_MLD_REPORT: 3",
             start="110.07", end="110.12",
         ))
 
     def test_only_selected_values_are_retained(self):
+        self.assertEqual(self.before["version"], 2)
         self.assertEqual(self.before["boot_digest"], hashlib.sha256(BOOT.encode()).hexdigest())
         self.assertEqual(self.before["bracket_cs"], [10011, 10019])
         self.assertEqual(self.before["counters"], {
             "TOTAL_PACKETS": 400, "FILTER_AGE_SECONDS": 96, "FILTER_AGE_16384THS": 1572864,
             "APF_PROGRAM_ID": 75, "DROPPED_RA": 9, "PASSED_RA": 0,
+            "PASSED_IPV6_HOPOPTS": 12, "DROPPED_IPV6_MLD_REPORT": 0,
         })
         self.assertNotIn(BOOT, str(self.before))
 
     def test_window_deltas(self):
         result = device.compare(self.before, self.after)
         self.assertEqual(result["duration_bounds_cs"], [988, 1001])
+        self.assertEqual(result["packet_counter_deltas"], {
+            "TOTAL_PACKETS": 50, "PASSED_RA": 2, "DROPPED_RA": 8,
+            "PASSED_IPV6_HOPOPTS": 6, "DROPPED_IPV6_MLD_REPORT": 3,
+        })
+        self.assertIn("IPv6 Hop-by-Hop fallback", result["interpretation"])
+        self.assertIn("MLDv1 reports and Done messages", result["interpretation"])
+
+    def test_v1_snapshots_remain_comparable_only_to_v1(self):
+        before, after = copy.deepcopy((self.before, self.after))
+        for snapshot in (before, after):
+            snapshot["version"] = 1
+            del snapshot["counters"]["PASSED_IPV6_HOPOPTS"]
+            del snapshot["counters"]["DROPPED_IPV6_MLD_REPORT"]
+        result = device.compare(before, after)
         self.assertEqual(result["packet_counter_deltas"],
                          {"TOTAL_PACKETS": 50, "PASSED_RA": 2, "DROPPED_RA": 8})
+        self.assertNotIn("PASSED_IPV6_HOPOPTS", result["interpretation"])
+        with self.assertRaisesRegex(ValueError, "versions differ"):
+            device.compare(before, self.after)
+        with self.assertRaisesRegex(ValueError, "versions differ"):
+            device.compare(self.before, after)
+
+    def test_snapshot_requires_counters_for_its_version(self):
+        for version in (True, 1, 3):
+            with self.subTest(version=version):
+                malformed = {**self.before, "version": version}
+                with self.assertRaises(ValueError):
+                    device.compare(malformed, self.after)
+        malformed = copy.deepcopy(self.before)
+        del malformed["counters"]["DROPPED_IPV6_MLD_REPORT"]
+        with self.assertRaisesRegex(ValueError, "Missing or invalid APF counters"):
+            device.compare(malformed, self.after)
 
     def test_unavailable_or_stale_capture_is_rejected(self):
         for counters in [
@@ -63,6 +98,8 @@ class DeviceTest(unittest.TestCase):
             COUNTERS.replace("1572864", "1500000"),
             COUNTERS.replace("DROPPED_RA: 9", "DROPPED_RA: 401"),
             COUNTERS.replace("DROPPED_RA: 9", "DROPPED_RA: 4294967296"),
+            COUNTERS + "\nDROPPED_IPV6_MLD_REPORT: 380",
+            COUNTERS + "\nDROPPED_IPV6_MLD_REPORT: 4294967296",
         ]:
             with self.subTest(counters=counters):
                 with self.assertRaises(ValueError):
@@ -79,10 +116,12 @@ class DeviceTest(unittest.TestCase):
             ("program changed", {}, {"APF_PROGRAM_ID": 76}),
             ("regressed", {}, {"TOTAL_PACKETS": 399}),
             ("regressed", {}, {"DROPPED_RA": 8}),
+            ("regressed", {}, {"PASSED_IPV6_HOPOPTS": 11}),
             ("regressed", {}, {"FILTER_AGE_SECONDS": 95, "FILTER_AGE_16384THS": 95 * 16384}),
-            ("RA count deltas", {}, {"TOTAL_PACKETS": 405}),
+            ("outcome deltas", {}, {"TOTAL_PACKETS": 418}),
             ("age advanced without", {},
              {"TOTAL_PACKETS": 400, "PASSED_RA": 0, "DROPPED_RA": 9,
+              "PASSED_IPV6_HOPOPTS": 12, "DROPPED_IPV6_MLD_REPORT": 0,
               "FILTER_AGE_SECONDS": 97, "FILTER_AGE_16384THS": 97 * 16384}),
         ]
         for error, fields, counters in cases:

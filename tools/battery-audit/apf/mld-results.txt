@@ -1,0 +1,182 @@
+AOSP APF interpreter fixture checks passed: 5
+apf	profile	variant	ram_bytes	budget_bytes	program_bytes	ra_rules	report_host_pass	reports	other_host_pass	tx_replies	instructions_reports	instructions_hbh_controls	instructions_network_controls	instructions_exact_ra
+4	2k-one	upstream	2048	1756	680	1	4	4	25	0	144	684	540	79
+4	2k-one	work	2048	1756	680	1	4	4	25	0	144	684	540	79
+4	2k-one	ra_only	2048	1756	676	1	4	4	25	0	144	684	540	79
+4	2k-one	candidate	2048	1756	676	1	4	4	25	0	144	684	540	79
+4	2k-ten	upstream	2048	1756	1087	3	4	4	32	0	144	684	544	610
+4	2k-ten	work	2048	1756	1435	5	4	4	30	0	144	684	542	712
+4	2k-ten	ra_only	2048	1756	1415	5	4	4	30	0	144	684	542	684
+4	2k-ten	candidate	2048	1756	1415	5	4	4	30	0	144	684	542	684
+4	4k-ten	upstream	4096	3804	2395	10	4	4	25	0	144	684	558	881
+4	4k-ten	work	4096	3804	2395	10	4	4	25	0	144	684	558	881
+4	4k-ten	ra_only	4096	3804	2355	10	4	4	25	0	144	684	558	849
+4	4k-ten	candidate	4096	3804	2355	10	4	4	25	0	144	684	558	849
+4	4k-lock	upstream	4096	3804	2294	10	4	4	30	0	144	684	537	891
+4	4k-lock	work	4096	3804	2294	10	4	4	30	0	144	684	537	891
+4	4k-lock	ra_only	4096	3804	2254	10	4	4	30	0	144	684	537	859
+4	4k-lock	candidate	4096	3804	2254	10	4	4	30	0	144	684	537	859
+4	4k-mld-router-group	upstream	4096	3804	2395	10	4	4	25	0	144	684	558	881
+4	4k-mld-router-group	work	4096	3804	2395	10	4	4	25	0	144	684	558	881
+4	4k-mld-router-group	ra_only	4096	3804	2355	10	4	4	25	0	144	684	558	849
+4	4k-mld-router-group	candidate	4096	3804	2355	10	4	4	25	0	144	684	558	849
+4	4k-all-router-group	upstream	4096	3804	2395	10	4	4	25	0	144	684	558	881
+4	4k-all-router-group	work	4096	3804	2395	10	4	4	25	0	144	684	558	881
+4	4k-all-router-group	ra_only	4096	3804	2355	10	4	4	25	0	144	684	558	849
+4	4k-all-router-group	candidate	4096	3804	2355	10	4	4	25	0	144	684	558	849
+4	4k-no-monitor	upstream	4096	3804	2395	10	4	4	25	0	144	684	558	881
+4	4k-no-monitor	work	4096	3804	2395	10	4	4	25	0	144	684	558	881
+4	4k-no-monitor	ra_only	4096	3804	2355	10	4	4	25	0	144	684	558	849
+4	4k-no-monitor	candidate	4096	3804	2355	10	4	4	25	0	144	684	558	849
+4	4k-no-snapshot	upstream	4096	3804	2395	10	4	4	25	0	144	684	558	881
+4	4k-no-snapshot	work	4096	3804	2395	10	4	4	25	0	144	684	558	881
+4	4k-no-snapshot	ra_only	4096	3804	2355	10	4	4	25	0	144	684	558	849
+4	4k-no-snapshot	candidate	4096	3804	2355	10	4	4	25	0	144	684	558	849
+6000	2k-one	upstream	2048	1756	627	1	4	4	24	1	88	418	369	62
+6000	2k-one	work	2048	1756	627	1	4	4	24	1	88	418	369	62
+6000	2k-one	ra_only	2048	1756	623	1	4	4	24	1	88	418	369	62
+6000	2k-one	candidate	2048	1756	693	1	0	4	24	1	160	582	369	62
+6000	2k-ten	upstream	2048	1756	1026	3	4	4	31	1	88	418	373	447
+6000	2k-ten	work	2048	1756	1564	6	4	4	28	1	88	418	373	583
+6000	2k-ten	ra_only	2048	1756	1540	6	4	4	28	1	88	418	373	551
+6000	2k-ten	candidate	2048	1756	1540	6	4	4	28	1	88	418	373	551
+6000	4k-ten	upstream	4096	3804	2306	10	4	4	24	1	88	418	387	711
+6000	4k-ten	work	4096	3804	2306	10	4	4	24	1	88	418	387	711
+6000	4k-ten	ra_only	4096	3804	2266	10	4	4	24	1	88	418	387	679
+6000	4k-ten	candidate	4096	3804	2336	10	0	4	24	1	160	582	387	679
+6000	4k-lock	upstream	4096	3804	2221	10	4	4	29	1	88	418	362	711
+6000	4k-lock	work	4096	3804	2221	10	4	4	29	1	88	418	362	711
+6000	4k-lock	ra_only	4096	3804	2181	10	4	4	29	1	88	418	362	679
+6000	4k-lock	candidate	4096	3804	2181	10	4	4	29	1	88	418	362	679
+6000	4k-mld-router-group	upstream	4096	3804	2306	10	4	4	24	1	88	418	387	711
+6000	4k-mld-router-group	work	4096	3804	2306	10	4	4	24	1	88	418	387	711
+6000	4k-mld-router-group	ra_only	4096	3804	2266	10	4	4	24	1	88	418	387	679
+6000	4k-mld-router-group	candidate	4096	3804	2266	10	4	4	24	1	88	418	387	679
+6000	4k-all-router-group	upstream	4096	3804	2306	10	4	4	24	1	88	418	387	711
+6000	4k-all-router-group	work	4096	3804	2306	10	4	4	24	1	88	418	387	711
+6000	4k-all-router-group	ra_only	4096	3804	2266	10	4	4	24	1	88	418	387	679
+6000	4k-all-router-group	candidate	4096	3804	2266	10	4	4	24	1	88	418	387	679
+6000	4k-no-monitor	upstream	4096	3804	2306	10	4	4	24	1	88	418	387	711
+6000	4k-no-monitor	work	4096	3804	2306	10	4	4	24	1	88	418	387	711
+6000	4k-no-monitor	ra_only	4096	3804	2266	10	4	4	24	1	88	418	387	679
+6000	4k-no-monitor	candidate	4096	3804	2266	10	4	4	24	1	88	418	387	679
+6000	4k-no-snapshot	upstream	4096	3804	2306	10	4	4	24	1	88	418	387	711
+6000	4k-no-snapshot	work	4096	3804	2306	10	4	4	24	1	88	418	387	711
+6000	4k-no-snapshot	ra_only	4096	3804	2266	10	4	4	24	1	88	418	387	679
+6000	4k-no-snapshot	candidate	4096	3804	2266	10	4	4	24	1	88	418	387	679
+6100	2k-one	upstream	2048	1756	624	1	4	4	24	1	80	380	345	61
+6100	2k-one	work	2048	1756	624	1	4	4	24	1	80	380	345	61
+6100	2k-one	ra_only	2048	1756	620	1	4	4	24	1	80	380	345	61
+6100	2k-one	candidate	2048	1756	690	1	0	4	24	1	156	563	345	61
+6100	2k-ten	upstream	2048	1756	1188	4	4	4	30	1	80	380	351	474
+6100	2k-ten	work	2048	1756	1563	6	4	4	28	1	80	380	350	571
+6100	2k-ten	ra_only	2048	1756	1539	6	4	4	28	1	80	380	350	539
+6100	2k-ten	candidate	2048	1756	1539	6	4	4	28	1	80	380	350	539
+6100	4k-ten	upstream	4096	3804	2303	10	4	4	24	1	80	380	363	701
+6100	4k-ten	work	4096	3804	2303	10	4	4	24	1	80	380	363	701
+6100	4k-ten	ra_only	4096	3804	2263	10	4	4	24	1	80	380	363	669
+6100	4k-ten	candidate	4096	3804	2333	10	0	4	24	1	156	563	363	669
+6100	4k-lock	upstream	4096	3804	2222	10	4	4	29	1	80	380	341	701
+6100	4k-lock	work	4096	3804	2222	10	4	4	29	1	80	380	341	701
+6100	4k-lock	ra_only	4096	3804	2182	10	4	4	29	1	80	380	341	669
+6100	4k-lock	candidate	4096	3804	2182	10	4	4	29	1	80	380	341	669
+6100	4k-mld-router-group	upstream	4096	3804	2303	10	4	4	24	1	80	380	363	701
+6100	4k-mld-router-group	work	4096	3804	2303	10	4	4	24	1	80	380	363	701
+6100	4k-mld-router-group	ra_only	4096	3804	2263	10	4	4	24	1	80	380	363	669
+6100	4k-mld-router-group	candidate	4096	3804	2263	10	4	4	24	1	80	380	363	669
+6100	4k-all-router-group	upstream	4096	3804	2303	10	4	4	24	1	80	380	363	701
+6100	4k-all-router-group	work	4096	3804	2303	10	4	4	24	1	80	380	363	701
+6100	4k-all-router-group	ra_only	4096	3804	2263	10	4	4	24	1	80	380	363	669
+6100	4k-all-router-group	candidate	4096	3804	2263	10	4	4	24	1	80	380	363	669
+6100	4k-no-monitor	upstream	4096	3804	2303	10	4	4	24	1	80	380	363	701
+6100	4k-no-monitor	work	4096	3804	2303	10	4	4	24	1	80	380	363	701
+6100	4k-no-monitor	ra_only	4096	3804	2263	10	4	4	24	1	80	380	363	669
+6100	4k-no-monitor	candidate	4096	3804	2263	10	4	4	24	1	80	380	363	669
+6100	4k-no-snapshot	upstream	4096	3804	2303	10	4	4	24	1	80	380	363	701
+6100	4k-no-snapshot	work	4096	3804	2303	10	4	4	24	1	80	380	363	701
+6100	4k-no-snapshot	ra_only	4096	3804	2263	10	4	4	24	1	80	380	363	669
+6100	4k-no-snapshot	candidate	4096	3804	2263	10	4	4	24	1	80	380	363	669
+
+Constrained-cap sweep with 4 KiB of physical RAM and ten learned RAs
+apf	caps	classifier_enabled	fallback	first_enabled_cap
+4	203	0	203
+6000	203	85	118	2474
+6100	203	88	115	2426
+
+Avoided MLDv2 report deliveries over one exposure to each fixture
+Conditional energy uses 1 mJ per isolated resume and the supplied fractions.
+The scenario excludes APF, radio and host processing energy.
+apf	profile	baseline	report_host_passes_avoided	avoided_mJ_at_0_isolated	avoided_mJ_at_0.25_isolated	avoided_mJ_at_1_isolated
+4	2k-one	upstream	0	0	0	0
+4	2k-one	work	0	0	0	0
+4	2k-one	ra_only	0	0	0	0
+4	2k-ten	upstream	0	0	0	0
+4	2k-ten	work	0	0	0	0
+4	2k-ten	ra_only	0	0	0	0
+4	4k-ten	upstream	0	0	0	0
+4	4k-ten	work	0	0	0	0
+4	4k-ten	ra_only	0	0	0	0
+4	4k-lock	upstream	0	0	0	0
+4	4k-lock	work	0	0	0	0
+4	4k-lock	ra_only	0	0	0	0
+4	4k-mld-router-group	upstream	0	0	0	0
+4	4k-mld-router-group	work	0	0	0	0
+4	4k-mld-router-group	ra_only	0	0	0	0
+4	4k-all-router-group	upstream	0	0	0	0
+4	4k-all-router-group	work	0	0	0	0
+4	4k-all-router-group	ra_only	0	0	0	0
+4	4k-no-monitor	upstream	0	0	0	0
+4	4k-no-monitor	work	0	0	0	0
+4	4k-no-monitor	ra_only	0	0	0	0
+4	4k-no-snapshot	upstream	0	0	0	0
+4	4k-no-snapshot	work	0	0	0	0
+4	4k-no-snapshot	ra_only	0	0	0	0
+6000	2k-one	upstream	4	0	1	4
+6000	2k-one	work	4	0	1	4
+6000	2k-one	ra_only	4	0	1	4
+6000	2k-ten	upstream	0	0	0	0
+6000	2k-ten	work	0	0	0	0
+6000	2k-ten	ra_only	0	0	0	0
+6000	4k-ten	upstream	4	0	1	4
+6000	4k-ten	work	4	0	1	4
+6000	4k-ten	ra_only	4	0	1	4
+6000	4k-lock	upstream	0	0	0	0
+6000	4k-lock	work	0	0	0	0
+6000	4k-lock	ra_only	0	0	0	0
+6000	4k-mld-router-group	upstream	0	0	0	0
+6000	4k-mld-router-group	work	0	0	0	0
+6000	4k-mld-router-group	ra_only	0	0	0	0
+6000	4k-all-router-group	upstream	0	0	0	0
+6000	4k-all-router-group	work	0	0	0	0
+6000	4k-all-router-group	ra_only	0	0	0	0
+6000	4k-no-monitor	upstream	0	0	0	0
+6000	4k-no-monitor	work	0	0	0	0
+6000	4k-no-monitor	ra_only	0	0	0	0
+6000	4k-no-snapshot	upstream	0	0	0	0
+6000	4k-no-snapshot	work	0	0	0	0
+6000	4k-no-snapshot	ra_only	0	0	0	0
+6100	2k-one	upstream	4	0	1	4
+6100	2k-one	work	4	0	1	4
+6100	2k-one	ra_only	4	0	1	4
+6100	2k-ten	upstream	0	0	0	0
+6100	2k-ten	work	0	0	0	0
+6100	2k-ten	ra_only	0	0	0	0
+6100	4k-ten	upstream	4	0	1	4
+6100	4k-ten	work	4	0	1	4
+6100	4k-ten	ra_only	4	0	1	4
+6100	4k-lock	upstream	0	0	0	0
+6100	4k-lock	work	0	0	0	0
+6100	4k-lock	ra_only	0	0	0	0
+6100	4k-mld-router-group	upstream	0	0	0	0
+6100	4k-mld-router-group	work	0	0	0	0
+6100	4k-mld-router-group	ra_only	0	0	0	0
+6100	4k-all-router-group	upstream	0	0	0	0
+6100	4k-all-router-group	work	0	0	0	0
+6100	4k-all-router-group	ra_only	0	0	0	0
+6100	4k-no-monitor	upstream	0	0	0	0
+6100	4k-no-monitor	work	0	0	0	0
+6100	4k-no-monitor	ra_only	0	0	0	0
+6100	4k-no-snapshot	upstream	0	0	0	0
+6100	4k-no-snapshot	work	0	0	0	0
+6100	4k-no-snapshot	ra_only	0	0	0	0
+A host delivery is a wake opportunity. Physical resumes and battery energy were unmeasured.

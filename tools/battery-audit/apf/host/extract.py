@@ -14,8 +14,10 @@ _METHODS = (
     "getUint8", "uint8", "getBEInt32", "ipv4BroadcastAddress", "preloadData",
     "createMdns6PktFromIPv6NextHdrToUdpDport", "createMdns6PktFromEthDstToIPv6FlowLabel",
     "createMdns4PktFromEthDstToIPv4Tos", "estimateMdnsReplyFilterSize",
-    "calcMdnsOffloadProgramSizeOverEstimate", "installNewProgram",
+    "calcMdnsOffloadProgramSizeOverEstimate", "installNewProgram", "processRa",
 )
+_OPTIONAL_METHODS = ("canFilterMldV2Reports", "generateMldV2ReportFilter",
+                     "addMldV2ReportFilterIfFits")
 _IMPORTS = (
     "static android.net.apf.", "static android.system.OsConstants.",
     "static com.android.net.module.util.NetworkStackConstants.",
@@ -34,8 +36,9 @@ def extract_filter(source, host):
     masked = _NON_CODE.sub(lambda m: re.sub(r"[^\n]", " ", m[0]), source)
     starts = [
         r"^    (?:public|private) (?:static )?class (?:Ra|PacketSection|InvalidRaException)\b",
+        r"^    private (?:record|static final class) HopByHopPass\b",
         r"^    (?:(?:public|private) )?(?:static )?[\w<>?\[\]]+ (?:"
-        + "|".join(_METHODS) + r")\(",
+        + "|".join((*_METHODS, *_OPTIONAL_METHODS)) + r")\(",
     ]
     blocks = []
     for match in re.finditer("|".join(starts), masked, re.MULTILINE):
@@ -52,12 +55,18 @@ def extract_filter(source, host):
         if not any(re.search(rf"\b{re.escape(name)}\b", b.split("{", 1)[0]) for b in blocks):
             raise ValueError(f"Production APF declaration not found: {name}")
 
-    fraction = re.search(r"^    private static final int FRACTION_OF_LIFETIME_TO_FILTER = [^;]+;",
-                         masked, re.MULTILINE)[0]
+    constants = [re.search(rf"^    private static final int {name} = [^;]+;",
+                           masked, re.MULTILINE)[0]
+                 for name in ("FRACTION_OF_LIFETIME_TO_FILTER", "MAX_RAS")]
+    for name in ("IPV6_ALL_ROUTERS_ADDRESS", "MLD_V2_REPORT_PREFIX"):
+        declaration = re.search(rf"^    private static final byte\[\] {name} =[^;]+;",
+                                masked, re.MULTILINE)
+        if declaration:
+            constants.append(source[declaration.start():declaration.end()])
     imports = [
         line for line in source.splitlines()
         if any(line.startswith(f"import {prefix}") for prefix in _IMPORTS)
     ]
     return ("package android.net.apf;\n" + "\n".join(imports) + "\n"
-            + host.replace("/* PRODUCTION_DECLARATIONS */", fraction + "\n\n"
+            + host.replace("/* PRODUCTION_DECLARATIONS */", "\n".join(constants) + "\n\n"
                            + "\n\n".join(blocks)))

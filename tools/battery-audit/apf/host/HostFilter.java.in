@@ -18,7 +18,9 @@ public final class HostFilter {
     private final InetAddress mIPv6LinkLocalAddress =
             android.net.InetAddresses.parseNumericAddress("fe80::42");
     private final boolean mIsRunning = true;
-    private final boolean mMulticastFilter = true;
+    private final boolean mMulticastFilter;
+    private final Set<Inet6Address> mIPv6MulticastAddresses;
+    private final Object mMulticastReportMonitor;
     private final boolean mInDozeMode = false;
     private final boolean mHasClat = false;
     private final boolean mDrop802_3Frames = true;
@@ -40,29 +42,74 @@ public final class HostFilter {
     private int mNumProgramUpdates;
     private int mNumZeroLifetimeRas;
     private int mMaxProgramSize;
+    private int mNumParseErrorRas;
+    private int mMaxDistinctRas;
+    private int mLowestRouterLifetimeSeconds = Integer.MAX_VALUE;
+    private long mLowestPioValidLifetimeSeconds = Long.MAX_VALUE;
+    private long mLowestRioRouteLifetimeSeconds = Long.MAX_VALUE;
+    private long mLowestRdnssLifetimeSeconds = Long.MAX_VALUE;
+    private final InstallTokens mTokenBucket = new InstallTokens();
     private final int mAcceptRaMinLft = 60;
     private final int mMinRdnssLifetimeSec = 120;
     private byte[] mLastInstalledProgram;
     private byte[] installedProgram;
 
-    private HostFilter(int version, int ramSize, int clamp) {
+    private HostFilter(int version, int ramSize, int clamp, boolean multicastFilter,
+            String routerGroup, boolean multicastSnapshot, boolean reportMonitor) {
         mApfVersionSupported = version;
         mApfRamSize = ramSize;
         mInstallableProgramSizeClamp = clamp;
+        mMulticastFilter = multicastFilter;
+        mIPv6MulticastAddresses = new ArraySet<>();
+        if (multicastSnapshot) {
+            mIPv6MulticastAddresses.add((Inet6Address) android.net.InetAddresses
+                    .parseNumericAddress("ff02::1"));
+        }
+        if (routerGroup != null) {
+            mIPv6MulticastAddresses.add((Inet6Address) android.net.InetAddresses
+                    .parseNumericAddress(routerGroup));
+        }
+        // The generated filter tests monitor availability. Host replay opens no socket.
+        mMulticastReportMonitor = reportMonitor && useApfV6Generator() ? new Object() : null;
         int counterBytes = hasDataAccess(version) ? Counter.totalSize() : 0;
         mMaximumApfProgramSize = Math.max(0, Math.min(ramSize - counterBytes,
                 mInstallableProgramSizeClamp));
     }
 
     public static void main(String[] args) throws Exception {
-        HostFilter filter = new HostFilter(Integer.parseInt(args[0]), Integer.parseInt(args[1]),
-                Integer.parseInt(args[2]));
-        Path output = Path.of(args[3]);
-        for (int i = 4; i < args.length; i++) {
-            final byte[] packet = Files.readAllBytes(Path.of(args[i]));
-            filter.mRas.add(filter.new Ra(packet, packet.length));
+        boolean processRas = false;
+        boolean multicastFilter = true;
+        String routerGroup = null;
+        boolean multicastSnapshot = true;
+        boolean reportMonitor = false;
+        int firstPacket = 4;
+        while (firstPacket < args.length && args[firstPacket].startsWith("--")) {
+            switch (args[firstPacket++]) {
+                case "--process-ra": processRas = true; break;
+                case "--multicast-lock": multicastFilter = false; break;
+                case "--joined-mld-router-group": routerGroup = "ff02::16"; break;
+                case "--joined-all-router-group": routerGroup = "ff02::2"; break;
+                case "--missing-multicast-snapshot": multicastSnapshot = false; break;
+                case "--mld-report-monitor": reportMonitor = true; break;
+                default: throw new IllegalArgumentException("Unknown replay option");
+            }
         }
-        filter.installNewProgram();
+        HostFilter filter = new HostFilter(Integer.parseInt(args[0]), Integer.parseInt(args[1]),
+                Integer.parseInt(args[2]), multicastFilter, routerGroup, multicastSnapshot,
+                reportMonitor);
+        Path output = Path.of(args[3]);
+        for (int i = firstPacket; i < args.length; i++) {
+            final byte[] packet = Files.readAllBytes(Path.of(args[i]));
+            if (processRas) {
+                filter.processRa(packet, packet.length);
+            } else {
+                filter.mRas.add(filter.new Ra(packet, packet.length));
+            }
+        }
+        if (!processRas) filter.installNewProgram();
+        if (filter.mNumParseErrorRas != 0) {
+            throw new IllegalStateException("APF replay could not parse a learned RA");
+        }
         if (filter.installedProgram == null || filter.installedProgram.length == 0
                 || filter.installedProgram.length > filter.mMaximumApfProgramSize) {
             throw new IllegalStateException("APF replay did not install a valid program");
@@ -76,6 +123,19 @@ public final class HostFilter {
     private int secondsSinceBoot() {
         return 1000;
     }
+
+    // The burst uses a fixed clock and fewer than the 20 initial installation tokens.
+    private static final class InstallTokens {
+        private int remaining = 20;
+
+        boolean get() {
+            if (remaining == 0) throw new IllegalStateException("APF replay exhausted tokens");
+            remaining--;
+            return true;
+        }
+    }
+
+    private void log(String ignored) {}
 
     private void installPacketFilter(byte[] program, String logInfo) {
         installedProgram = program;

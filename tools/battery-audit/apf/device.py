@@ -13,9 +13,12 @@ import subprocess
 BOOT_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 UPTIME = re.compile(r"(\d+)\.(\d{2}) \d+\.\d{2}")
 COUNTER = re.compile(r"([A-Z][A-Z0-9_]+): (\d{1,10})( \[[^\]]+\])?")
-PACKET_COUNTERS = ("TOTAL_PACKETS", "PASSED_RA", "DROPPED_RA")
+RA_COUNTERS = ("PASSED_RA", "DROPPED_RA")
+MLD_COUNTERS = ("PASSED_IPV6_HOPOPTS", "DROPPED_IPV6_MLD_REPORT")
+# A packet can increment at most one of the retained outcome counters.
+OUTCOME_COUNTERS = {1: RA_COUNTERS, 2: (*RA_COUNTERS, *MLD_COUNTERS)}
+SNAPSHOT_VERSION = 2
 AGE_COUNTERS = ("FILTER_AGE_SECONDS", "FILTER_AGE_16384THS")
-RETAINED = (*PACKET_COUNTERS, *AGE_COUNTERS, "APF_PROGRAM_ID")
 MAX_UPTIME_CS = 24 * 60 * 60 * 100
 CAPTURE = (
     "set -e; cat /proc/sys/kernel/random/boot_id; cat /proc/uptime; "
@@ -39,7 +42,8 @@ def validate(snapshot):
     keys = {"version", "boot_digest", "interface", "bracket_cs", "counters"}
     if type(snapshot) is not dict or set(snapshot) != keys:
         raise ValueError("Invalid APF counter snapshot.")
-    if (type(snapshot["version"]) is not int or snapshot["version"] != 1
+    version = snapshot["version"]
+    if (type(version) is not int or version not in OUTCOME_COUNTERS
             or snapshot["interface"] != "wlan0"):
         raise ValueError("Unsupported APF snapshot version or interface.")
     digest = snapshot["boot_digest"]
@@ -51,13 +55,14 @@ def validate(snapshot):
             or not 0 <= bracket[0] <= bracket[1] < MAX_UPTIME_CS):
         raise ValueError("Invalid capture uptime bracket. Android requires uptime below 24h.")
     counters = snapshot["counters"]
-    if (type(counters) is not dict or set(counters) != set(RETAINED)
+    retained = {"TOTAL_PACKETS", *OUTCOME_COUNTERS[version], *AGE_COUNTERS, "APF_PROGRAM_ID"}
+    if (type(counters) is not dict or set(counters) != retained
             or not all(uint32(value) for value in counters.values())):
         raise ValueError("Missing or invalid APF counters.")
     if not counters["APF_PROGRAM_ID"] or not counters["TOTAL_PACKETS"]:
         raise ValueError("APF has no active program with recorded packets.")
-    if counters["PASSED_RA"] + counters["DROPPED_RA"] > counters["TOTAL_PACKETS"]:
-        raise ValueError("RA counts exceed total APF packets.")
+    if sum(counters[name] for name in OUTCOME_COUNTERS[version]) > counters["TOTAL_PACKETS"]:
+        raise ValueError("Retained outcome counts exceed total APF packets.")
     age = counters["FILTER_AGE_SECONDS"]
     fine = counters["FILTER_AGE_16384THS"]
     if age > (bracket[1] + 99) // 100 or (fine and fine // 16384 != age):
@@ -87,11 +92,15 @@ def parse_capture(output):
 
     # ApfCounterTracker skips zero counters in shell output.
     snapshot = {
-        "version": 1,
+        "version": SNAPSHOT_VERSION,
         "boot_digest": hashlib.sha256(lines[0].encode("utf-8")).hexdigest(),
         "interface": "wlan0",
         "bracket_cs": [uptime_cs(lines[1]), uptime_cs(lines[-2])],
-        "counters": {name: values.get(name, 0) for name in RETAINED},
+        "counters": {
+            name: values.get(name, 0)
+            for name in ("TOTAL_PACKETS", *OUTCOME_COUNTERS[SNAPSHOT_VERSION],
+                         *AGE_COUNTERS, "APF_PROGRAM_ID")
+        },
     }
     validate(snapshot)
     return snapshot
@@ -116,6 +125,9 @@ def capture(serial):
 def compare(before, after):
     validate(before)
     validate(after)
+    version = before["version"]
+    if version != after["version"]:
+        raise ValueError("APF counter snapshot versions differ between captures.")
     if before["boot_digest"] != after["boot_digest"]:
         raise ValueError("Device boot differs between APF counter captures.")
     start_first, end_first = before["bracket_cs"]
@@ -125,13 +137,25 @@ def compare(before, after):
     first, last = before["counters"], after["counters"]
     if first["APF_PROGRAM_ID"] != last["APF_PROGRAM_ID"]:
         raise ValueError("APF program changed between captures.")
-    if any(last[name] < first[name] for name in (*PACKET_COUNTERS, *AGE_COUNTERS)):
+    outcomes = OUTCOME_COUNTERS[version]
+    packet_counters = ("TOTAL_PACKETS", *outcomes)
+    if any(last[name] < first[name] for name in (*packet_counters, *AGE_COUNTERS)):
         raise ValueError("APF packet or age counters regressed or wrapped.")
-    delta = {name: last[name] - first[name] for name in PACKET_COUNTERS}
-    if delta["PASSED_RA"] + delta["DROPPED_RA"] > delta["TOTAL_PACKETS"]:
-        raise ValueError("RA count deltas exceed the total APF packet delta.")
+    delta = {name: last[name] - first[name] for name in packet_counters}
+    if sum(delta[name] for name in outcomes) > delta["TOTAL_PACKETS"]:
+        raise ValueError("Retained outcome deltas exceed the total APF packet delta.")
     if delta["TOTAL_PACKETS"] == 0 and any(last[name] != first[name] for name in AGE_COUNTERS):
         raise ValueError("APF filter age advanced without a corresponding packet.")
+    interpretation = (
+        "PASSED_RA counts host-delivery opportunities. Device resumes and energy "
+        "are measured separately."
+    )
+    if version == SNAPSHOT_VERSION:
+        interpretation += (
+            " PASSED_IPV6_HOPOPTS counts all packets passed by the IPv6 Hop-by-Hop fallback."
+            " DROPPED_IPV6_MLD_REPORT may include MLDv1 reports and Done messages with full "
+            "MLD offload enabled."
+        )
     return {
         "interface": "wlan0",
         "boot_digest": before["boot_digest"],
@@ -140,8 +164,7 @@ def compare(before, after):
         "duration_bounds_cs": [start_last - end_first, end_last - start_first],
         "apf_program_id": first["APF_PROGRAM_ID"],
         "packet_counter_deltas": delta,
-        "interpretation": "PASSED_RA counts host-delivery opportunities. Device resumes and energy "
-                          "are measured separately.",
+        "interpretation": interpretation,
     }
 
 

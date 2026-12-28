@@ -1,5 +1,9 @@
 # Host APF compilation
 
+For the current three-build RA comparison and four-build multicast comparison, see
+[available-space.md](../available-space.md). The commands below reproduce the earlier
+capacity study. All comparisons use [the same compilation helper](replay_compiler.py).
+
 Run with Python 3.10+, JDK 21 and the three Android NetworkStack source trees, including upstream unit tests. This step runs offline.
 
 ```sh
