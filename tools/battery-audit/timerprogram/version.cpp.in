@@ -1,0 +1,61 @@
+#include <array>
+#include <cerrno>
+#include <cstdlib>
+#include <cstring>
+#include "jni_primitives.h"
+#include <sys/epoll.h>
+#include <sys/timerfd.h>
+#include <unistd.h>
+
+namespace {
+
+constexpr size_t ANDROID_ALARM_TYPE_COUNT = 5;
+using TimerFds = std::array<int, ANDROID_ALARM_TYPE_COUNT + 1>;
+
+@METHODS@
+
+struct Context {
+    Context(const TimerFds& fds, int epoll, bool control) : alarm(fds, epoll), control(control) {}
+    AlarmImpl alarm;
+    const bool control;
+    std::array<jlong, 4> calls{};
+};
+
+} // namespace
+
+extern "C" jlong Java_@VERSION@_open(JNIEnv*, jobject, jboolean control) {
+    TimerFds fds;
+    for (int& fd : fds) {
+        fd = timerfd_create(CLOCK_BOOTTIME, TFD_CLOEXEC | TFD_NONBLOCK);
+        if (fd < 0) std::abort();
+    }
+    const int epoll = epoll_create1(EPOLL_CLOEXEC);
+    if (epoll < 0) std::abort();
+    return reinterpret_cast<jlong>(new Context(fds, epoll, control));
+}
+
+extern "C" void Java_@VERSION@_close(JNIEnv*, jobject, jlong handle) {
+    delete reinterpret_cast<Context*>(handle);
+}
+
+extern "C" jlong Java_@VERSION@_calls(JNIEnv*, jobject, jlong handle, jint index) {
+    return reinterpret_cast<Context*>(handle)->calls.at(index);
+}
+
+extern "C" jint Java_@VERSION@_set(
+        JNIEnv*, jclass, jlong handle, jint type, jlong seconds, jlong nanos) {
+    auto* context = reinterpret_cast<Context*>(handle);
+    if (type != 2 && type != 3) std::abort();
+    ++context->calls[type - 2];
+    if (context->control) return 0;
+    struct timespec deadline{seconds, nanos};
+    return context->alarm.set(type, &deadline) == 0 ? 0 : errno;
+}
+
+extern "C" jint Java_@VERSION@_disarm(JNIEnv*, jclass, jlong handle, jint type) {
+    auto* context = reinterpret_cast<Context*>(handle);
+    if (type != 2 && type != 3) std::abort();
+    ++context->calls[type];
+    if (context->control) return 0;
+    @DISARM@
+}

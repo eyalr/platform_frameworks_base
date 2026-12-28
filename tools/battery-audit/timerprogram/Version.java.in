@@ -1,0 +1,22 @@
+final class @VERSION@ extends TimerProgramming.AlarmCase {
+    final Injector mInjector = new Injector();
+
+    @Override void reconcile() { rescheduleKernelAlarmsLocked(); }
+    @Override void reconcileAfterDrain() { @DRAIN@ }
+    @Override native long open(boolean control);
+    @Override native void close(long handle);
+    @Override native long calls(long handle, int index);
+    private static native int set(long handle, int type, long seconds, long nanos);
+    private static native int disarm(long handle, int type);
+
+    final class Injector {
+        long getElapsedRealtimeMillis() { return nowElapsed(); }
+        boolean isAlarmDriverPresent() { return true; }
+        long mNativeData;
+@INJECTOR@
+    }
+
+    @Override void setHandle(long handle) { mInjector.mNativeData = handle; }
+
+@METHODS@
+}
