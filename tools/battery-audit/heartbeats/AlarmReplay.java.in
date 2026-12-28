@@ -98,7 +98,7 @@ public class AlarmManagerService {
         return scenario.equals("background-restriction") && alarm.sourcePackage.equals("beta");
     }
 
-    boolean setLocked(int type, long elapsed) {
+    boolean setLocked(int type, long elapsed, boolean... retry) {
         if (type == ELAPSED_REALTIME_WAKEUP) {
             wakeTimer = elapsed;
         } else {
@@ -113,9 +113,20 @@ public class AlarmManagerService {
             String pkg, Bundle options, int exactAllowReason) {
         final Alarm alarm = new Alarm(type, when, elapsed, window, interval, operation, listener,
                 listenerTag, statsTag, source, flags, clock, uid, pkg, options, exactAllowReason);
+        setImplLocked(alarm, true);
+    }
+
+    boolean setImplLocked(Alarm alarm, boolean reschedule) {
         applyFixturePolicy(alarm);
         mAlarmStore.add(alarm);
-        rescheduleKernelAlarmsLocked();
+        if (reschedule) {
+            rescheduleKernelAlarmsLocked();
+        }
+        return true;
+    }
+
+    boolean checkAllowNonWakeupDelayLocked(long elapsed) {
+        return scenario.equals("non-wakeup-deferral");
     }
 
     @PRODUCTION_METHODS@

@@ -1928,6 +1928,112 @@ public final class AlarmManagerServiceTest {
         assertEquals(1, mTestTimer.getNonWakeupDisarms());
     }
 
+    @Test
+    public void deferringRepeatingAlarmsProgramsOnlyTheFinalDeadline() throws Exception {
+        final PendingIntent first = getNewMockPendingIntent();
+        final PendingIntent second = getNewMockPendingIntent();
+        final long firstTrigger = mNowElapsedTest + 10;
+        final long interval = 600_000;
+        setRepeatingTestAlarm(ELAPSED_REALTIME, firstTrigger, interval, first);
+        setRepeatingTestAlarm(ELAPSED_REALTIME, firstTrigger, interval, second);
+        mService.interactiveStateChangedLocked(false);
+        doReturn(true).when(mService).checkAllowNonWakeupDelayLocked(anyLong());
+        final int setsBeforeDeferral = mTestTimer.getNonWakeupSets();
+
+        mNowElapsedTest = firstTrigger;
+        mTestTimer.expire(1 << ELAPSED_REALTIME);
+
+        assertEquals(2, mService.mPendingNonWakeupAlarms.size());
+        assertEquals(4, mService.mAlarmsPerUid.get(TEST_CALLING_UID));
+        assertEquals(mService.mNextNonWakeupDeliveryTime, mTestTimer.getNonWakeupElapsed());
+        assertEquals(setsBeforeDeferral + 1, mTestTimer.getNonWakeupSets());
+
+        doReturn(false).when(mService).checkAllowNonWakeupDelayLocked(anyLong());
+        mNowElapsedTest = mService.mNextNonWakeupDeliveryTime;
+        mTestTimer.expire(1 << ELAPSED_REALTIME);
+
+        verify(first).send(eq(mMockContext), eq(0), any(Intent.class), any(),
+                any(Handler.class), isNull(), any());
+        verify(second).send(eq(mMockContext), eq(0), any(Intent.class), any(),
+                any(Handler.class), isNull(), any());
+        assertTrue(mService.mPendingNonWakeupAlarms.isEmpty());
+        assertEquals(2, mService.mAlarmsPerUid.get(TEST_CALLING_UID));
+        assertEquals(AlarmManagerService.maxTriggerTime(firstTrigger, firstTrigger + interval,
+                interval), mTestTimer.getNonWakeupElapsed());
+    }
+
+    @Test
+    public void deferredRepeatRetriesFailedTimerSetOnce() throws Exception {
+        final long trigger = mNowElapsedTest + 10;
+        final long interval = 60_000;
+        setRepeatingTestAlarm(ELAPSED_REALTIME, trigger, interval, getNewMockPendingIntent());
+        mService.interactiveStateChangedLocked(false);
+        doReturn(true).when(mService).checkAllowNonWakeupDelayLocked(anyLong());
+        final long next = AlarmManagerService.maxTriggerTime(trigger, trigger + interval, interval);
+        spyOn(mInjector);
+        doReturn(false).doCallRealMethod().when(mInjector).setAlarm(ELAPSED_REALTIME, next);
+
+        mNowElapsedTest = trigger;
+        mTestTimer.expire(1 << ELAPSED_REALTIME);
+
+        verify(mInjector, times(2)).setAlarm(ELAPSED_REALTIME, next);
+        assertEquals(next, mTestTimer.getNonWakeupElapsed());
+        assertEquals(1, mService.mPendingNonWakeupAlarms.size());
+        assertEquals(2, mService.mAlarmsPerUid.get(TEST_CALLING_UID));
+    }
+
+    @Test
+    public void ordinaryRepeatBeforeWakeupKeepsItsTimer() throws Exception {
+        final long trigger = mNowElapsedTest + 2_000;
+        setDeviceConfigLong(KEY_MIN_WINDOW, 0);
+        setTestAlarm(ELAPSED_REALTIME_WAKEUP, trigger - 1_000, 1_000, getNewMockPendingIntent(),
+                60_000, FLAG_STANDALONE, TEST_CALLING_UID, null);
+        setRepeatingTestAlarm(ELAPSED_REALTIME, trigger, 90_000, getNewMockPendingIntent());
+
+        mNowElapsedTest = trigger;
+        mTestTimer.expire(1 << ELAPSED_REALTIME_WAKEUP);
+
+        assertEquals(AlarmManagerService.maxTriggerTime(trigger, trigger + 59_000, 60_000),
+                mTestTimer.getWakeupElapsed());
+        assertEquals(AlarmManagerService.maxTriggerTime(trigger, trigger + 90_000, 90_000),
+                mTestTimer.getNonWakeupElapsed());
+    }
+
+    @Test
+    public void unblockingRepeatsProgramsTheNextRecurrenceOnce() throws Exception {
+        final PendingIntent first = getNewMockPendingIntent();
+        final PendingIntent second = getNewMockPendingIntent();
+        final long firstTrigger = mNowElapsedTest + 10;
+        final long interval = 600_000;
+        when(mAppStateTracker.areAlarmsRestricted(TEST_CALLING_UID,
+                TEST_CALLING_PACKAGE)).thenReturn(true);
+        setRepeatingTestAlarm(ELAPSED_REALTIME, firstTrigger, interval, first);
+        setRepeatingTestAlarm(ELAPSED_REALTIME, firstTrigger, interval, second);
+        mNowElapsedTest = firstTrigger;
+        mTestTimer.expire(1 << ELAPSED_REALTIME);
+        assertEquals(2, mService.mPendingBackgroundAlarms.get(TEST_CALLING_UID).size());
+
+        mNowElapsedTest = firstTrigger + 2 * interval + 1;
+        mService.interactiveStateChangedLocked(false);
+        doReturn(true).when(mService).checkAllowNonWakeupDelayLocked(anyLong());
+        when(mAppStateTracker.areAlarmsRestricted(TEST_CALLING_UID,
+                TEST_CALLING_PACKAGE)).thenReturn(false);
+        final int setsBeforeUnblocking = mTestTimer.getNonWakeupSets();
+
+        mListener.unblockAlarmsForUid(TEST_CALLING_UID);
+
+        assertNull(mService.mPendingBackgroundAlarms.get(TEST_CALLING_UID));
+        assertEquals(2, mService.mPendingNonWakeupAlarms.size());
+        for (Alarm alarm : mService.mPendingNonWakeupAlarms) {
+            assertEquals(3, alarm.count);
+        }
+        assertEquals(4, mService.mAlarmsPerUid.get(TEST_CALLING_UID));
+        final long nextTrigger = firstTrigger + 3 * interval;
+        assertEquals(AlarmManagerService.maxTriggerTime(mNowElapsedTest, nextTrigger, interval),
+                mTestTimer.getNonWakeupElapsed());
+        assertEquals(setsBeforeUnblocking + 1, mTestTimer.getNonWakeupSets());
+    }
+
     /**
      * This tests that all non wakeup alarms are sent even when the mPendingNonWakeupAlarms gets
      * modified before the send is complete. This avoids bugs like b/175701084.

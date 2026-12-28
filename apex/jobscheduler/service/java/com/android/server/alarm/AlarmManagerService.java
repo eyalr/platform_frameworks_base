@@ -1392,6 +1392,7 @@ public class AlarmManagerService extends SystemService {
     private void deliverPendingBackgroundAlarmsLocked(ArrayList<Alarm> alarms, long nowELAPSED) {
         final int N = alarms.size();
         boolean hasWakeup = false;
+        boolean pendingReschedule = false;
         for (int i = 0; i < N; i++) {
             final Alarm alarm = alarms.get(i);
             if (alarm.wakeup) {
@@ -1401,18 +1402,11 @@ public class AlarmManagerService extends SystemService {
             // Recurring alarms may have passed several alarm intervals while the
             // alarm was kept pending. Send the appropriate trigger count.
             if (alarm.repeatInterval > 0) {
-                alarm.count += (nowELAPSED - alarm.getRequestedElapsed()) / alarm.repeatInterval;
-                // Also schedule its next recurrence
-                final long delta = alarm.count * alarm.repeatInterval;
-                final long nextElapsed = alarm.getRequestedElapsed() + delta;
-                final long nextMaxElapsed = maxTriggerTime(nowELAPSED, nextElapsed,
-                        alarm.repeatInterval);
-                setImplLocked(alarm.type, alarm.origWhen + delta, nextElapsed,
-                        nextMaxElapsed - nextElapsed, alarm.repeatInterval, alarm.operation, null,
-                        null, alarm.statsTag, alarm.flags, alarm.workSource, alarm.alarmClock,
-                        alarm.uid, alarm.packageName, null, EXACT_ALLOW_REASON_NOT_APPLICABLE);
-                // Kernel alarms will be rescheduled as needed in setImplLocked
+                pendingReschedule = rearmRepeatingAlarmLocked(alarm, nowELAPSED, pendingReschedule);
             }
+        }
+        if (pendingReschedule) {
+            rescheduleKernelAlarmsLocked(false /* nonWakeupOnly */, true /* retry */);
         }
         if (!hasWakeup && checkAllowNonWakeupDelayLocked(nowELAPSED)) {
             // No need to wakeup for non wakeup alarms
@@ -1442,7 +1436,7 @@ public class AlarmManagerService extends SystemService {
             Collections.sort(alarms, mAlarmDispatchComparator);
             deliverAlarmsLocked(alarms, nowELAPSED);
             if (hasDeferredAlarms) {
-                rescheduleKernelAlarmsLocked(true /* nonWakeupOnly */);
+                rescheduleKernelAlarmsLocked(true /* nonWakeupOnly */, false /* retry */);
             }
         }
     }
@@ -2122,33 +2116,31 @@ public class AlarmManagerService extends SystemService {
                     EventLog.writeEvent(0x534e4554, "234441463", -1, errorMsg);
                 }
             }
-            setImplLocked(type, triggerAtTime, triggerElapsed, windowLength, interval, operation,
-                    directReceiver, listenerTag, statsTag, flags, workSource, alarmClock,
-                    callingUid, callingPackage, idleOptions, exactAllowReason);
+            final Alarm alarm = new Alarm(type, triggerAtTime, triggerElapsed, windowLength,
+                    interval, operation, directReceiver, listenerTag, statsTag, workSource, flags,
+                    alarmClock, callingUid, callingPackage, idleOptions, exactAllowReason);
+            setImplLocked(alarm, true /* reschedule */);
         }
     }
 
     @GuardedBy("mLock")
-    private void setImplLocked(int type, long when, long whenElapsed, long windowLength,
-            long interval, PendingIntent operation, IAlarmListener directReceiver,
-            String listenerTag, String statsTag, int flags, WorkSource workSource,
-            AlarmManager.AlarmClockInfo alarmClock, int callingUid, String callingPackage,
-            Bundle idleOptions, int exactAllowReason) {
-        final Alarm a = new Alarm(type, when, whenElapsed, windowLength, interval,
-                operation, directReceiver, listenerTag, statsTag, workSource, flags, alarmClock,
-                callingUid, callingPackage, idleOptions, exactAllowReason);
-        if (mActivityManagerInternal.isAppStartModeDisabled(callingUid, callingPackage)) {
-            Slog.w(TAG, "Not setting alarm from " + callingUid + ":" + a
+    private boolean setImplLocked(Alarm alarm, boolean reschedule) {
+        if (mActivityManagerInternal.isAppStartModeDisabled(alarm.uid, alarm.packageName)) {
+            Slog.w(TAG, "Not setting alarm from " + alarm.uid + ":" + alarm
                     + " -- package not allowed to start");
-            return;
+            return false;
         }
-        final int callerProcState = mActivityManagerInternal.getUidProcessState(callingUid);
+        final int callerProcState = mActivityManagerInternal.getUidProcessState(alarm.uid);
         // Reprogram the kernel once after the replacement alarm is in the store.
-        removeAlarmsInternalLocked(b -> b.matches(operation, directReceiver),
+        removeAlarmsInternalLocked(a -> a.matches(alarm.operation, alarm.listener),
                 REMOVE_REASON_UNDEFINED, false /* reschedule */);
-        incrementAlarmCount(a.uid);
-        setImplLocked(a);
-        MetricsHelper.pushAlarmScheduled(a, callerProcState);
+        incrementAlarmCount(alarm.uid);
+        addAlarmLocked(alarm);
+        if (reschedule) {
+            rescheduleKernelAlarmsLocked();
+        }
+        MetricsHelper.pushAlarmScheduled(alarm, callerProcState);
+        return true;
     }
 
     /**
@@ -2401,7 +2393,7 @@ public class AlarmManagerService extends SystemService {
     }
 
     @GuardedBy("mLock")
-    private void setImplLocked(Alarm a) {
+    private void addAlarmLocked(Alarm a) {
         if ((a.flags & AlarmManager.FLAG_IDLE_UNTIL) != 0) {
             adjustIdleUntilTime(a);
 
@@ -2416,7 +2408,7 @@ public class AlarmManagerService extends SystemService {
                 mAllowWhileIdleDispatches.add(ent);
             }
             if ((mPendingIdleUntil != a) && (mPendingIdleUntil != null)) {
-                Slog.wtfStack(TAG, "setImplLocked: idle until changed from " + mPendingIdleUntil
+                Slog.wtfStack(TAG, "addAlarmLocked: idle until changed from " + mPendingIdleUntil
                         + " to " + a);
                 mAlarmStore.remove(mPendingIdleUntil::equals);
             }
@@ -2449,7 +2441,6 @@ public class AlarmManagerService extends SystemService {
         adjustDeliveryTimeBasedOnBucketLocked(a);
         mAlarmStore.add(a);
         updateNextAlarmClockLocked();
-        rescheduleKernelAlarmsLocked();
     }
 
     /**
@@ -3747,11 +3738,11 @@ public class AlarmManagerService extends SystemService {
 
     @GuardedBy("mLock")
     void rescheduleKernelAlarmsLocked() {
-        rescheduleKernelAlarmsLocked(false /* nonWakeupOnly */);
+        rescheduleKernelAlarmsLocked(false /* nonWakeupOnly */, false /* retry */);
     }
 
     @GuardedBy("mLock")
-    private void rescheduleKernelAlarmsLocked(boolean nonWakeupOnly) {
+    private void rescheduleKernelAlarmsLocked(boolean nonWakeupOnly, boolean retry) {
         final boolean hasStoreAlarms = mAlarmStore.size() > 0;
         if (!hasStoreAlarms && mNextWakeup == 0 && mNextNonWakeup == 0
                 && mPendingNonWakeupAlarms.isEmpty()) {
@@ -3783,23 +3774,34 @@ public class AlarmManagerService extends SystemService {
             }
         }
         if (!nonWakeupOnly) {
-            if (nextWakeup != 0) {
-                if (!isKernelAlarmAlreadySetLocked(nextWakeup, mNextWakeup, nowElapsed)
-                        && setLocked(ELAPSED_REALTIME_WAKEUP, nextWakeup)) {
-                    mNextWakeup = nextWakeup;
-                    mNextWakeUpSetAt = nowElapsed;
-                }
-            } else if (mNextWakeup != 0) {
-                // A one-shot timer is already disarmed once its deadline has elapsed.
-                // An expiry already reported by epoll still needs normal alarm evaluation.
-                if (mNextWakeup <= nowElapsed || !mInjector.isAlarmDriverPresent()) {
-                    mNextWakeup = 0;
-                } else if (!hasUserWakeupByLocked(mNextWakeup)
-                        && mInjector.disarmAlarm(ELAPSED_REALTIME_WAKEUP)) {
-                    mNextWakeup = 0;
-                }
+            updateWakeupTimerLocked(nextWakeup, nowElapsed, retry);
+        }
+        updateNonWakeupTimerLocked(nextNonWakeup, nowElapsed, nonWakeupOnly, retry);
+    }
+
+    @GuardedBy("mLock")
+    private void updateWakeupTimerLocked(long nextWakeup, long nowElapsed, boolean retry) {
+        if (nextWakeup != 0) {
+            if (!isKernelAlarmAlreadySetLocked(nextWakeup, mNextWakeup, nowElapsed)
+                    && setLocked(ELAPSED_REALTIME_WAKEUP, nextWakeup, retry)) {
+                mNextWakeup = nextWakeup;
+                mNextWakeUpSetAt = nowElapsed;
+            }
+        } else if (mNextWakeup != 0) {
+            // A one-shot timer is already disarmed once its deadline has elapsed.
+            // An expiry already reported by epoll still needs normal alarm evaluation.
+            if (mNextWakeup <= nowElapsed || !mInjector.isAlarmDriverPresent()) {
+                mNextWakeup = 0;
+            } else if (!hasUserWakeupByLocked(mNextWakeup)
+                    && mInjector.disarmAlarm(ELAPSED_REALTIME_WAKEUP)) {
+                mNextWakeup = 0;
             }
         }
+    }
+
+    @GuardedBy("mLock")
+    private void updateNonWakeupTimerLocked(long nextNonWakeup, long nowElapsed,
+            boolean nonWakeupOnly, boolean retry) {
         final boolean forDeferredAlarms = !mPendingNonWakeupAlarms.isEmpty()
                 && (nextNonWakeup == 0 || mNextNonWakeupDeliveryTime < nextNonWakeup);
         if (forDeferredAlarms) {
@@ -3810,13 +3812,14 @@ public class AlarmManagerService extends SystemService {
             return;
         }
         if (nextNonWakeup != 0) {
-            if (isKernelAlarmAlreadySetLocked(nextNonWakeup, mNextNonWakeup, nowElapsed)) {
-                mNextNonWakeupForDeferredAlarms = forDeferredAlarms;
-            } else if (setLocked(ELAPSED_REALTIME, nextNonWakeup)) {
+            if (!isKernelAlarmAlreadySetLocked(nextNonWakeup, mNextNonWakeup, nowElapsed)) {
+                if (!setLocked(ELAPSED_REALTIME, nextNonWakeup, retry)) {
+                    return;
+                }
                 mNextNonWakeup = nextNonWakeup;
                 mNextNonWakeUpSetAt = nowElapsed;
-                mNextNonWakeupForDeferredAlarms = forDeferredAlarms;
             }
+            mNextNonWakeupForDeferredAlarms = forDeferredAlarms;
         } else if (mNextNonWakeup != 0) {
             final boolean elapsed = mNextNonWakeup <= nowElapsed;
             final boolean retired = !elapsed && mNextNonWakeupForDeferredAlarms
@@ -3962,7 +3965,7 @@ public class AlarmManagerService extends SystemService {
                 rescheduleKernelAlarmsLocked();
             }
         } else if (reschedule && hadDeferredAlarms && mPendingNonWakeupAlarms.isEmpty()) {
-            rescheduleKernelAlarmsLocked(true /* nonWakeupOnly */);
+            rescheduleKernelAlarmsLocked(true /* nonWakeupOnly */, false /* retry */);
         }
     }
 
@@ -4053,7 +4056,7 @@ public class AlarmManagerService extends SystemService {
                     final ArrayList<Alarm> triggerList = new ArrayList<>(mPendingNonWakeupAlarms);
                     deliverAlarmsLocked(triggerList, nowELAPSED);
                     mPendingNonWakeupAlarms.clear();
-                    rescheduleKernelAlarmsLocked(true /* nonWakeupOnly */);
+                    rescheduleKernelAlarmsLocked(true /* nonWakeupOnly */, false /* retry */);
                 }
                 if (mNonInteractiveStartTime > 0) {
                     long dur = nowELAPSED - mNonInteractiveStartTime;
@@ -4095,9 +4098,10 @@ public class AlarmManagerService extends SystemService {
         return false;
     }
 
-    private boolean setLocked(int type, long when) {
+    private boolean setLocked(int type, long when, boolean retry) {
         if (mInjector.isAlarmDriverPresent()) {
-            return mInjector.setAlarm(type, when);
+            // Retain one retry when batching replaces multiple attempts to set the timer.
+            return mInjector.setAlarm(type, when) || (retry && mInjector.setAlarm(type, when));
         }
         Message msg = Message.obtain();
         msg.what = AlarmHandler.ALARM_EVENT;
@@ -4163,8 +4167,37 @@ public class AlarmManagerService extends SystemService {
     private static native long getNextAlarm(long nativeData, int type);
 
     @GuardedBy("mLock")
+    private boolean rearmRepeatingAlarmLocked(Alarm alarm, long nowElapsed,
+            boolean pendingReschedule) {
+        final long requestedElapsed = alarm.getRequestedElapsed();
+        alarm.count += (nowElapsed - requestedElapsed) / alarm.repeatInterval;
+        final long delta = alarm.count * alarm.repeatInterval;
+        final long nextElapsed = requestedElapsed + delta;
+        final long nextMaxElapsed = maxTriggerTime(nowElapsed, nextElapsed, alarm.repeatInterval);
+        final Alarm nextAlarm = new Alarm(alarm.type, alarm.origWhen + delta, nextElapsed,
+                nextMaxElapsed - nextElapsed, alarm.repeatInterval, alarm.operation, null, null,
+                alarm.statsTag, alarm.workSource, alarm.flags, alarm.alarmClock, alarm.uid,
+                alarm.packageName, null, EXACT_ALLOW_REASON_NOT_APPLICABLE);
+        // A wakeup can supersede the non-wakeup deadline, and replacing the last
+        // deferred alarm can remove that deadline. In either case the old timer may
+        // still deliver flexible alarms. Keep the scheduling order across that change.
+        final boolean replacesLastDeferred = mNextWakeup != 0
+                && mPendingNonWakeupAlarms.size() == 1
+                && mPendingNonWakeupAlarms.get(0).matches(alarm.operation, null);
+        if (alarm.wakeup || replacesLastDeferred) {
+            if (pendingReschedule) {
+                rescheduleKernelAlarmsLocked(false /* nonWakeupOnly */, true /* retry */);
+            }
+            setImplLocked(nextAlarm, true /* reschedule */);
+            return false;
+        }
+        return setImplLocked(nextAlarm, false /* reschedule */) || pendingReschedule;
+    }
+
+    @GuardedBy("mLock")
     int triggerAlarmsLocked(ArrayList<Alarm> triggerList, final long nowELAPSED) {
         int wakeUps = 0;
+        boolean pendingReschedule = false;
         final ArrayList<Alarm> pendingAlarms = mAlarmStore.removePendingAlarms(nowELAPSED);
         for (final Alarm alarm : pendingAlarms) {
             if (isBackgroundRestricted(alarm)) {
@@ -4210,18 +4243,7 @@ public class AlarmManagerService extends SystemService {
             // Recurring alarms may have passed several alarm intervals while the
             // phone was asleep or off, so pass a trigger count when sending them.
             if (alarm.repeatInterval > 0) {
-                // this adjustment will be zero if we're late by
-                // less than one full repeat interval
-                alarm.count += (nowELAPSED - alarm.getRequestedElapsed()) / alarm.repeatInterval;
-                // Also schedule its next recurrence
-                final long delta = alarm.count * alarm.repeatInterval;
-                final long nextElapsed = alarm.getRequestedElapsed() + delta;
-                final long nextMaxElapsed = maxTriggerTime(nowELAPSED, nextElapsed,
-                        alarm.repeatInterval);
-                setImplLocked(alarm.type, alarm.origWhen + delta, nextElapsed,
-                        nextMaxElapsed - nextElapsed, alarm.repeatInterval, alarm.operation, null,
-                        null, alarm.statsTag, alarm.flags, alarm.workSource, alarm.alarmClock,
-                        alarm.uid, alarm.packageName, null, EXACT_ALLOW_REASON_NOT_APPLICABLE);
+                pendingReschedule = rearmRepeatingAlarmLocked(alarm, nowELAPSED, pendingReschedule);
             }
 
             if (alarm.wakeup) {
@@ -4236,6 +4258,13 @@ public class AlarmManagerService extends SystemService {
 
         calculateDeliveryPriorities(triggerList);
         Collections.sort(triggerList, mAlarmDispatchComparator);
+
+        // Program the next recurrence before immediate delivery. If the alarm thread is
+        // deferring delivery, it will program the timer after queuing the deferred alarms.
+        if (pendingReschedule && (wakeUps != 0 || !mInjector.isAlarmDriverPresent()
+                || !checkAllowNonWakeupDelayLocked(nowELAPSED))) {
+            rescheduleKernelAlarmsLocked(false /* nonWakeupOnly */, true /* retry */);
+        }
 
         if (localLOGV) {
             for (int i = 0; i < triggerList.size(); i++) {
@@ -4541,7 +4570,8 @@ public class AlarmManagerService extends SystemService {
                             }
                             mPendingNonWakeupAlarms.addAll(triggerList);
                             mNumDelayedAlarms += triggerList.size();
-                            rescheduleKernelAlarmsLocked();
+                            rescheduleKernelAlarmsLocked(false /* nonWakeupOnly */,
+                                    true /* retry */);
                             updateNextAlarmClockLocked();
                         } else {
                             // now deliver the alarm intents; if there are pending non-wakeup

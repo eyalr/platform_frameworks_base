@@ -22,6 +22,9 @@ def reschedule_methods(source):
     methods = [definition(source, r"void rescheduleKernelAlarmsLocked\(\) \{")]
     if "private void rescheduleKernelAlarmsLocked(boolean" in source:
         methods.append(definition(source, r"private void rescheduleKernelAlarmsLocked\(boolean"))
+    if "private void updateWakeupTimerLocked(" in source:
+        for helper in ("updateWakeupTimerLocked", "updateNonWakeupTimerLocked"):
+            methods.append(definition(source, rf"private void {helper}\("))
     return "\n".join(methods)
 
 
@@ -36,10 +39,12 @@ def generate(source, native, root):
     if "private boolean shouldKeepNonWakeupAlarmLocked(" in source:
         java_helpers += "\n" + definition(source, r"private boolean shouldKeepNonWakeupAlarmLocked\(")
     java_helpers += """
-    private %s setLocked(int type, long millis) {
+    private %s setLocked(int type, long millis%s) {
         %smInjector.emitSet(type, millis);
     }
-    """ % ("boolean" if candidate else "void", "return " if candidate else "")
+    """ % ("boolean" if candidate else "void",
+           ", boolean retry" if "setLocked(int type, long when, boolean retry)" in source else "",
+           "return " if candidate else "")
     java = (HERE / "AlarmReplay.java.in").read_text()
     (root / "AlarmReplay.java").write_text(java.replace("@RESCHEDULE@", reschedule)
             .replace("@JAVA_HELPERS@", java_helpers))

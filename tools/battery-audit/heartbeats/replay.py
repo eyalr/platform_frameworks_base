@@ -101,10 +101,15 @@ def compile_source(source, root):
     ]
     if "private void rescheduleKernelAlarmsLocked(boolean" in service:
         sections.append(definition(service, r"private void rescheduleKernelAlarmsLocked\(boolean"))
+    if "private void updateWakeupTimerLocked(" in service:
+        for helper in ("updateWakeupTimerLocked", "updateNonWakeupTimerLocked"):
+            sections.append(definition(service, rf"private void {helper}\("))
     for helper in ("hasUserWakeupByLocked", "isKernelAlarmAlreadySetLocked",
                    "shouldKeepNonWakeupAlarmLocked"):
         if f"private boolean {helper}(" in service:
             sections.append(definition(service, rf"private boolean {helper}\("))
+    if "private boolean rearmRepeatingAlarmLocked(" in service:
+        sections.append(definition(service, r"private boolean rearmRepeatingAlarmLocked\("))
     selection = definition(service, r"int triggerAlarmsLocked\(")
     call = "mAlarmStore.removePendingAlarms(nowELAPSED)"
     if selection.count(call) != 1:

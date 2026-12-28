@@ -119,6 +119,7 @@ public final class NonWakeupReplay {
     }
     static final class Slog {
         static void d(String tag, String message) { }
+        static void w(String tag, String message) { }
         static void v(String tag, String message) { }
         static void wtf(String tag, String message) { }
         static void wtfStack(String tag, String message) { throw new AssertionError(message); }
@@ -215,6 +216,19 @@ public final class NonWakeupReplay {
         throw new AssertionError("Repeating alarm is outside the fixture");
     }
 
+    boolean rearmRepeatingAlarmLocked(Alarm alarm, long now, boolean pending) {
+        throw new AssertionError("Repeating alarm is outside the fixture");
+    }
+
+    static final class ActivityManager {
+        boolean isAppStartModeDisabled(int uid, String pkg) { return false; }
+        int getUidProcessState(int uid) { return 0; }
+    }
+    final ActivityManager mActivityManagerInternal = new ActivityManager();
+    static final class MetricsHelper {
+        static void pushAlarmScheduled(Alarm alarm, int state) { }
+    }
+
     Runnable onDelivery;
     void deliverAlarmsLocked(ArrayList<Alarm> alarms, long nowElapsed) {
         mLastAlarmDeliveryTime = nowElapsed;
@@ -248,7 +262,7 @@ public final class NonWakeupReplay {
 
     Alarm add(int id, long earliest, long latest, boolean wakeup) {
         Alarm alarm = new Alarm(id, earliest, latest, wakeup, new PendingIntent());
-        setImplLocked(alarm);
+        @INSERT@
         return alarm;
     }
 

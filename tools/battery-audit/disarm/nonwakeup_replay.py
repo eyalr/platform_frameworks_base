@@ -23,7 +23,6 @@ def generate(source, store, native, root):
         r"int triggerAlarmsLocked\(",
         r"long currentNonWakeupFuzzLocked\(",
         r"boolean checkAllowNonWakeupDelayLocked\(",
-        r"private void setImplLocked\(Alarm a\)",
     ):
         service_methods.append(definition(source, signature))
     for signature in (
@@ -44,16 +43,25 @@ def generate(source, store, native, root):
 
     kernel_set = definition(source, r"(?:boolean|void) setAlarm\(", indent="        ")
     # Keep the actual replacement sequence from setImpl. The fixture supplies matching alarms.
-    replacement = re.search(
-        r"^        (?:removeLocked\(operation, directReceiver, REMOVE_REASON_UNDEFINED\);"
-        r"|removeAlarmsInternalLocked\(b -> b.matches\(operation, directReceiver\),\n"
-        r"\s+REMOVE_REASON_UNDEFINED, false /\* reschedule \*/\);)"
-        r"\n        incrementAlarmCount\(a.uid\);\n        setImplLocked\(a\);$",
-        source,
-        re.M,
-    )
-    if replacement is None:
-        raise ValueError("Could not extract AlarmManager's replacement sequence")
+    if "private boolean setImplLocked(Alarm alarm, boolean reschedule)" in source:
+        service_methods.append(definition(source, r"private boolean setImplLocked\(Alarm alarm,"))
+        service_methods.append(definition(source, r"private void addAlarmLocked\(Alarm a\)"))
+        replacement = "setImplLocked(a, true);"
+        insert = "setImplLocked(alarm, true);"
+    else:
+        service_methods.append(definition(source, r"private void setImplLocked\(Alarm a\)"))
+        insert = "setImplLocked(alarm);"
+        replacement = re.search(
+            r"^        (?:removeLocked\(operation, directReceiver, REMOVE_REASON_UNDEFINED\);"
+            r"|removeAlarmsInternalLocked\(b -> b.matches\(operation, directReceiver\),\n"
+            r"\s+REMOVE_REASON_UNDEFINED, false /\* reschedule \*/\);)"
+            r"\n        incrementAlarmCount\(a.uid\);\n        setImplLocked\(a\);$",
+            source,
+            re.M,
+        )
+        if replacement is None:
+            raise ValueError("Could not extract AlarmManager's replacement sequence")
+        replacement = replacement[0]
 
     store_methods = [definition(store, signature) for signature in (
         r"public void add\(Alarm a\)",
@@ -80,7 +88,8 @@ def generate(source, store, native, root):
             .replace("@SERVICE_METHODS@", "\n".join(service_methods))
             .replace("@STORE_METHODS@", "\n".join([*store_constants, *store_methods]))
             .replace("@INJECTOR_SET@", kernel_set.replace("AlarmManagerService.set(", "NonWakeupReplay.set("))
-            .replace("@REPLACEMENT@", replacement[0]))
+            .replace("@INSERT@", insert)
+            .replace("@REPLACEMENT@", replacement))
     (root / "nonwakeup_timer_replay.cpp").write_text(
         native_replay(native, HERE / "nonwakeup_timer_replay.cpp.in")
     )
