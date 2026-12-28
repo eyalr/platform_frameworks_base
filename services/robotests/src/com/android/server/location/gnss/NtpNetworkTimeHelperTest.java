@@ -25,6 +25,7 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.platform.test.annotations.Presubmit;
 import android.util.NtpTrustedTime;
+import android.util.NtpTrustedTime.RefreshStatus;
 
 import com.android.server.location.gnss.NetworkTimeHelper.InjectTimeCallback;
 
@@ -97,13 +98,13 @@ public class NtpNetworkTimeHelperTest {
         NtpTrustedTime.TimeResult result1 = mock(NtpTrustedTime.TimeResult.class);
         doReturn(NtpNetworkTimeHelper.NTP_INTERVAL + 1).when(result1).getAgeMillis();
         doReturn(result1).when(mMockNtpTrustedTime).getCachedTimeResult();
-        doReturn(false).when(mMockNtpTrustedTime).forceRefresh();
+        doReturn(RefreshStatus.FAILED).when(mMockNtpTrustedTime)
+                .refreshIfStale(result1, NtpNetworkTimeHelper.NTP_INTERVAL);
 
         mNtpNetworkTimeHelper.demandUtcTimeInjection();
         waitForTasksToBePostedOnHandlerAndRunThem();
         assertThat(mCountDownLatch.await(2, TimeUnit.SECONDS)).isFalse();
 
-        doReturn(true).when(mMockNtpTrustedTime).forceRefresh();
         NtpTrustedTime.TimeResult result2 = mock(NtpTrustedTime.TimeResult.class);
         doReturn(1L).when(result2).getAgeMillis();
         doReturn(MOCK_NTP_TIME).when(result2).getTimeMillis();

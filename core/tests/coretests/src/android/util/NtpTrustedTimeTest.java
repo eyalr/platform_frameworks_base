@@ -22,9 +22,11 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import static java.lang.String.join;
@@ -32,6 +34,8 @@ import static java.util.Arrays.asList;
 
 import android.net.Network;
 import android.platform.test.annotations.DisabledOnRavenwood;
+import android.util.NtpTrustedTime.RefreshStatus;
+import android.util.NtpTrustedTime.TimeResult;
 
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.filters.SmallTest;
@@ -197,6 +201,67 @@ public class NtpTrustedTimeTest {
     @Test(expected = IllegalArgumentException.class)
     public void testNtpConfig_negativeTimeout() {
         new NtpTrustedTime.NtpConfig(VALID_SERVER_URIS, Duration.ofMillis(-1));
+    }
+
+    @Test
+    public void testRefreshIfStale_reusesNewFreshResultAcrossNetworks() {
+        NtpTrustedTime ntpTrustedTime = spy(NtpTrustedTime.class);
+        Network firstNetwork = mock(Network.class);
+        Network secondNetwork = mock(Network.class);
+        TimeResult newResult = mock(TimeResult.class);
+        when(newResult.getAgeMillis()).thenReturn(99L);
+        when(ntpTrustedTime.isNetworkConnected(firstNetwork)).thenReturn(true);
+        ntpTrustedTime.setServerConfigForTests(
+                new NtpTrustedTime.NtpConfig(VALID_SERVER_URIS, VALID_TIMEOUT));
+        when(ntpTrustedTime.queryNtpServer(firstNetwork, VALID_SERVER_URIS.get(0), VALID_TIMEOUT))
+                .thenReturn(NtpTrustedTime.NtpQueryResult.success(newResult));
+
+        assertEquals(RefreshStatus.REFRESHED,
+                ntpTrustedTime.refreshIfStale(firstNetwork, null, 100));
+        assertEquals(RefreshStatus.REUSED_FRESH_RESULT,
+                ntpTrustedTime.refreshIfStale(secondNetwork, null, 100));
+        assertEquals(RefreshStatus.REUSED_FRESH_RESULT, ntpTrustedTime.refreshIfStale(null, 100));
+        assertEquals(newResult, ntpTrustedTime.getCachedTimeResult());
+        verify(ntpTrustedTime, never()).isNetworkConnected(secondNetwork);
+        verify(ntpTrustedTime, never()).getDefaultNetwork();
+    }
+
+    @Test
+    public void testRefreshIfStale_newResultAtAgeLimitStillQueries() {
+        NtpTrustedTime ntpTrustedTime = spy(NtpTrustedTime.class);
+        Network network = mock(Network.class);
+        TimeResult newButStaleResult = mock(TimeResult.class);
+        when(newButStaleResult.getAgeMillis()).thenReturn(100L);
+        ntpTrustedTime.setCachedTimeResult(newButStaleResult);
+        when(ntpTrustedTime.getDefaultNetwork()).thenReturn(network);
+        when(ntpTrustedTime.isNetworkConnected(network)).thenReturn(false);
+
+        assertEquals(RefreshStatus.FAILED, ntpTrustedTime.refreshIfStale(null, 100));
+        verify(ntpTrustedTime).isNetworkConnected(network);
+        assertEquals(newButStaleResult, ntpTrustedTime.getCachedTimeResult());
+    }
+
+    @Test
+    public void testRefreshIfStale_failedQueryLeavesNextCallerFreeToRetry() {
+        NtpTrustedTime ntpTrustedTime = spy(NtpTrustedTime.class);
+        Network network = mock(Network.class);
+        TimeResult staleResult = mock(TimeResult.class);
+        TimeResult freshResult = mock(TimeResult.class);
+        ntpTrustedTime.setCachedTimeResult(staleResult);
+        when(ntpTrustedTime.isNetworkConnected(network)).thenReturn(true);
+        ntpTrustedTime.setServerConfigForTests(
+                new NtpTrustedTime.NtpConfig(VALID_SERVER_URIS, VALID_TIMEOUT));
+        when(ntpTrustedTime.queryNtpServer(network, VALID_SERVER_URIS.get(0), VALID_TIMEOUT))
+                .thenReturn(NtpTrustedTime.NtpQueryResult.failure("timeout"),
+                        NtpTrustedTime.NtpQueryResult.success(freshResult));
+
+        assertEquals(RefreshStatus.FAILED,
+                ntpTrustedTime.refreshIfStale(network, staleResult, 100));
+        assertEquals(staleResult, ntpTrustedTime.getCachedTimeResult());
+        assertTrue(ntpTrustedTime.getLastFailureReason().contains("timeout"));
+        assertEquals(RefreshStatus.REFRESHED,
+                ntpTrustedTime.refreshIfStale(network, staleResult, 100));
+        assertEquals(freshResult, ntpTrustedTime.getCachedTimeResult());
     }
 
     @Test

@@ -40,6 +40,7 @@ import android.util.IndentingPrintWriter;
 import android.util.LocalLog;
 import android.util.Log;
 import android.util.NtpTrustedTime;
+import android.util.NtpTrustedTime.RefreshStatus;
 import android.util.NtpTrustedTime.TimeResult;
 
 import com.android.internal.annotations.GuardedBy;
@@ -514,14 +515,22 @@ public class NetworkTimeUpdateService extends Binder {
                                 && isRefreshAllowed(currentElapsedRealtimeMillis);
             }
 
-            boolean refreshSuccessful = false;
+            RefreshStatus refreshStatus = null;
             String refreshFailureReason = null;
             if (shouldAttemptRefresh) {
+                long refreshAttemptElapsedRealtimeMillis = mElapsedRealtimeMillisSupplier.get();
                 // This is a blocking call. Deliberately invoked without holding the "this" monitor
                 // to avoid blocking other logic that wants to use the "this" monitor, e.g. dump().
-                RefreshResult refreshResult = tryRefresh(network);
-                refreshSuccessful = refreshResult.isSuccessful;
-                refreshFailureReason = refreshResult.failureReason;
+                refreshStatus = mNtpTrustedTime.refreshIfStale(
+                        network, initialTimeResult, mNormalPollingIntervalMillis);
+                if (refreshStatus != RefreshStatus.REUSED_FRESH_RESULT) {
+                    // Automatic polls run on the service's handler. Keep the start time for a
+                    // real attempt, without applying the retry floor to a reused cache result.
+                    recordRefreshAttempt(refreshAttemptElapsedRealtimeMillis);
+                }
+                if (refreshStatus == RefreshStatus.FAILED) {
+                    refreshFailureReason = mNtpTrustedTime.getLastFailureReason();
+                }
             }
 
             synchronized (this) {
@@ -541,6 +550,8 @@ public class NetworkTimeUpdateService extends Binder {
                 long latestTimeResultAgeMillis =
                         calculateTimeResultAgeMillis(
                                 latestTimeResult, currentElapsedRealtimeMillis);
+                boolean lostReusedResult = refreshStatus == RefreshStatus.REUSED_FRESH_RESULT
+                        && latestTimeResultAgeMillis >= mNormalPollingIntervalMillis;
 
                 // Step 2: Set mTryAgainCounter.
                 //   + == 0: The last attempt was successful OR the latest time result is acceptable
@@ -549,7 +560,7 @@ public class NetworkTimeUpdateService extends Binder {
                 //   + > 0: The last refresh attempt was unsuccessful. Some number of retries are
                 //          allowed using the short interval depending on mTryAgainTimesMax.
                 if (shouldAttemptRefresh) {
-                    if (refreshSuccessful) {
+                    if (refreshStatus != RefreshStatus.FAILED) {
                         mTryAgainCounter = 0;
                     } else {
                         if (mTryAgainTimesMax < 0) {
@@ -587,7 +598,7 @@ public class NetworkTimeUpdateService extends Binder {
                 // Determine which refresh attempt delay to use by using the current value of
                 // mTryAgainCounter.
                 long refreshAttemptDelayMillis =
-                        mTryAgainCounter > 0
+                        mTryAgainCounter > 0 || lostReusedResult
                                 ? mShortPollingIntervalMillis
                                 : mNormalPollingIntervalMillis;
 
@@ -596,7 +607,11 @@ public class NetworkTimeUpdateService extends Binder {
                 // acts correctly / safely, i.e. won't schedule actions for immediate execution or
                 // in the past.
                 long nextRefreshElapsedRealtimeMillis;
-                if (latestTimeResultAgeMillis < refreshAttemptDelayMillis) {
+                if (lostReusedResult) {
+                    // Try again soon if the reused result was cleared or aged out before this read.
+                    nextRefreshElapsedRealtimeMillis =
+                            currentElapsedRealtimeMillis + refreshAttemptDelayMillis;
+                } else if (latestTimeResultAgeMillis < refreshAttemptDelayMillis) {
                     // The latestTimeResultAgeMillis and refreshAttemptDelayMillis indicate a
                     // refresh attempt is not yet due.  This branch uses the elapsed realtime of the
                     // latest time result to calculate when the latest time result will become too
@@ -638,10 +653,8 @@ public class NetworkTimeUpdateService extends Binder {
                     nextRefreshElapsedRealtimeMillis =
                             mLastRefreshAttemptElapsedRealtimeMillis + refreshAttemptDelayMillis;
                 } else {
-                    // This branch should never execute: mLastRefreshAttemptElapsedRealtimeMillis
-                    // should always be non-null because a refresh should always be attempted at
-                    // least once above. Regardelss, the calculation below should result in safe
-                    // scheduling behavior.
+                    // This is unexpected because a refresh should already have been attempted.
+                    // Use a safe fallback based on the current time.
                     String logMsg =
                             "mLastRefreshAttemptElapsedRealtimeMillis unexpectedly missing."
                                     + " Scheduling using currentElapsedRealtimeMillis";
@@ -674,8 +687,10 @@ public class NetworkTimeUpdateService extends Binder {
                                 + initialTimeResult
                                 + ", shouldAttemptRefresh="
                                 + shouldAttemptRefresh
-                                + ", refreshSuccessful="
-                                + refreshSuccessful
+                                + ", refreshStatus="
+                                + refreshStatus
+                                + ", lostReusedResult="
+                                + lostReusedResult
                                 + ", refreshFailureReason="
                                 + refreshFailureReason
                                 + ", currentElapsedRealtimeMillis="
@@ -723,15 +738,20 @@ public class NetworkTimeUpdateService extends Binder {
          * NtpTrustedTime#getCachedTimeResult()}.
          */
         private RefreshResult tryRefresh(@NonNull Network network) {
-            long currentElapsedRealtimeMillis = mElapsedRealtimeMillisSupplier.get();
-            synchronized (this) {
-                mLastRefreshAttemptElapsedRealtimeMillis = currentElapsedRealtimeMillis;
-            }
+            recordRefreshAttempt(mElapsedRealtimeMillisSupplier.get());
             boolean success = mNtpTrustedTime.forceRefresh(network);
             if (success) {
                 return RefreshResult.success();
             } else {
                 return RefreshResult.failure(mNtpTrustedTime.getLastFailureReason());
+            }
+        }
+
+        private synchronized void recordRefreshAttempt(long elapsedRealtimeMillis) {
+            // A forced refresh on another thread may have already recorded a later attempt.
+            if (mLastRefreshAttemptElapsedRealtimeMillis == null
+                    || mLastRefreshAttemptElapsedRealtimeMillis < elapsedRealtimeMillis) {
+                mLastRefreshAttemptElapsedRealtimeMillis = elapsedRealtimeMillis;
             }
         }
 

@@ -28,6 +28,7 @@ import android.util.IndentingPrintWriter;
 import android.util.LocalLog;
 import android.util.Log;
 import android.util.NtpTrustedTime;
+import android.util.NtpTrustedTime.RefreshStatus;
 
 import com.android.internal.annotations.GuardedBy;
 import com.android.internal.annotations.VisibleForTesting;
@@ -172,21 +173,22 @@ class NtpNetworkTimeHelper extends NetworkTimeHelper {
         new Thread(this::blockingGetNtpTimeAndInject).start();
     }
 
-    /** {@link NtpTrustedTime#forceRefresh} is a blocking network operation. */
+    /** Obtains and injects fresh NTP time. May block on a network operation. */
     private void blockingGetNtpTimeAndInject() {
         long debugId = SystemClock.elapsedRealtime();
         long delayMillis;
 
-        // force refresh NTP cache when outdated
-        boolean refreshSuccess = true;
+        // Refresh the NTP cache when outdated.
+        RefreshStatus refreshStatus = null;
         NtpTrustedTime.TimeResult ntpResult = mNtpTime.getCachedTimeResult();
         if (ntpResult == null || ntpResult.getAgeMillis() >= NTP_INTERVAL) {
             // Blocking network operation.
-            refreshSuccess = mNtpTime.forceRefresh();
+            refreshStatus = mNtpTime.refreshIfStale(ntpResult, NTP_INTERVAL);
         }
 
         synchronized (this) {
             mInjectNtpTimeState = STATE_IDLE;
+            boolean refreshSuccess = refreshStatus != RefreshStatus.FAILED;
 
             // only update when NTP time is fresh
             // If refreshSuccess is false, cacheAge does not drop down.
@@ -197,6 +199,10 @@ class NtpNetworkTimeHelper extends NetworkTimeHelper {
                 delayMillis = NTP_INTERVAL;
                 mNtpBackOff.reset();
             } else {
+                if (refreshStatus == RefreshStatus.REUSED_FRESH_RESULT) {
+                    // The shared result became unavailable before we could inject it.
+                    refreshSuccess = false;
+                }
                 logWarn("maybeInjectCachedNtpTime() returned false");
                 delayMillis = mNtpBackOff.nextBackoffMillis();
             }

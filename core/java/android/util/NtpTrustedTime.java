@@ -58,6 +58,14 @@ import java.util.Objects;
 @Hide
 public abstract class NtpTrustedTime implements TrustedTime {
 
+    /** Outcome of a stale-cache refresh. */
+    @Hide
+    public enum RefreshStatus {
+        REFRESHED,
+        REUSED_FRESH_RESULT,
+        FAILED
+    }
+
     /**
      * The result of an NTP query. Can be a success or a failure.
      */
@@ -333,6 +341,46 @@ public abstract class NtpTrustedTime implements TrustedTime {
         synchronized (mRefreshLock) {
             // Prevent concurrent refreshes.
             return forceRefreshLocked(network);
+        }
+    }
+
+    /**
+     * Refreshes a previously observed stale or empty cache using the default network. A fresh
+     * result published since the caller checked the cache can satisfy the request.
+     *
+     * @hide
+     */
+    public RefreshStatus refreshIfStale(@Nullable TimeResult observedTimeResult, long maxAgeMillis) {
+        return refreshIfStaleInternal(null, observedTimeResult, maxAgeMillis);
+    }
+
+    /**
+     * Refreshes a previously observed stale or empty cache using the specified network. A fresh
+     * result published since the caller checked the cache can satisfy the request, regardless of
+     * the network used to obtain it.
+     *
+     * @hide
+     */
+    public RefreshStatus refreshIfStale(@NonNull Network network,
+            @Nullable TimeResult observedTimeResult, long maxAgeMillis) {
+        return refreshIfStaleInternal(
+                Objects.requireNonNull(network), observedTimeResult, maxAgeMillis);
+    }
+
+    private RefreshStatus refreshIfStaleInternal(@Nullable Network network,
+            @Nullable TimeResult observedTimeResult, long maxAgeMillis) {
+        synchronized (mRefreshLock) {
+            TimeResult latestTimeResult = mTimeResult;
+            // Only a different, sufficiently fresh result can satisfy the waiting caller.
+            // A failed refresh leaves the previous result in place.
+            if (latestTimeResult != null && latestTimeResult != observedTimeResult
+                    && latestTimeResult.getAgeMillis() < maxAgeMillis) {
+                return RefreshStatus.REUSED_FRESH_RESULT;
+            }
+
+            Network refreshNetwork = network == null ? getDefaultNetwork() : network;
+            return refreshNetwork != null && forceRefreshLocked(refreshNetwork)
+                    ? RefreshStatus.REFRESHED : RefreshStatus.FAILED;
         }
     }
 

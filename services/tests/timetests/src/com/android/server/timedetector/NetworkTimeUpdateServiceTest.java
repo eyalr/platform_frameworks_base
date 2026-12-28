@@ -17,6 +17,7 @@
 package com.android.server.timedetector;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
@@ -28,6 +29,7 @@ import static org.mockito.Mockito.when;
 import android.app.time.UnixEpochTime;
 import android.net.Network;
 import android.util.NtpTrustedTime;
+import android.util.NtpTrustedTime.RefreshStatus;
 
 import androidx.test.runner.AndroidJUnit4;
 
@@ -85,6 +87,54 @@ public class NetworkTimeUpdateServiceTest {
     }
 
     @Test
+    public void engineImpl_refreshAndRescheduleIfRequired_reuseDoesNotDelayNextPoll() {
+        long now = ARBITRARY_ELAPSED_REALTIME_MILLIS;
+        int pollingIntervalMillis = 10000;
+        mFakeElapsedRealtimeClock.setElapsedRealtimeMillis(now);
+        NetworkTimeUpdateService.Engine engine = new NetworkTimeUpdateService.EngineImpl(
+                mFakeElapsedRealtimeClock, pollingIntervalMillis, pollingIntervalMillis,
+                /*tryAgainTimesMax=*/0, mMockNtpTrustedTime);
+        NtpTrustedTime.TimeResult reusedResult = createNtpTimeResult(now - 1);
+        when(mMockNtpTrustedTime.getCachedTimeResult()).thenReturn(null, reusedResult);
+        when(mMockNtpTrustedTime.refreshIfStale(mDummyNetwork, null, pollingIntervalMillis))
+                .thenReturn(RefreshStatus.REUSED_FRESH_RESULT);
+
+        RefreshCallbacks firstCallbacks = mock(RefreshCallbacks.class);
+        engine.refreshAndRescheduleIfRequired(mDummyNetwork, "Test: reuse", firstCallbacks);
+        long nextPoll = now - 1 + pollingIntervalMillis;
+        verify(firstCallbacks).submitSuggestion(createExpectedSuggestion(reusedResult));
+        verify(firstCallbacks).scheduleNextRefresh(nextPoll);
+
+        mFakeElapsedRealtimeClock.setElapsedRealtimeMillis(nextPoll);
+        NtpTrustedTime.TimeResult refreshedResult = createNtpTimeResult(nextPoll);
+        when(mMockNtpTrustedTime.getCachedTimeResult()).thenReturn(reusedResult, refreshedResult);
+        when(mMockNtpTrustedTime.refreshIfStale(mDummyNetwork, reusedResult, pollingIntervalMillis))
+                .thenReturn(RefreshStatus.REFRESHED);
+        RefreshCallbacks secondCallbacks = mock(RefreshCallbacks.class);
+        engine.refreshAndRescheduleIfRequired(mDummyNetwork, "Test: at deadline", secondCallbacks);
+        verify(mMockNtpTrustedTime).refreshIfStale(mDummyNetwork, reusedResult, pollingIntervalMillis);
+        verify(secondCallbacks).submitSuggestion(createExpectedSuggestion(refreshedResult));
+        verify(secondCallbacks).scheduleNextRefresh(nextPoll + pollingIntervalMillis);
+    }
+
+    @Test
+    public void engineImpl_refreshAndRescheduleIfRequired_reusedResultClearedBeforeRead() {
+        long now = ARBITRARY_ELAPSED_REALTIME_MILLIS;
+        int pollingIntervalMillis = 10000;
+        mFakeElapsedRealtimeClock.setElapsedRealtimeMillis(now);
+        NetworkTimeUpdateService.Engine engine = new NetworkTimeUpdateService.EngineImpl(
+                mFakeElapsedRealtimeClock, pollingIntervalMillis, /*shortPollingIntervalMillis=*/1,
+                /*tryAgainTimesMax=*/3, mMockNtpTrustedTime);
+        when(mMockNtpTrustedTime.refreshIfStale(mDummyNetwork, null, pollingIntervalMillis))
+                .thenReturn(RefreshStatus.REUSED_FRESH_RESULT);
+
+        RefreshCallbacks callbacks = mock(RefreshCallbacks.class);
+        engine.refreshAndRescheduleIfRequired(mDummyNetwork, "Test: cleared cache", callbacks);
+        verify(callbacks, never()).submitSuggestion(any());
+        verify(callbacks).scheduleNextRefresh(now + 1);
+    }
+
+    @Test
     public void engineImpl_refreshAndRescheduleIfRequired_success() {
         mFakeElapsedRealtimeClock.setElapsedRealtimeMillis(ARBITRARY_ELAPSED_REALTIME_MILLIS);
 
@@ -104,7 +154,9 @@ public class NetworkTimeUpdateServiceTest {
         NtpTrustedTime.TimeResult timeResult =
                 createNtpTimeResult(mFakeElapsedRealtimeClock.getElapsedRealtimeMillis());
         when(mMockNtpTrustedTime.getCachedTimeResult()).thenReturn(null, timeResult);
-        when(mMockNtpTrustedTime.forceRefresh(mDummyNetwork)).thenReturn(true);
+        when(mMockNtpTrustedTime.refreshIfStale(
+                mDummyNetwork, null, normalPollingIntervalMillis))
+                .thenReturn(RefreshStatus.REFRESHED);
 
         // Simulate the passage of time for realism.
         mFakeElapsedRealtimeClock.incrementMillis(5000);
@@ -114,7 +166,8 @@ public class NetworkTimeUpdateServiceTest {
         engine.refreshAndRescheduleIfRequired(mDummyNetwork, "Test", mockCallback);
 
         // Expect the refresh attempt to have been made.
-        verify(mMockNtpTrustedTime).forceRefresh(mDummyNetwork);
+        verify(mMockNtpTrustedTime)
+                .refreshIfStale(mDummyNetwork, null, normalPollingIntervalMillis);
 
         // Check everything happened that was supposed to.
         NetworkTimeSuggestion expectedSuggestion = createExpectedSuggestion(timeResult);
@@ -145,7 +198,9 @@ public class NetworkTimeUpdateServiceTest {
 
             // Simulated NTP client behavior: No cached time value available and failure to refresh.
             when(mMockNtpTrustedTime.getCachedTimeResult()).thenReturn(null);
-            when(mMockNtpTrustedTime.forceRefresh(mDummyNetwork)).thenReturn(false);
+            when(mMockNtpTrustedTime.refreshIfStale(
+                    mDummyNetwork, null, normalPollingIntervalMillis))
+                    .thenReturn(RefreshStatus.FAILED);
 
             RefreshCallbacks mockCallback = mock(RefreshCallbacks.class);
 
@@ -153,7 +208,8 @@ public class NetworkTimeUpdateServiceTest {
             engine.refreshAndRescheduleIfRequired(mDummyNetwork, "Test", mockCallback);
 
             // Expect a refresh attempt each time: there's no currently cached result.
-            verify(mMockNtpTrustedTime).forceRefresh(mDummyNetwork);
+            verify(mMockNtpTrustedTime)
+                    .refreshIfStale(mDummyNetwork, null, normalPollingIntervalMillis);
 
             // Check everything happened that was supposed to.
             verify(mockCallback, never()).submitSuggestion(any());
@@ -195,7 +251,9 @@ public class NetworkTimeUpdateServiceTest {
             // Simulated NTP client behavior: No cached time value available initially, with a
             // successful refresh.
             when(mMockNtpTrustedTime.getCachedTimeResult()).thenReturn(null, timeResult);
-            when(mMockNtpTrustedTime.forceRefresh(mDummyNetwork)).thenReturn(true);
+            when(mMockNtpTrustedTime.refreshIfStale(
+                    mDummyNetwork, null, normalPollingIntervalMillis))
+                    .thenReturn(RefreshStatus.REFRESHED);
 
             // Simulate the passage of time for realism.
             mFakeElapsedRealtimeClock.incrementMillis(5000);
@@ -207,7 +265,8 @@ public class NetworkTimeUpdateServiceTest {
 
             // Expect the refresh attempt to have been made: there is no cached network time
             // initially.
-            verify(mMockNtpTrustedTime).forceRefresh(mDummyNetwork);
+            verify(mMockNtpTrustedTime)
+                    .refreshIfStale(mDummyNetwork, null, normalPollingIntervalMillis);
 
             verify(mockCallback, times(1)).submitSuggestion(expectedSuggestion);
             long expectedDelayMillis = normalPollingIntervalMillis;
@@ -226,7 +285,9 @@ public class NetworkTimeUpdateServiceTest {
             // Simulated NTP client behavior: (Too old) cached time value available, unsuccessful
             // refresh.
             when(mMockNtpTrustedTime.getCachedTimeResult()).thenReturn(timeResult);
-            when(mMockNtpTrustedTime.forceRefresh(mDummyNetwork)).thenReturn(false);
+            when(mMockNtpTrustedTime.refreshIfStale(
+                    mDummyNetwork, timeResult, normalPollingIntervalMillis))
+                    .thenReturn(RefreshStatus.FAILED);
 
             RefreshCallbacks mockCallback = mock(RefreshCallbacks.class);
 
@@ -234,7 +295,8 @@ public class NetworkTimeUpdateServiceTest {
             engine.refreshAndRescheduleIfRequired(mDummyNetwork, "Test", mockCallback);
 
             // Expect a refresh attempt each time as the cached network time is too old.
-            verify(mMockNtpTrustedTime).forceRefresh(mDummyNetwork);
+            verify(mMockNtpTrustedTime)
+                    .refreshIfStale(mDummyNetwork, timeResult, normalPollingIntervalMillis);
 
             // No valid time, no suggestion.
             verify(mockCallback, never()).submitSuggestion(any());
@@ -281,7 +343,9 @@ public class NetworkTimeUpdateServiceTest {
             // Simulated NTP client behavior: No cached time value available initially, with a
             // successful refresh.
             when(mMockNtpTrustedTime.getCachedTimeResult()).thenReturn(null, timeResult);
-            when(mMockNtpTrustedTime.forceRefresh(mDummyNetwork)).thenReturn(true);
+            when(mMockNtpTrustedTime.refreshIfStale(
+                    mDummyNetwork, null, normalPollingIntervalMillis))
+                    .thenReturn(RefreshStatus.REFRESHED);
 
             // Simulate the passage of time for realism.
             mFakeElapsedRealtimeClock.incrementMillis(5000);
@@ -293,7 +357,8 @@ public class NetworkTimeUpdateServiceTest {
 
             // Expect the refresh attempt to have been made: there is no cached network time
             // initially.
-            verify(mMockNtpTrustedTime).forceRefresh(mDummyNetwork);
+            verify(mMockNtpTrustedTime)
+                    .refreshIfStale(mDummyNetwork, null, normalPollingIntervalMillis);
 
             verify(mockCallback, times(1)).submitSuggestion(expectedSuggestion);
             long expectedDelayMillis = normalPollingIntervalMillis;
@@ -312,7 +377,9 @@ public class NetworkTimeUpdateServiceTest {
             // Simulated NTP client behavior: (Too old) cached time value available, unsuccessful
             // refresh.
             when(mMockNtpTrustedTime.getCachedTimeResult()).thenReturn(timeResult);
-            when(mMockNtpTrustedTime.forceRefresh(mDummyNetwork)).thenReturn(false);
+            when(mMockNtpTrustedTime.refreshIfStale(
+                    mDummyNetwork, timeResult, normalPollingIntervalMillis))
+                    .thenReturn(RefreshStatus.FAILED);
 
             RefreshCallbacks mockCallback = mock(RefreshCallbacks.class);
 
@@ -320,7 +387,8 @@ public class NetworkTimeUpdateServiceTest {
             engine.refreshAndRescheduleIfRequired(mDummyNetwork, "Test", mockCallback);
 
             // Expect a refresh attempt each time as the cached network time is too old.
-            verify(mMockNtpTrustedTime).forceRefresh(mDummyNetwork);
+            verify(mMockNtpTrustedTime)
+                    .refreshIfStale(mDummyNetwork, timeResult, normalPollingIntervalMillis);
 
             // No valid time, no suggestion.
             verify(mockCallback, never()).submitSuggestion(any());
@@ -362,7 +430,9 @@ public class NetworkTimeUpdateServiceTest {
             // Simulated NTP client behavior: No cached time value available initially, with a
             // successful refresh.
             when(mMockNtpTrustedTime.getCachedTimeResult()).thenReturn(null, timeResult);
-            when(mMockNtpTrustedTime.forceRefresh(mDummyNetwork)).thenReturn(true);
+            when(mMockNtpTrustedTime.refreshIfStale(
+                    mDummyNetwork, null, normalPollingIntervalMillis))
+                    .thenReturn(RefreshStatus.REFRESHED);
 
             // Simulate the passage of time for realism.
             mFakeElapsedRealtimeClock.incrementMillis(5000);
@@ -374,7 +444,8 @@ public class NetworkTimeUpdateServiceTest {
 
             // Expect the refresh attempt to have been made: there is no cached network time
             // initially.
-            verify(mMockNtpTrustedTime).forceRefresh(mDummyNetwork);
+            verify(mMockNtpTrustedTime)
+                    .refreshIfStale(mDummyNetwork, null, normalPollingIntervalMillis);
 
             verify(mockCallback, times(1)).submitSuggestion(expectedSuggestion);
             long expectedDelayMillis = normalPollingIntervalMillis;
@@ -393,7 +464,9 @@ public class NetworkTimeUpdateServiceTest {
             // Simulated NTP client behavior: (Too old) cached time value available, unsuccessful
             // refresh.
             when(mMockNtpTrustedTime.getCachedTimeResult()).thenReturn(timeResult);
-            when(mMockNtpTrustedTime.forceRefresh(mDummyNetwork)).thenReturn(false);
+            when(mMockNtpTrustedTime.refreshIfStale(
+                    mDummyNetwork, timeResult, normalPollingIntervalMillis))
+                    .thenReturn(RefreshStatus.FAILED);
 
             RefreshCallbacks mockCallback = mock(RefreshCallbacks.class);
 
@@ -401,7 +474,8 @@ public class NetworkTimeUpdateServiceTest {
             engine.refreshAndRescheduleIfRequired(mDummyNetwork, "Test", mockCallback);
 
             // Expect a refresh attempt each time as the cached network time is too old.
-            verify(mMockNtpTrustedTime).forceRefresh(mDummyNetwork);
+            verify(mMockNtpTrustedTime)
+                    .refreshIfStale(mDummyNetwork, timeResult, normalPollingIntervalMillis);
 
             // No valid time, no suggestion.
             verify(mockCallback, never()).submitSuggestion(any());
@@ -442,7 +516,9 @@ public class NetworkTimeUpdateServiceTest {
             // Simulated NTP client behavior: No cached time value available initially, with a
             // successful refresh.
             when(mMockNtpTrustedTime.getCachedTimeResult()).thenReturn(null, timeResult1);
-            when(mMockNtpTrustedTime.forceRefresh(mDummyNetwork)).thenReturn(true);
+            when(mMockNtpTrustedTime.refreshIfStale(
+                    mDummyNetwork, null, normalPollingIntervalMillis))
+                    .thenReturn(RefreshStatus.REFRESHED);
 
             // Simulate the passage of time for realism.
             mFakeElapsedRealtimeClock.incrementMillis(5000);
@@ -454,7 +530,8 @@ public class NetworkTimeUpdateServiceTest {
 
             // Expect the refresh attempt to have been made: there is no cached network time
             // initially.
-            verify(mMockNtpTrustedTime).forceRefresh(mDummyNetwork);
+            verify(mMockNtpTrustedTime)
+                    .refreshIfStale(mDummyNetwork, null, normalPollingIntervalMillis);
 
             NetworkTimeSuggestion expectedSuggestion = createExpectedSuggestion(timeResult1);
             verify(mockCallback, times(1)).submitSuggestion(expectedSuggestion);
@@ -474,7 +551,9 @@ public class NetworkTimeUpdateServiceTest {
             // Simulated NTP client behavior: (Old) cached time value available initially, with an
             // unsuccessful refresh.
             when(mMockNtpTrustedTime.getCachedTimeResult()).thenReturn(timeResult1);
-            when(mMockNtpTrustedTime.forceRefresh(mDummyNetwork)).thenReturn(false);
+            when(mMockNtpTrustedTime.refreshIfStale(
+                    mDummyNetwork, timeResult1, normalPollingIntervalMillis))
+                    .thenReturn(RefreshStatus.FAILED);
 
             RefreshCallbacks mockCallback = mock(RefreshCallbacks.class);
 
@@ -482,7 +561,8 @@ public class NetworkTimeUpdateServiceTest {
             engine.refreshAndRescheduleIfRequired(mDummyNetwork, "Test", mockCallback);
 
             // Expect the refresh attempt to have been made: the timeResult is too old.
-            verify(mMockNtpTrustedTime).forceRefresh(mDummyNetwork);
+            verify(mMockNtpTrustedTime)
+                    .refreshIfStale(mDummyNetwork, timeResult1, normalPollingIntervalMillis);
 
             // No valid time, no suggestion.
             verify(mockCallback, never()).submitSuggestion(any());
@@ -506,7 +586,9 @@ public class NetworkTimeUpdateServiceTest {
             // Simulated NTP client behavior: (Old) cached time value available initially, with a
             // successful refresh and a new cached time value.
             when(mMockNtpTrustedTime.getCachedTimeResult()).thenReturn(timeResult1, timeResult2);
-            when(mMockNtpTrustedTime.forceRefresh(mDummyNetwork)).thenReturn(true);
+            when(mMockNtpTrustedTime.refreshIfStale(
+                    mDummyNetwork, timeResult1, normalPollingIntervalMillis))
+                    .thenReturn(RefreshStatus.REFRESHED);
 
             // Simulate the passage of time for realism.
             mFakeElapsedRealtimeClock.incrementMillis(5000);
@@ -517,7 +599,8 @@ public class NetworkTimeUpdateServiceTest {
             engine.refreshAndRescheduleIfRequired(mDummyNetwork, "Test", mockCallback);
 
             // Expect the refresh attempt to have been made: the timeResult is too old.
-            verify(mMockNtpTrustedTime).forceRefresh(mDummyNetwork);
+            verify(mMockNtpTrustedTime)
+                    .refreshIfStale(mDummyNetwork, timeResult1, normalPollingIntervalMillis);
 
             NetworkTimeSuggestion expectedSuggestion = createExpectedSuggestion(timeResult2);
             verify(mockCallback, times(1)).submitSuggestion(expectedSuggestion);
@@ -561,7 +644,7 @@ public class NetworkTimeUpdateServiceTest {
         engine.refreshAndRescheduleIfRequired(mDummyNetwork, "Test", mockCallback);
 
         // Expect no refresh attempt to have been made.
-        verify(mMockNtpTrustedTime, never()).forceRefresh(any());
+        verify(mMockNtpTrustedTime, never()).refreshIfStale(any(), any(), anyLong());
 
         // Suggestions must be made every time if the cached time value is not too old in case it
         // was refreshed by a different component.
@@ -600,14 +683,17 @@ public class NetworkTimeUpdateServiceTest {
                 createNtpTimeResult(mFakeElapsedRealtimeClock.getElapsedRealtimeMillis());
         when(mMockNtpTrustedTime.getCachedTimeResult()).thenReturn(timeResult);
         mFakeElapsedRealtimeClock.incrementMillis(normalPollingIntervalMillis);
-        when(mMockNtpTrustedTime.forceRefresh(mDummyNetwork)).thenReturn(false);
+        when(mMockNtpTrustedTime.refreshIfStale(
+                mDummyNetwork, timeResult, normalPollingIntervalMillis))
+                .thenReturn(RefreshStatus.FAILED);
 
         RefreshCallbacks mockCallback = mock(RefreshCallbacks.class);
         // Trigger the engine's logic.
         engine.refreshAndRescheduleIfRequired(mDummyNetwork, "Test", mockCallback);
 
         // Expect a refresh attempt to have been made.
-        verify(mMockNtpTrustedTime, times(1)).forceRefresh(mDummyNetwork);
+        verify(mMockNtpTrustedTime, times(1))
+                .refreshIfStale(mDummyNetwork, timeResult, normalPollingIntervalMillis);
 
         // Suggestions should not be made if the cached time value is too old.
         verify(mockCallback, never()).submitSuggestion(any());
@@ -649,14 +735,17 @@ public class NetworkTimeUpdateServiceTest {
             // Increment the clock, enough to consider the cached value too old.
             mFakeElapsedRealtimeClock.incrementMillis(normalPollingIntervalMillis);
             when(mMockNtpTrustedTime.getCachedTimeResult()).thenReturn(timeResult);
-            when(mMockNtpTrustedTime.forceRefresh(mDummyNetwork)).thenReturn(false);
+            when(mMockNtpTrustedTime.refreshIfStale(
+                    mDummyNetwork, timeResult, normalPollingIntervalMillis))
+                    .thenReturn(RefreshStatus.FAILED);
 
             RefreshCallbacks mockCallback = mock(RefreshCallbacks.class);
             // Trigger the engine's logic.
             engine.refreshAndRescheduleIfRequired(mDummyNetwork, "Test", mockCallback);
 
             // Expect a refresh attempt to have been made.
-            verify(mMockNtpTrustedTime, times(1)).forceRefresh(mDummyNetwork);
+            verify(mMockNtpTrustedTime, times(1))
+                    .refreshIfStale(mDummyNetwork, timeResult, normalPollingIntervalMillis);
             lastRefreshAttemptElapsedMillis = mFakeElapsedRealtimeClock.getElapsedRealtimeMillis();
 
             // Suggestions should not be made if the cached time value is too old.
@@ -689,7 +778,7 @@ public class NetworkTimeUpdateServiceTest {
             engine.refreshAndRescheduleIfRequired(mDummyNetwork, "Test", mockCallback);
 
             // Expect no refresh attempt to have been made: time elapsed isn't enough.
-            verify(mMockNtpTrustedTime, never()).forceRefresh(any());
+            verify(mMockNtpTrustedTime, never()).refreshIfStale(any(), any(), anyLong());
 
             // Suggestions should not be made if the cached time value is too old.
             verify(mockCallback, never()).submitSuggestion(any());
@@ -732,14 +821,17 @@ public class NetworkTimeUpdateServiceTest {
             mFakeElapsedRealtimeClock.incrementMillis(normalPollingIntervalMillis);
             timeResult1 = createNtpTimeResult(mFakeElapsedRealtimeClock.getElapsedRealtimeMillis());
             when(mMockNtpTrustedTime.getCachedTimeResult()).thenReturn(null, timeResult1);
-            when(mMockNtpTrustedTime.forceRefresh(mDummyNetwork)).thenReturn(true);
+            when(mMockNtpTrustedTime.refreshIfStale(
+                    mDummyNetwork, null, normalPollingIntervalMillis))
+                    .thenReturn(RefreshStatus.REFRESHED);
 
             RefreshCallbacks mockCallback = mock(RefreshCallbacks.class);
             // Trigger the engine's logic.
             engine.refreshAndRescheduleIfRequired(mDummyNetwork, "Test", mockCallback);
 
             // Expect a refresh attempt to have been made.
-            verify(mMockNtpTrustedTime, times(1)).forceRefresh(mDummyNetwork);
+            verify(mMockNtpTrustedTime, times(1))
+                    .refreshIfStale(mDummyNetwork, null, normalPollingIntervalMillis);
             lastRefreshAttemptElapsedMillis = mFakeElapsedRealtimeClock.getElapsedRealtimeMillis();
 
             NetworkTimeSuggestion expectedSuggestion = createExpectedSuggestion(timeResult1);
@@ -760,13 +852,16 @@ public class NetworkTimeUpdateServiceTest {
         {
             mFakeElapsedRealtimeClock.incrementMillis(normalPollingIntervalMillis);
             when(mMockNtpTrustedTime.getCachedTimeResult()).thenReturn(timeResult1);
-            when(mMockNtpTrustedTime.forceRefresh(mDummyNetwork)).thenReturn(false);
+            when(mMockNtpTrustedTime.refreshIfStale(
+                    mDummyNetwork, timeResult1, normalPollingIntervalMillis))
+                    .thenReturn(RefreshStatus.FAILED);
 
             RefreshCallbacks mockCallback = mock(RefreshCallbacks.class);
             // Trigger the engine's logic.
             engine.refreshAndRescheduleIfRequired(mDummyNetwork, "Test", mockCallback);
 
-            verify(mMockNtpTrustedTime, times(1)).forceRefresh(mDummyNetwork);
+            verify(mMockNtpTrustedTime, times(1))
+                    .refreshIfStale(mDummyNetwork, timeResult1, normalPollingIntervalMillis);
             lastRefreshAttemptElapsedMillis = mFakeElapsedRealtimeClock.getElapsedRealtimeMillis();
 
             // Suggestions should not be made if the cached time value is too old.
@@ -796,7 +891,7 @@ public class NetworkTimeUpdateServiceTest {
             // Trigger the engine's logic.
             engine.refreshAndRescheduleIfRequired(mDummyNetwork, "Test", mockCallback);
 
-            verify(mMockNtpTrustedTime, never()).forceRefresh(any());
+            verify(mMockNtpTrustedTime, never()).refreshIfStale(any(), any(), anyLong());
 
             NetworkTimeSuggestion expectedSuggestion = createExpectedSuggestion(timeResult2);
             verify(mockCallback, times(1)).submitSuggestion(expectedSuggestion);
