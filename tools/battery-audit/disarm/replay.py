@@ -18,12 +18,23 @@ def definition(source, signature, indent="    "):
     return match[0]
 
 
+def reschedule_methods(source):
+    methods = [definition(source, r"void rescheduleKernelAlarmsLocked\(\) \{")]
+    if "private void rescheduleKernelAlarmsLocked(boolean" in source:
+        methods.append(definition(source, r"private void rescheduleKernelAlarmsLocked\(boolean"))
+    return "\n".join(methods)
+
+
 def generate(source, native, root):
-    reschedule = definition(source, r"void rescheduleKernelAlarmsLocked\(\) \{")
+    reschedule = reschedule_methods(source)
     candidate = "hasUserWakeupByLocked" in reschedule
     java_helpers = (
         definition(source, r"private boolean hasUserWakeupByLocked\(") if candidate else ""
     )
+    if "private boolean isKernelAlarmAlreadySetLocked(" in source:
+        java_helpers += "\n" + definition(source, r"private boolean isKernelAlarmAlreadySetLocked\(")
+    if "private boolean shouldKeepNonWakeupAlarmLocked(" in source:
+        java_helpers += "\n" + definition(source, r"private boolean shouldKeepNonWakeupAlarmLocked\(")
     java_helpers += """
     private %s setLocked(int type, long millis) {
         %smInjector.emitSet(type, millis);
@@ -33,6 +44,11 @@ def generate(source, native, root):
     (root / "AlarmReplay.java").write_text(java.replace("@RESCHEDULE@", reschedule)
             .replace("@JAVA_HELPERS@", java_helpers))
 
+    (root / "timer_replay.cpp").write_text(native_replay(native,
+            HERE / "timer_replay.cpp.in"))
+
+
+def native_replay(native, template):
     declarations = native[native.index("class AlarmImpl"):native.index("AlarmImpl::~AlarmImpl")]
     methods = [
         definition(native, r"AlarmImpl::~AlarmImpl\(\)", indent=""),
@@ -40,14 +56,13 @@ def generate(source, native, root):
         definition(native, r"int AlarmImpl::waitForAlarm\(", indent=""),
     ]
     disarm_operation = 'check(false, "baseline received a disarm");'
-    if candidate:
+    if "int AlarmImpl::disarm(" in native:
         methods.append(definition(native, r"int AlarmImpl::disarm\(", indent=""))
         disarm_operation = (
             'check(alarm.disarm(type) == 0, "AlarmImpl::disarm"); ++disarms;'
         )
-    cpp = (HERE / "timer_replay.cpp.in").read_text()
-    (root / "timer_replay.cpp").write_text(cpp.replace("@NATIVE_METHODS@",
-            "\n".join([declarations, *methods])).replace("@DISARM_OPERATION@", disarm_operation))
+    return template.read_text().replace("@NATIVE_METHODS@",
+            "\n".join([declarations, *methods])).replace("@DISARM_OPERATION@", disarm_operation)
 
 
 EXPECTED = {

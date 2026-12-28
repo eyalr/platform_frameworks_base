@@ -8,6 +8,7 @@ public final class AlarmReplay {
         long wakeup;
 
         int size() { return first == 0 ? 0 : 1; }
+        boolean hasAlarmDueBy(long deadline) { return first != 0 && first <= deadline; }
         long getNextDeliveryTime() { return first; }
         long getNextWakeupDeliveryTime() { return wakeup; }
     }
@@ -56,6 +57,7 @@ public final class AlarmReplay {
     boolean mStartUserBeforeScheduledAlarms;
     long mNextWakeup, mNextWakeUpSetAt;
     long mNextNonWakeup, mNextNonWakeUpSetAt, mNextNonWakeupDeliveryTime;
+    boolean mNextNonWakeupForDeferredAlarms;
 
     @JAVA_HELPERS@
     @RESCHEDULE@

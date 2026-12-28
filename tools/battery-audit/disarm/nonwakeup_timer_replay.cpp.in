@@ -1,0 +1,122 @@
+#include <array>
+#include <cerrno>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <iostream>
+#include <string>
+#include <sys/epoll.h>
+#include <sys/timerfd.h>
+#include <unistd.h>
+
+static constexpr int ANDROID_ALARM_TIME_CHANGE_MASK = 1 << 16;
+static constexpr size_t ANDROID_ALARM_TYPE_COUNT = 5;
+static constexpr size_t N_ANDROID_TIMERFDS = ANDROID_ALARM_TYPE_COUNT + 1;
+using TimerFds = std::array<int, N_ANDROID_TIMERFDS>;
+
+@NATIVE_METHODS@
+
+static constexpr int WAKEUP = 2;
+static constexpr int NON_WAKEUP = 3;
+
+static void check(bool ok, const char* message) {
+    if (!ok) {
+        std::cerr << message << '\n';
+        std::exit(1);
+    }
+}
+
+static int readInt() {
+    int value;
+    check(static_cast<bool>(std::cin >> value), "read integer");
+    return value;
+}
+
+int main() {
+    for (std::string op, name; std::cin >> op >> name;) {
+        check(op == "CASE", "expected case");
+        int epollFd = epoll_create1(EPOLL_CLOEXEC);
+        check(epollFd >= 0, "epoll_create1");
+        TimerFds fds;
+        for (size_t i = 0; i < fds.size(); ++i) {
+            fds[i] = timerfd_create(CLOCK_BOOTTIME, TFD_NONBLOCK | TFD_CLOEXEC);
+            check(fds[i] >= 0, "timerfd_create");
+            epoll_event event = {};
+            event.events = EPOLLIN;
+            event.data.u32 = i;
+            check(epoll_ctl(epollFd, EPOLL_CTL_ADD, fds[i], &event) == 0, "epoll_ctl");
+        }
+        AlarmImpl alarm(fds, epollFd);
+        std::array<int, N_ANDROID_TIMERFDS> deadlines;
+        deadlines.fill(-1);
+        std::array<int, N_ANDROID_TIMERFDS> sets{};
+        std::array<int, N_ANDROID_TIMERFDS> readiness{};
+        int disarms = 0, failedSets = 0, failures = 0, emptyEvaluations = 0, deliveries = 0;
+        int fallbackPosts = 0;
+        while (std::cin >> op && op != "END") {
+            int value = readInt();
+            if (op == "S") {
+                const auto type = value;
+                const int deadline = readInt();
+                deadlines[type] = deadline;
+                timespec parkingDeadline;
+                check(clock_gettime(CLOCK_BOOTTIME, &parkingDeadline) == 0, "clock_gettime");
+                parkingDeadline.tv_sec += 3'600;
+                check(alarm.set(type, &parkingDeadline) == 0, "AlarmImpl::set");
+                ++sets[type];
+            } else if (op == "D") {
+                const auto type = value;
+                check(type == NON_WAKEUP, "unexpected wakeup disarm");
+                @DISARM_OPERATION@
+                deadlines[type] = -1;
+            } else if (op == "SFAIL") {
+                check(value == NON_WAKEUP, "unexpected wakeup set failure");
+                ++failedSets;
+            } else if (op == "DFAIL") {
+                check(value == NON_WAKEUP, "unexpected wakeup disarm failure");
+                ++failures;
+            } else if (op == "A") {
+                const int now = value;
+                const int expected = readInt();
+                for (int type : {WAKEUP, NON_WAKEUP}) {
+                    itimerspec spec;
+                    check(timerfd_gettime(fds[type], &spec) == 0, "timerfd_gettime");
+                    const bool armed = spec.it_value.tv_sec != 0 || spec.it_value.tv_nsec != 0;
+                    check(armed == (deadlines[type] >= 0), "native timer state diverged");
+                    if (armed && deadlines[type] <= now) {
+                        // Advance only armed timers whose synthetic deadline is due.
+                        timespec immediate{};
+                        check(alarm.set(type, &immediate) == 0, "make due timerfd ready");
+                        deadlines[type] = -1;
+                    }
+                }
+                epoll_event ready;
+                int observed = 0;
+                while (observed != expected) {
+                    check(epoll_wait(epollFd, &ready, 1, 1000) == 1, "timerfd readiness timed out");
+                    const int mask = alarm.waitForAlarm();
+                    check(mask > 0 && (mask & ~expected) == 0 && (mask & observed) == 0,
+                            "production waitForAlarm mask diverged");
+                    observed |= mask;
+                }
+                check(epoll_wait(epollFd, &ready, 1, 0) == 0, "unexpected timerfd readiness");
+                for (int type : {WAKEUP, NON_WAKEUP}) {
+                    readiness[type] += !!(observed & (1 << type));
+                }
+            } else if (op == "L") {
+                readInt();
+                ++deliveries;
+            } else if (op == "F") {
+                emptyEvaluations = value;
+            } else if (op == "H") {
+                ++fallbackPosts;
+            } else {
+                check(false, "unknown operation");
+            }
+        }
+        std::cout << name << ',' << sets[WAKEUP] << ',' << sets[NON_WAKEUP] << ',' << disarms
+                  << ',' << failedSets << ',' << failures << ',' << readiness[WAKEUP] << ','
+                  << readiness[NON_WAKEUP] << ',' << emptyEvaluations << ',' << deliveries << ','
+                  << fallbackPosts << '\n';
+    }
+}

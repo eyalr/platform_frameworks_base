@@ -46,6 +46,7 @@ public class AlarmManagerService {
     private final UserWakeupStore mUserWakeupStore = null;
     private Alarm mPendingIdleUntil, mNextWakeFromIdle;
     private long mNextWakeup, mNextNonWakeup, mNextWakeUpSetAt, mNextNonWakeUpSetAt;
+    private boolean mNextNonWakeupForDeferredAlarms;
     private long mNextNonWakeupDeliveryTime;
     private boolean mNextAlarmClockMayChange, nonWakeupEvent;
     private long now = START, wakeTimer, nonWakeTimer;
@@ -73,7 +74,11 @@ public class AlarmManagerService {
         long getElapsedRealtimeMillis() { return now; }
         boolean isAlarmDriverPresent() { return true; }
         boolean disarmAlarm(int type) {
-            wakeTimer = 0;
+            if (type == ELAPSED_REALTIME_WAKEUP) {
+                wakeTimer = 0;
+            } else {
+                nonWakeTimer = 0;
+            }
             return true;
         }
     }

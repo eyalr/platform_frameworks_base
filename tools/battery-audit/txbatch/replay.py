@@ -138,6 +138,9 @@ STUBS = {
             void setAlarmClockRemovalListener(Runnable listener);
             Alarm getNextWakeFromIdleAlarm();
             int size();
+            default boolean hasAlarmDueBy(long elapsedDeadline) {
+                return getCount(alarm -> alarm.getWhenElapsed() <= elapsedDeadline) > 0;
+            }
             long getNextWakeupDeliveryTime();
             long getNextDeliveryTime();
             ArrayList<Alarm> removePendingAlarms(long now);
