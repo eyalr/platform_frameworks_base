@@ -39,6 +39,7 @@ import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
@@ -54,8 +55,10 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import android.app.ActivityManagerInternal;
+import android.app.AlarmManager;
 import android.app.AppOpsManager;
 import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.Intent;
@@ -143,6 +146,7 @@ public class AudioServiceTest {
     @Spy private NoOpSystemServerAdapter mSpySystemServer;
     @Mock private AudioStatsLogAdapter mAudioStats;
     @Mock private NotificationManager mMockNotificationManager;
+    @Mock private AlarmManager mMockAlarmManager;
     @Mock private AppOpsManager mMockAppOpsManager;
     @Mock private AudioPolicyFacade mMockAudioPolicy;
     @Mock private PermissionEnforcer mMockPermissionEnforcer;
@@ -166,6 +170,7 @@ public class AudioServiceTest {
                 any(Intent.class), any(UserHandle.class), any(), any());
         doReturn(mMockNotificationManager).when(mContext).getSystemService(
                 Context.NOTIFICATION_SERVICE);
+        doReturn(mMockAlarmManager).when(mContext).getSystemService(Context.ALARM_SERVICE);
         when(mMockNotificationManager.isNotificationPolicyAccessGrantedForPackage(
                 anyString())).thenReturn(true);
         doNothing().when(mContext).enforceCallingOrSelfPermission(
@@ -196,6 +201,18 @@ public class AudioServiceTest {
                 mMockPermissionProvider, r -> r.run());
         mTestLooper.dispatchAll();
         mAudioService = spy(realAudioService);
+    }
+
+    @Test
+    public void testSafeDeviceCheckBeforeLegacyConfigurationDoesNotWakeDevice() {
+        mAudioService.checkMusicActive(AudioSystem.DEVICE_OUT_WIRED_HEADPHONE, TAG);
+
+        ArgumentCaptor<PendingIntent> alarmIntent = ArgumentCaptor.forClass(PendingIntent.class);
+        verify(mMockAlarmManager).setExactAndAllowWhileIdle(eq(AlarmManager.ELAPSED_REALTIME),
+                anyLong(), alarmIntent.capture());
+        verify(mMockAlarmManager, never()).setExactAndAllowWhileIdle(
+                eq(AlarmManager.ELAPSED_REALTIME_WAKEUP), anyLong(), any(PendingIntent.class));
+        alarmIntent.getValue().cancel();
     }
 
     private void setupLocalServices() {

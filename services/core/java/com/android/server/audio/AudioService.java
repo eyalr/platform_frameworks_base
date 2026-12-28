@@ -108,6 +108,7 @@ import static com.android.media.audio.metrics.AudioAtomsLog.AUDIO_DISCOURAGED_AP
 import static com.android.media.audio.metrics.AudioAtomsLog.AUDIO_DISCOURAGED_API_USAGE_REPORTED__API_CATEGORY__AUDIO_API_SURROUND_FORMAT;
 import static com.android.media.flags.Flags.enableAudioInputDeviceRoutingAndVolumeControl;
 import static com.android.server.audio.SoundDoseHelper.ACTION_CHECK_MUSIC_ACTIVE;
+import static com.android.server.audio.SoundDoseHelper.EXTRA_MUSIC_ACTIVE_CHECK_GENERATION;
 import static com.android.server.utils.EventLogger.Event.ALOGE;
 import static com.android.server.utils.EventLogger.Event.ALOGI;
 import static com.android.server.utils.EventLogger.Event.ALOGW;
@@ -12950,7 +12951,8 @@ public class AudioService extends IAudioService.Stub
                 }
             } else if (action.equals(ACTION_CHECK_MUSIC_ACTIVE)) {
                 mSoundDoseHelper.onCheckMusicActive(ACTION_CHECK_MUSIC_ACTIVE,
-                        mAudioSystem.isStreamActive(AudioSystem.STREAM_MUSIC, 0));
+                        mAudioSystem.isStreamActive(AudioSystem.STREAM_MUSIC, 0),
+                        intent.getLongExtra(EXTRA_MUSIC_ACTIVE_CHECK_GENERATION, -1L));
             }
         }
     } // end class AudioServiceBroadcastReceiver

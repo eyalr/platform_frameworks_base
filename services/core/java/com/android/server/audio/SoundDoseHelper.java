@@ -85,6 +85,8 @@ public class SoundDoseHelper {
 
     /*package*/ static final String ACTION_CHECK_MUSIC_ACTIVE =
             "com.android.server.audio.action.CHECK_MUSIC_ACTIVE";
+    /*package*/ static final String EXTRA_MUSIC_ACTIVE_CHECK_GENERATION =
+            "com.android.server.audio.extra.MUSIC_ACTIVE_CHECK_GENERATION";
 
     /**
      * Property to force the index based safe volume warnings. Note that usually when the
@@ -197,7 +199,12 @@ public class SoundDoseHelper {
     // automatically. mMusicActiveMs is rounded to a multiple of MUSIC_ACTIVE_POLL_PERIOD_MS.
     private int mMusicActiveMs;
     private long mLastMusicActiveTimeMs = 0;
+    @GuardedBy("mSafeMediaVolumeStateLock")
     private PendingIntent mMusicActiveIntent = null;
+    @GuardedBy("mSafeMediaVolumeStateLock")
+    private long mMusicActiveCheckDeadlineMs;
+    @GuardedBy("mSafeMediaVolumeStateLock")
+    private long mMusicActiveCheckGeneration;
     private final AlarmManager mAlarmManager;
 
     @NonNull private final AudioService mAudioService;
@@ -705,26 +712,58 @@ public class SoundDoseHelper {
         }
     }
 
-    @SuppressWarnings("AndroidFrameworkRequiresPermission")
     /*package*/ void scheduleMusicActiveCheck() {
         synchronized (mSafeMediaVolumeStateLock) {
-            cancelMusicActiveCheck();
-            mMusicActiveIntent = PendingIntent.getBroadcast(mContext,
-                    REQUEST_CODE_CHECK_MUSIC_ACTIVE,
-                    new Intent(ACTION_CHECK_MUSIC_ACTIVE),
-                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-            mAlarmManager.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP,
-                    SystemClock.elapsedRealtime()
-                            + MUSIC_ACTIVE_POLL_PERIOD_MS, mMusicActiveIntent);
+            scheduleMusicActiveCheck_l(SystemClock.elapsedRealtime() + MUSIC_ACTIVE_POLL_PERIOD_MS);
         }
     }
 
-    /*package*/ void onCheckMusicActive(String caller, boolean isStreamActive) {
+    @GuardedBy("mSafeMediaVolumeStateLock")
+    @SuppressWarnings("AndroidFrameworkRequiresPermission")
+    private void scheduleMusicActiveCheck_l(long deadlineMs) {
+        cancelMusicActiveCheck();
+        mMusicActiveCheckGeneration++;
+        mMusicActiveIntent = musicActiveCheckIntent(PendingIntent.FLAG_CANCEL_CURRENT);
+        mMusicActiveCheckDeadlineMs = deadlineMs;
+        // A check outside legacy INACTIVE may become relevant if configuration changes.
+        // Keep its deadline, but let the device sleep until that state actually needs accounting.
+        final int alarmType = mSafeMediaVolumeState == SAFE_MEDIA_VOLUME_INACTIVE
+                ? AlarmManager.ELAPSED_REALTIME_WAKEUP : AlarmManager.ELAPSED_REALTIME;
+        mAlarmManager.setExactAndAllowWhileIdle(alarmType, deadlineMs, mMusicActiveIntent);
+    }
+
+    @GuardedBy("mSafeMediaVolumeStateLock")
+    private PendingIntent musicActiveCheckIntent(int flags) {
+        return PendingIntent.getBroadcast(mContext, REQUEST_CODE_CHECK_MUSIC_ACTIVE,
+                new Intent(ACTION_CHECK_MUSIC_ACTIVE).putExtra(EXTRA_MUSIC_ACTIVE_CHECK_GENERATION,
+                        mMusicActiveCheckGeneration),
+                PendingIntent.FLAG_ONE_SHOT | PendingIntent.FLAG_IMMUTABLE | flags);
+    }
+
+    @GuardedBy("mSafeMediaVolumeStateLock")
+    private void updatePendingMusicActiveCheck_l(int previousState) {
+        if ((previousState == SAFE_MEDIA_VOLUME_INACTIVE)
+                != (mSafeMediaVolumeState == SAFE_MEDIA_VOLUME_INACTIVE)
+                && mMusicActiveIntent != null
+                && mMusicActiveIntent.equals(musicActiveCheckIntent(PendingIntent.FLAG_NO_CREATE))) {
+            // A one-shot intent is no longer registered once sent, even while its broadcast
+            // still waits to run. Only change the wakeup behavior of a still-pending check.
+            scheduleMusicActiveCheck_l(mMusicActiveCheckDeadlineMs);
+        }
+    }
+
+    /*package*/ void onCheckMusicActive(String caller, boolean isStreamActive, long generation) {
         synchronized (mSafeMediaVolumeStateLock) {
+            // A broadcast already queued when its alarm was replaced must not affect the new one.
+            if (mMusicActiveIntent == null || generation != mMusicActiveCheckGeneration) {
+                return;
+            }
+            mMusicActiveIntent = null;
             if (mSafeMediaVolumeState == SAFE_MEDIA_VOLUME_INACTIVE) {
                 int device = mAudioService.getDeviceForStream(AudioSystem.STREAM_MUSIC);
                 if (safeDevicesContains(device) && isStreamActive) {
-                    scheduleMusicActiveCheck();
+                    final long nextCheckDeadlineMs =
+                            SystemClock.elapsedRealtime() + MUSIC_ACTIVE_POLL_PERIOD_MS;
                     final Pair<Integer, Boolean> volumePair = mAudioService.getVolumeForDevice(
                             AudioSystem.STREAM_MUSIC, device);
                     final int index = volumePair.second ? 0 : volumePair.first;
@@ -742,8 +781,8 @@ public class SoundDoseHelper {
                         }
                         saveMusicActiveMs();
                     }
+                    scheduleMusicActiveCheck_l(nextCheckDeadlineMs);
                 } else {
-                    cancelMusicActiveCheck();
                     mLastMusicActiveTimeMs = 0;
                 }
             }
@@ -1027,6 +1066,7 @@ public class SoundDoseHelper {
 
         // The persisted state is either "disabled" or "active": this is the state applied
         // next time we boot and cannot be "inactive"
+        final int previousState = mSafeMediaVolumeState;
         int persistedState;
         if (safeVolumeEnabled) {
             persistedState = SAFE_MEDIA_VOLUME_ACTIVE;
@@ -1047,6 +1087,7 @@ public class SoundDoseHelper {
             persistedState = SAFE_MEDIA_VOLUME_DISABLED;
             mSafeMediaVolumeState = SAFE_MEDIA_VOLUME_DISABLED;
         }
+        updatePendingMusicActiveCheck_l(previousState);
 
         mAudioHandler.sendMessage(
                 mAudioHandler.obtainMessage(MSG_PERSIST_SAFE_VOLUME_STATE,
