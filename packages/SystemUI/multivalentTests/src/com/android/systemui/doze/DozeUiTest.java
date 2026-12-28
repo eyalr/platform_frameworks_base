@@ -20,15 +20,20 @@ import static com.android.systemui.doze.DozeMachine.State.DOZE;
 import static com.android.systemui.doze.DozeMachine.State.DOZE_AOD;
 import static com.android.systemui.doze.DozeMachine.State.DOZE_AOD_PAUSED;
 import static com.android.systemui.doze.DozeMachine.State.DOZE_REQUEST_PULSE;
+import static com.android.systemui.doze.DozeMachine.State.DOZE_SUSPEND_TRIGGERS;
+import static com.android.systemui.doze.DozeMachine.State.FINISH;
 import static com.android.systemui.doze.DozeMachine.State.INITIALIZED;
 import static com.android.systemui.doze.DozeMachine.State.UNINITIALIZED;
 
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -72,7 +77,7 @@ public class DozeUiTest extends SysuiTestCase {
     @Mock
     private DozeLog mDozeLog;
     private WakeLockFake mWakeLock;
-    private Handler mHandler;
+    private TestableLooper mTestableLooper;
     private HandlerThread mHandlerThread;
     private DozeUi mDozeUi;
     private FakeExecutor mFakeExecutor;
@@ -82,24 +87,25 @@ public class DozeUiTest extends SysuiTestCase {
     @Before
     public void setUp() throws Exception {
         allowTestableLooperAsMainThread();
+        mTestableLooper = TestableLooper.get(this);
         MockitoAnnotations.initMocks(this);
         DejankUtils.setImmediate(true);
 
         mHandlerThread = new HandlerThread("DozeUiTest");
         mHandlerThread.start();
         mWakeLock = new WakeLockFake();
-        mHandler = mHandlerThread.getThreadHandler();
         mFakeExecutor = new FakeExecutor(new FakeSystemClock());
-        mDozeUi = new DozeUi(mContext, mAlarmManager, mWakeLock, mHost, mHandler,
-                mHandler, mDozeParameters, mFakeExecutor, mDozeLog);
+        Handler mainHandler = new Handler(mTestableLooper.getLooper());
+        mDozeUi = new DozeUi(mContext, mAlarmManager, mWakeLock, mHost, mainHandler,
+                mHandlerThread.getThreadHandler(), mDozeParameters, mFakeExecutor, mDozeLog);
         mDozeUi.setDozeMachine(mMachine);
     }
 
     @After
     public void tearDown() throws Exception {
         DejankUtils.setImmediate(false);
+        mDozeUi.destroy();
         mHandlerThread.quit();
-        mHandler = null;
         mHandlerThread = null;
     }
 
@@ -114,6 +120,64 @@ public class DozeUiTest extends SysuiTestCase {
         mDozeUi.transitionTo(DOZE_AOD_PAUSED, DOZE_AOD);
 
         verify(mAlarmManager).setExact(anyInt(), anyLong(), eq("doze_time_tick"), any(), any());
+    }
+
+    @Test
+    public void visibleAod_refreshesAfterDelayAndReleasesWakeLock() {
+        mDozeUi.transitionTo(DOZE, DOZE_AOD);
+        verify(mHost).dozeTimeTick();
+        assertTrue(mWakeLock.isHeld());
+
+        advanceMainLooper(500);
+
+        verify(mHost, times(2)).dozeTimeTick();
+        assertFalse(mWakeLock.isHeld());
+        mDozeUi.transitionTo(DOZE_AOD, FINISH);
+        assertFalse(mWakeLock.isHeld());
+    }
+
+    @Test
+    public void leavingVisibleAod_cancelsPendingRefreshAndReleasesWakeLock() {
+        for (DozeMachine.State hiddenState :
+                new DozeMachine.State[] {DOZE, DOZE_AOD_PAUSED, DOZE_SUSPEND_TRIGGERS, FINISH}) {
+            mDozeUi.transitionTo(DOZE, DOZE_AOD);
+            mDozeUi.transitionTo(DOZE_AOD, hiddenState);
+            assertFalse("Wake lock still held in " + hiddenState, mWakeLock.isHeld());
+
+            advanceMainLooper(500);
+            verify(mHost).dozeTimeTick();
+            clearInvocations(mHost);
+        }
+    }
+
+    @Test
+    public void reenteringAodAfterPause_refreshesWithNewDelay() {
+        mDozeUi.transitionTo(DOZE, DOZE_AOD);
+        advanceMainLooper(250);
+        mDozeUi.transitionTo(DOZE_AOD, DOZE_AOD_PAUSED);
+        assertFalse(mWakeLock.isHeld());
+
+        mDozeUi.transitionTo(DOZE_AOD_PAUSED, DOZE_AOD);
+        advanceMainLooper(250);
+        verify(mHost, times(2)).dozeTimeTick();
+        assertTrue(mWakeLock.isHeld());
+
+        advanceMainLooper(250);
+
+        verify(mHost, times(3)).dozeTimeTick();
+        assertFalse(mWakeLock.isHeld());
+    }
+
+    @Test
+    public void destroy_cancelsPendingAodRefreshAndReleasesWakeLock() {
+        mDozeUi.transitionTo(DOZE, DOZE_AOD);
+
+        mDozeUi.destroy();
+        mDozeUi.destroy();
+
+        assertFalse(mWakeLock.isHeld());
+        advanceMainLooper(500);
+        verify(mHost).dozeTimeTick();
     }
 
     @Test
@@ -241,5 +305,10 @@ public class DozeUiTest extends SysuiTestCase {
 
     private void capturePulseCallback(int pulseReason) {
         verify(mHost).pulseWhileDozing(mPulseCallbackCaptor.capture(), eq(pulseReason));
+    }
+
+    private void advanceMainLooper(long millis) {
+        mTestableLooper.moveTimeForward(millis);
+        mTestableLooper.processAllMessages();
     }
 }

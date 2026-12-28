@@ -29,6 +29,7 @@ import android.text.format.Formatter;
 import android.util.Log;
 
 import androidx.annotation.AnyThread;
+import androidx.annotation.MainThread;
 import androidx.annotation.VisibleForTesting;
 
 import com.android.systemui.dagger.qualifiers.Background;
@@ -50,6 +51,8 @@ import javax.inject.Inject;
 @DozeScope
 public class DozeUi implements DozeMachine.Part {
     private static final long TIME_TICK_DEADLINE_MILLIS = 90 * 1000; // 1.5min
+    private static final long AOD_REFRESH_DELAY_MS = 500;
+    private static final String AOD_REFRESH_WAKE_LOCK = "DozeUi#aodRefresh";
     private final Context mContext;
     private final DozeHost mHost;
     private final Handler mHandler;
@@ -61,6 +64,9 @@ public class DozeUi implements DozeMachine.Part {
     private final DozeParameters mDozeParameters;
     private final DozeLog mDozeLog;
     private final DelayableExecutor mBgExecutor;
+    // The transition and the delayed refresh both run on the main thread.
+    private boolean mAodRefreshPending;
+    private final Runnable mAodRefresh = this::refreshAod;
     private volatile long mLastTimeTickElapsed = 0;
     // If time tick is scheduled and there's not a pending runnable to cancel:
     private volatile boolean mTimeTickScheduled;
@@ -134,8 +140,12 @@ public class DozeUi implements DozeMachine.Part {
     }
 
     @Override
+    @MainThread
     public void transitionTo(DozeMachine.State oldState, DozeMachine.State newState) {
         mState = newState;
+        if (invalidTimeTickStates.contains(newState)) {
+            cancelAodRefresh();
+        }
         switch (newState) {
             case DOZE_AOD:
             case DOZE_AOD_DOCKED:
@@ -144,7 +154,7 @@ public class DozeUi implements DozeMachine.Part {
                     // The display buffers will be empty and need to be filled.
                     mHost.dozeTimeTick();
                     // The first frame may arrive when the display isn't ready yet.
-                    mHandler.postDelayed(mWakeLock.wrap(mHost::dozeTimeTick), 500);
+                    scheduleAodRefresh();
                 }
                 scheduleTimeTick();
                 break;
@@ -169,6 +179,41 @@ public class DozeUi implements DozeMachine.Part {
                 break;
         }
         updateAnimateWakeup(newState);
+    }
+
+    @Override
+    @MainThread
+    public void destroy() {
+        cancelAodRefresh();
+    }
+
+    @MainThread
+    private void scheduleAodRefresh() {
+        cancelAodRefresh();
+        mWakeLock.acquire(AOD_REFRESH_WAKE_LOCK);
+        mAodRefreshPending = true;
+        if (!mHandler.postDelayed(mAodRefresh, AOD_REFRESH_DELAY_MS)) {
+            cancelAodRefresh();
+        }
+    }
+
+    @MainThread
+    private void cancelAodRefresh() {
+        if (mAodRefreshPending) {
+            mHandler.removeCallbacks(mAodRefresh);
+            mAodRefreshPending = false;
+            mWakeLock.release(AOD_REFRESH_WAKE_LOCK);
+        }
+    }
+
+    @MainThread
+    private void refreshAod() {
+        mAodRefreshPending = false;
+        try {
+            mHost.dozeTimeTick();
+        } finally {
+            mWakeLock.release(AOD_REFRESH_WAKE_LOCK);
+        }
     }
 
     private void updateAnimateWakeup(DozeMachine.State state) {
