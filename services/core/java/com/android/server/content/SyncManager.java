@@ -3458,7 +3458,8 @@ public class SyncManager {
             deferSyncH(op, SYNC_DELAY_ON_CONFLICT, why);
         }
 
-        private void startSyncH(SyncOperation op) {
+        @VisibleForTesting
+        void startSyncH(SyncOperation op) {
             final boolean isLoggable = Log.isLoggable(TAG, Log.VERBOSE);
             if (isLoggable) Slog.v(TAG, op.toString());
 
@@ -3506,20 +3507,21 @@ public class SyncManager {
                         }
                         deferSyncH(op, SYNC_DELAY_ON_CONFLICT, "delay on conflict");
                         return;
-                    } else {
-                        if (isLoggable) {
-                            Slog.v(TAG, "Pushing back running sync due to a higher priority sync");
-                        }
-                        deferActiveSyncH(asc, "preempted");
-                        break;
                     }
+                    // A queued request may have lost eligibility since it was scheduled.
+                    if (finishIneligibleSyncH(op)) {
+                        return;
+                    }
+                    if (isLoggable) {
+                        Slog.v(TAG, "Pushing back running sync due to a higher priority sync");
+                    }
+                    deferActiveSyncH(asc, "preempted");
+                    break;
                 }
             }
 
-            final int syncOpState = computeSyncOpState(op);
-            if (syncOpState != SYNC_OP_STATE_VALID) {
-                SyncJobService.callJobFinished(op.jobId, false,
-                        "invalid op state: " + syncOpState);
+            // Eligibility may change while the previous adapter is being canceled.
+            if (finishIneligibleSyncH(op)) {
                 return;
             }
 
@@ -3528,6 +3530,15 @@ public class SyncManager {
             }
 
             setAuthorityPendingState(op.target);
+        }
+
+        private boolean finishIneligibleSyncH(SyncOperation op) {
+            final int syncOpState = computeSyncOpState(op);
+            if (syncOpState == SYNC_OP_STATE_VALID) {
+                return false;
+            }
+            SyncJobService.callJobFinished(op.jobId, false, "invalid op state: " + syncOpState);
+            return true;
         }
 
         private ActiveSyncContext findActiveSyncContextH(int jobId) {

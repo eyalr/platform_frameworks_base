@@ -37,18 +37,22 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import android.accounts.Account;
+import android.accounts.AccountAndUser;
 import android.accounts.AccountManagerInternal;
+import android.app.NotificationManager;
 import android.app.job.JobInfo;
 import android.app.job.JobScheduler;
 import android.content.ComponentName;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.ISyncAdapter;
+import android.content.SyncInfo;
 import android.content.pm.UserInfo;
 import android.content.pm.UserProperties;
 import android.net.ConnectivityManager;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.os.UserManager;
 import android.provider.ContactsContract;
@@ -67,6 +71,7 @@ import org.junit.Before;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 
+import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -404,6 +409,66 @@ public class SyncManagerTest extends TestCase {
             builder.setMinimumLatency(30_000L);
         }
         return builder.build();
+    }
+
+    public void testIneligibleExpeditedSyncDoesNotPreemptRunningPeriodicSync() throws Exception {
+        final SyncOperation periodic = makeReconnectOperation(401, "mail", true);
+        final Account otherAccount = new Account("disabled", periodic.target.account.type);
+        final SyncStorageEngine.EndPoint otherTarget =
+                new SyncStorageEngine.EndPoint(otherAccount, periodic.target.provider, 0);
+        final Bundle extras = new Bundle();
+        extras.putBoolean(ContentResolver.SYNC_EXTRAS_EXPEDITED, true);
+        final SyncOperation expedited = new SyncOperation(otherTarget, periodic.owningUid,
+                periodic.owningPackage, 0, SyncStorageEngine.SOURCE_OTHER, extras,
+                false /* allowParallelSyncs */, false /* isPeriodic */, SyncOperation.NO_JOB_ID,
+                0L /* periodMillis */, 0L /* flexMillis */, ContentResolver.SYNC_EXEMPTION_NONE);
+        expedited.jobId = 402;
+
+        assertFalse(mSyncManager.getSyncStorageEngine()
+                .getSyncAutomatically(otherAccount, 0, periodic.target.provider));
+        assertTrue(periodic.isConflict(expedited));
+        assertTrue(expedited.getJobBias() > periodic.getJobBias());
+        doReturn(SyncStorageEngine.AuthorityInfo.SYNCABLE).when(mSyncManager)
+                .computeSyncable(otherAccount, 0, periodic.target.provider, true, true);
+        mockPendingSyncJob(makeReconnectJob(periodic));
+
+        final Field accounts = SyncManager.class.getDeclaredField("mRunningAccounts");
+        accounts.setAccessible(true);
+        final Object oldAccounts = accounts.get(mSyncManager);
+        final Field notificationManager = SyncManager.class.getDeclaredField("mNotificationMgr");
+        notificationManager.setAccessible(true);
+        final Object oldNotificationManager = notificationManager.get(mSyncManager);
+        final SyncManager.ActiveSyncContext running =
+                mSyncManager.new ActiveSyncContext(periodic, -1, periodic.owningUid);
+        final ISyncAdapter adapter = mock(ISyncAdapter.class);
+        running.mSyncAdapter = adapter;
+        running.mSyncInfo = new SyncInfo(0, periodic.target.account, periodic.target.provider,
+                running.mStartTime);
+        try {
+            // Factory-test mode omits the notification service. Supply it so the regression
+            // fails on an unexpected cancellation and retry if preemption runs.
+            notificationManager.set(mSyncManager, mock(NotificationManager.class));
+            accounts.set(mSyncManager, new AccountAndUser[]{
+                    new AccountAndUser(periodic.target.account, 0),
+                    new AccountAndUser(otherAccount, 0)
+            });
+            mSyncManager.mActiveSyncContexts.add(running);
+
+            final SyncManager.SyncHandler handler =
+                    mSyncManager.new SyncHandler(Looper.getMainLooper());
+            handler.startSyncH(expedited);
+
+            verify(adapter, never()).cancelSync(running);
+            verify(mJobScheduler, never()).scheduleAsPackage(any(), anyString(), anyInt(),
+                    anyString());
+            assertThat(mSyncManager.mActiveSyncContexts).containsExactly(running);
+        } finally {
+            if (mSyncManager.mActiveSyncContexts.remove(running)) {
+                running.close();
+            }
+            accounts.set(mSyncManager, oldAccounts);
+            notificationManager.set(mSyncManager, oldNotificationManager);
+        }
     }
 
     public void testDuplicateScanUsesSerializedFlagWhenJobInfoDisagrees() {
