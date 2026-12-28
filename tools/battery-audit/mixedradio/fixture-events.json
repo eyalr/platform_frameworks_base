@@ -1,0 +1,3001 @@
+{
+  "keepalive": [
+    {
+      "backend": "system",
+      "cancels": "0",
+      "deadlines": "",
+      "dropped": "0",
+      "fires": "0",
+      "hardware_requests": "A:50",
+      "hardware_stops": "1",
+      "revoked_fires": "0",
+      "scenario": "hardware_only",
+      "schedules": "0",
+      "send_failures": "0",
+      "token_revocations": "0",
+      "udp": "",
+      "variant": "stock"
+    },
+    {
+      "backend": "system",
+      "cancels": "1",
+      "deadlines": "50;100;150;200",
+      "dropped": "0",
+      "fires": "3",
+      "hardware_requests": "A:50",
+      "hardware_stops": "1",
+      "revoked_fires": "0",
+      "scenario": "software_only",
+      "schedules": "4",
+      "send_failures": "0",
+      "token_revocations": "0",
+      "udp": "A@0;A@50;A@100;A@150",
+      "variant": "stock"
+    },
+    {
+      "backend": "system",
+      "cancels": "0",
+      "deadlines": "",
+      "dropped": "0",
+      "fires": "0",
+      "hardware_requests": "A:50",
+      "hardware_stops": "2",
+      "revoked_fires": "0",
+      "scenario": "active_network_error",
+      "schedules": "0",
+      "send_failures": "0",
+      "token_revocations": "0",
+      "udp": "",
+      "variant": "stock"
+    },
+    {
+      "backend": "system",
+      "cancels": "1",
+      "deadlines": "50;100",
+      "dropped": "0",
+      "fires": "1",
+      "hardware_requests": "A:50;B:50",
+      "hardware_stops": "2",
+      "revoked_fires": "0",
+      "scenario": "normal_restart",
+      "schedules": "2",
+      "send_failures": "0",
+      "token_revocations": "0",
+      "udp": "B@0;B@50",
+      "variant": "stock"
+    },
+    {
+      "backend": "system",
+      "cancels": "0",
+      "deadlines": "50",
+      "dropped": "1",
+      "fires": "1",
+      "hardware_requests": "A:50",
+      "hardware_stops": "2",
+      "revoked_fires": "0",
+      "scenario": "late_after_drop_open",
+      "schedules": "1",
+      "send_failures": "0",
+      "token_revocations": "0",
+      "udp": "A@0",
+      "variant": "stock"
+    },
+    {
+      "backend": "system",
+      "cancels": "0",
+      "deadlines": "50",
+      "dropped": "1",
+      "fires": "1",
+      "hardware_requests": "A:50",
+      "hardware_stops": "2",
+      "revoked_fires": "0",
+      "scenario": "late_after_drop_closed",
+      "schedules": "1",
+      "send_failures": "1",
+      "token_revocations": "0",
+      "udp": "",
+      "variant": "stock"
+    },
+    {
+      "backend": "system",
+      "cancels": "2",
+      "deadlines": "50;50;100;150;200",
+      "dropped": "0",
+      "fires": "3",
+      "hardware_requests": "A:50;B:50",
+      "hardware_stops": "2",
+      "revoked_fires": "0",
+      "scenario": "late_after_replacement",
+      "schedules": "5",
+      "send_failures": "0",
+      "token_revocations": "0",
+      "udp": "B@0;A@0;A@50;A@100;A@150",
+      "variant": "stock"
+    },
+    {
+      "backend": "system",
+      "cancels": "2",
+      "deadlines": "50;50",
+      "dropped": "0",
+      "fires": "0",
+      "hardware_requests": "A:50;B:50",
+      "hardware_stops": "2",
+      "revoked_fires": "0",
+      "scenario": "late_network_after_replacement",
+      "schedules": "2",
+      "send_failures": "0",
+      "token_revocations": "0",
+      "udp": "B@0;B@0",
+      "variant": "stock"
+    },
+    {
+      "backend": "system",
+      "cancels": "3",
+      "deadlines": "50;50;50;100;150;200",
+      "dropped": "0",
+      "fires": "3",
+      "hardware_requests": "A:50",
+      "hardware_stops": "1",
+      "revoked_fires": "0",
+      "scenario": "pending_offload_error",
+      "schedules": "6",
+      "send_failures": "0",
+      "token_revocations": "0",
+      "udp": "B@0;C@0;A@0;A@50;A@100;A@150",
+      "variant": "stock"
+    },
+    {
+      "backend": "system",
+      "cancels": "2",
+      "deadlines": "50;50",
+      "dropped": "0",
+      "fires": "0",
+      "hardware_requests": "A:50",
+      "hardware_stops": "1",
+      "revoked_fires": "0",
+      "scenario": "pending_network_error",
+      "schedules": "2",
+      "send_failures": "0",
+      "token_revocations": "0",
+      "udp": "B@0;C@0",
+      "variant": "stock"
+    },
+    {
+      "backend": "system",
+      "cancels": "2",
+      "deadlines": "50;50",
+      "dropped": "0",
+      "fires": "0",
+      "hardware_requests": "A:50",
+      "hardware_stops": "1",
+      "revoked_fires": "0",
+      "scenario": "pending_replacement_fallback",
+      "schedules": "2",
+      "send_failures": "0",
+      "token_revocations": "0",
+      "udp": "B@0;C@0",
+      "variant": "stock"
+    },
+    {
+      "backend": "system",
+      "cancels": "3",
+      "deadlines": "50;70;85;135;185",
+      "dropped": "0",
+      "fires": "2",
+      "hardware_requests": "A:50;B:50;C:50",
+      "hardware_stops": "3",
+      "revoked_fires": "0",
+      "scenario": "repeated_migration_fallback",
+      "schedules": "5",
+      "send_failures": "0",
+      "token_revocations": "0",
+      "udp": "A@0;B@20;C@35;C@85;C@135",
+      "variant": "stock"
+    },
+    {
+      "backend": "application",
+      "cancels": "0",
+      "deadlines": "",
+      "dropped": "0",
+      "fires": "0",
+      "hardware_requests": "A:50",
+      "hardware_stops": "1",
+      "revoked_fires": "0",
+      "scenario": "hardware_only",
+      "schedules": "0",
+      "send_failures": "0",
+      "token_revocations": "0",
+      "udp": "",
+      "variant": "stock"
+    },
+    {
+      "backend": "application",
+      "cancels": "1",
+      "deadlines": "50;100;150;200",
+      "dropped": "0",
+      "fires": "3",
+      "hardware_requests": "A:50",
+      "hardware_stops": "1",
+      "revoked_fires": "0",
+      "scenario": "software_only",
+      "schedules": "4",
+      "send_failures": "0",
+      "token_revocations": "1",
+      "udp": "A@0;A@50;A@100;A@150",
+      "variant": "stock"
+    },
+    {
+      "backend": "application",
+      "cancels": "0",
+      "deadlines": "",
+      "dropped": "0",
+      "fires": "0",
+      "hardware_requests": "A:50",
+      "hardware_stops": "2",
+      "revoked_fires": "0",
+      "scenario": "active_network_error",
+      "schedules": "0",
+      "send_failures": "0",
+      "token_revocations": "0",
+      "udp": "",
+      "variant": "stock"
+    },
+    {
+      "backend": "application",
+      "cancels": "1",
+      "deadlines": "50;100",
+      "dropped": "0",
+      "fires": "1",
+      "hardware_requests": "A:50;B:50",
+      "hardware_stops": "2",
+      "revoked_fires": "0",
+      "scenario": "normal_restart",
+      "schedules": "2",
+      "send_failures": "0",
+      "token_revocations": "1",
+      "udp": "B@0;B@50",
+      "variant": "stock"
+    },
+    {
+      "backend": "application",
+      "cancels": "0",
+      "deadlines": "50",
+      "dropped": "1",
+      "fires": "1",
+      "hardware_requests": "A:50",
+      "hardware_stops": "2",
+      "revoked_fires": "0",
+      "scenario": "late_after_drop_open",
+      "schedules": "1",
+      "send_failures": "0",
+      "token_revocations": "0",
+      "udp": "A@0",
+      "variant": "stock"
+    },
+    {
+      "backend": "application",
+      "cancels": "0",
+      "deadlines": "50",
+      "dropped": "1",
+      "fires": "1",
+      "hardware_requests": "A:50",
+      "hardware_stops": "2",
+      "revoked_fires": "0",
+      "scenario": "late_after_drop_closed",
+      "schedules": "1",
+      "send_failures": "1",
+      "token_revocations": "0",
+      "udp": "",
+      "variant": "stock"
+    },
+    {
+      "backend": "application",
+      "cancels": "1",
+      "deadlines": "50;50",
+      "dropped": "0",
+      "fires": "1",
+      "hardware_requests": "A:50;B:50",
+      "hardware_stops": "2",
+      "revoked_fires": "1",
+      "scenario": "late_after_replacement",
+      "schedules": "2",
+      "send_failures": "0",
+      "token_revocations": "1",
+      "udp": "B@0;A@0",
+      "variant": "stock"
+    },
+    {
+      "backend": "application",
+      "cancels": "2",
+      "deadlines": "50;50",
+      "dropped": "0",
+      "fires": "0",
+      "hardware_requests": "A:50;B:50",
+      "hardware_stops": "2",
+      "revoked_fires": "0",
+      "scenario": "late_network_after_replacement",
+      "schedules": "2",
+      "send_failures": "0",
+      "token_revocations": "1",
+      "udp": "B@0;B@0",
+      "variant": "stock"
+    },
+    {
+      "backend": "application",
+      "cancels": "2",
+      "deadlines": "50;50;50",
+      "dropped": "0",
+      "fires": "1",
+      "hardware_requests": "A:50",
+      "hardware_stops": "1",
+      "revoked_fires": "1",
+      "scenario": "pending_offload_error",
+      "schedules": "3",
+      "send_failures": "0",
+      "token_revocations": "1",
+      "udp": "B@0;C@0;A@0",
+      "variant": "stock"
+    },
+    {
+      "backend": "application",
+      "cancels": "2",
+      "deadlines": "50;50",
+      "dropped": "0",
+      "fires": "0",
+      "hardware_requests": "A:50",
+      "hardware_stops": "1",
+      "revoked_fires": "0",
+      "scenario": "pending_network_error",
+      "schedules": "2",
+      "send_failures": "0",
+      "token_revocations": "1",
+      "udp": "B@0;C@0",
+      "variant": "stock"
+    },
+    {
+      "backend": "application",
+      "cancels": "2",
+      "deadlines": "50;50",
+      "dropped": "0",
+      "fires": "0",
+      "hardware_requests": "A:50",
+      "hardware_stops": "1",
+      "revoked_fires": "0",
+      "scenario": "pending_replacement_fallback",
+      "schedules": "2",
+      "send_failures": "0",
+      "token_revocations": "1",
+      "udp": "B@0;C@0",
+      "variant": "stock"
+    },
+    {
+      "backend": "application",
+      "cancels": "2",
+      "deadlines": "50;70;85",
+      "dropped": "0",
+      "fires": "1",
+      "hardware_requests": "A:50;B:50;C:50",
+      "hardware_stops": "3",
+      "revoked_fires": "1",
+      "scenario": "repeated_migration_fallback",
+      "schedules": "3",
+      "send_failures": "0",
+      "token_revocations": "1",
+      "udp": "A@0;B@20;C@35",
+      "variant": "stock"
+    },
+    {
+      "backend": "system",
+      "cancels": "0",
+      "deadlines": "",
+      "dropped": "0",
+      "fires": "0",
+      "hardware_requests": "A:50",
+      "hardware_stops": "1",
+      "revoked_fires": "0",
+      "scenario": "hardware_only",
+      "schedules": "0",
+      "send_failures": "0",
+      "token_revocations": "0",
+      "udp": "",
+      "variant": "previous"
+    },
+    {
+      "backend": "system",
+      "cancels": "1",
+      "deadlines": "50;100;150;200",
+      "dropped": "0",
+      "fires": "3",
+      "hardware_requests": "A:50",
+      "hardware_stops": "1",
+      "revoked_fires": "0",
+      "scenario": "software_only",
+      "schedules": "4",
+      "send_failures": "0",
+      "token_revocations": "0",
+      "udp": "A@0;A@50;A@100;A@150",
+      "variant": "previous"
+    },
+    {
+      "backend": "system",
+      "cancels": "0",
+      "deadlines": "",
+      "dropped": "0",
+      "fires": "0",
+      "hardware_requests": "A:50",
+      "hardware_stops": "2",
+      "revoked_fires": "0",
+      "scenario": "active_network_error",
+      "schedules": "0",
+      "send_failures": "0",
+      "token_revocations": "0",
+      "udp": "",
+      "variant": "previous"
+    },
+    {
+      "backend": "system",
+      "cancels": "1",
+      "deadlines": "50;100",
+      "dropped": "0",
+      "fires": "1",
+      "hardware_requests": "A:50;B:50",
+      "hardware_stops": "2",
+      "revoked_fires": "0",
+      "scenario": "normal_restart",
+      "schedules": "2",
+      "send_failures": "0",
+      "token_revocations": "0",
+      "udp": "B@0;B@50",
+      "variant": "previous"
+    },
+    {
+      "backend": "system",
+      "cancels": "0",
+      "deadlines": "50",
+      "dropped": "1",
+      "fires": "1",
+      "hardware_requests": "A:50",
+      "hardware_stops": "2",
+      "revoked_fires": "0",
+      "scenario": "late_after_drop_open",
+      "schedules": "1",
+      "send_failures": "0",
+      "token_revocations": "0",
+      "udp": "A@0",
+      "variant": "previous"
+    },
+    {
+      "backend": "system",
+      "cancels": "0",
+      "deadlines": "50",
+      "dropped": "1",
+      "fires": "1",
+      "hardware_requests": "A:50",
+      "hardware_stops": "2",
+      "revoked_fires": "0",
+      "scenario": "late_after_drop_closed",
+      "schedules": "1",
+      "send_failures": "1",
+      "token_revocations": "0",
+      "udp": "",
+      "variant": "previous"
+    },
+    {
+      "backend": "system",
+      "cancels": "2",
+      "deadlines": "50;50;100;150;200",
+      "dropped": "0",
+      "fires": "3",
+      "hardware_requests": "A:50;B:50",
+      "hardware_stops": "2",
+      "revoked_fires": "0",
+      "scenario": "late_after_replacement",
+      "schedules": "5",
+      "send_failures": "0",
+      "token_revocations": "0",
+      "udp": "B@0;A@0;A@50;A@100;A@150",
+      "variant": "previous"
+    },
+    {
+      "backend": "system",
+      "cancels": "2",
+      "deadlines": "50;50",
+      "dropped": "0",
+      "fires": "0",
+      "hardware_requests": "A:50;B:50",
+      "hardware_stops": "2",
+      "revoked_fires": "0",
+      "scenario": "late_network_after_replacement",
+      "schedules": "2",
+      "send_failures": "0",
+      "token_revocations": "0",
+      "udp": "B@0;B@0",
+      "variant": "previous"
+    },
+    {
+      "backend": "system",
+      "cancels": "3",
+      "deadlines": "50;50;50;100;150;200",
+      "dropped": "0",
+      "fires": "3",
+      "hardware_requests": "A:50",
+      "hardware_stops": "1",
+      "revoked_fires": "0",
+      "scenario": "pending_offload_error",
+      "schedules": "6",
+      "send_failures": "0",
+      "token_revocations": "0",
+      "udp": "B@0;C@0;A@0;A@50;A@100;A@150",
+      "variant": "previous"
+    },
+    {
+      "backend": "system",
+      "cancels": "2",
+      "deadlines": "50;50",
+      "dropped": "0",
+      "fires": "0",
+      "hardware_requests": "A:50",
+      "hardware_stops": "1",
+      "revoked_fires": "0",
+      "scenario": "pending_network_error",
+      "schedules": "2",
+      "send_failures": "0",
+      "token_revocations": "0",
+      "udp": "B@0;C@0",
+      "variant": "previous"
+    },
+    {
+      "backend": "system",
+      "cancels": "2",
+      "deadlines": "50;50",
+      "dropped": "0",
+      "fires": "0",
+      "hardware_requests": "A:50",
+      "hardware_stops": "1",
+      "revoked_fires": "0",
+      "scenario": "pending_replacement_fallback",
+      "schedules": "2",
+      "send_failures": "0",
+      "token_revocations": "0",
+      "udp": "B@0;C@0",
+      "variant": "previous"
+    },
+    {
+      "backend": "system",
+      "cancels": "3",
+      "deadlines": "50;70;85;135;185",
+      "dropped": "0",
+      "fires": "2",
+      "hardware_requests": "A:50;B:50;C:50",
+      "hardware_stops": "3",
+      "revoked_fires": "0",
+      "scenario": "repeated_migration_fallback",
+      "schedules": "5",
+      "send_failures": "0",
+      "token_revocations": "0",
+      "udp": "A@0;B@20;C@35;C@85;C@135",
+      "variant": "previous"
+    },
+    {
+      "backend": "application",
+      "cancels": "0",
+      "deadlines": "",
+      "dropped": "0",
+      "fires": "0",
+      "hardware_requests": "A:50",
+      "hardware_stops": "1",
+      "revoked_fires": "0",
+      "scenario": "hardware_only",
+      "schedules": "0",
+      "send_failures": "0",
+      "token_revocations": "0",
+      "udp": "",
+      "variant": "previous"
+    },
+    {
+      "backend": "application",
+      "cancels": "1",
+      "deadlines": "50;100;150;200",
+      "dropped": "0",
+      "fires": "3",
+      "hardware_requests": "A:50",
+      "hardware_stops": "1",
+      "revoked_fires": "0",
+      "scenario": "software_only",
+      "schedules": "4",
+      "send_failures": "0",
+      "token_revocations": "1",
+      "udp": "A@0;A@50;A@100;A@150",
+      "variant": "previous"
+    },
+    {
+      "backend": "application",
+      "cancels": "0",
+      "deadlines": "",
+      "dropped": "0",
+      "fires": "0",
+      "hardware_requests": "A:50",
+      "hardware_stops": "2",
+      "revoked_fires": "0",
+      "scenario": "active_network_error",
+      "schedules": "0",
+      "send_failures": "0",
+      "token_revocations": "0",
+      "udp": "",
+      "variant": "previous"
+    },
+    {
+      "backend": "application",
+      "cancels": "1",
+      "deadlines": "50;100",
+      "dropped": "0",
+      "fires": "1",
+      "hardware_requests": "A:50;B:50",
+      "hardware_stops": "2",
+      "revoked_fires": "0",
+      "scenario": "normal_restart",
+      "schedules": "2",
+      "send_failures": "0",
+      "token_revocations": "1",
+      "udp": "B@0;B@50",
+      "variant": "previous"
+    },
+    {
+      "backend": "application",
+      "cancels": "0",
+      "deadlines": "50",
+      "dropped": "1",
+      "fires": "1",
+      "hardware_requests": "A:50",
+      "hardware_stops": "2",
+      "revoked_fires": "0",
+      "scenario": "late_after_drop_open",
+      "schedules": "1",
+      "send_failures": "0",
+      "token_revocations": "0",
+      "udp": "A@0",
+      "variant": "previous"
+    },
+    {
+      "backend": "application",
+      "cancels": "0",
+      "deadlines": "50",
+      "dropped": "1",
+      "fires": "1",
+      "hardware_requests": "A:50",
+      "hardware_stops": "2",
+      "revoked_fires": "0",
+      "scenario": "late_after_drop_closed",
+      "schedules": "1",
+      "send_failures": "1",
+      "token_revocations": "0",
+      "udp": "",
+      "variant": "previous"
+    },
+    {
+      "backend": "application",
+      "cancels": "1",
+      "deadlines": "50;50",
+      "dropped": "0",
+      "fires": "1",
+      "hardware_requests": "A:50;B:50",
+      "hardware_stops": "2",
+      "revoked_fires": "1",
+      "scenario": "late_after_replacement",
+      "schedules": "2",
+      "send_failures": "0",
+      "token_revocations": "1",
+      "udp": "B@0;A@0",
+      "variant": "previous"
+    },
+    {
+      "backend": "application",
+      "cancels": "2",
+      "deadlines": "50;50",
+      "dropped": "0",
+      "fires": "0",
+      "hardware_requests": "A:50;B:50",
+      "hardware_stops": "2",
+      "revoked_fires": "0",
+      "scenario": "late_network_after_replacement",
+      "schedules": "2",
+      "send_failures": "0",
+      "token_revocations": "1",
+      "udp": "B@0;B@0",
+      "variant": "previous"
+    },
+    {
+      "backend": "application",
+      "cancels": "2",
+      "deadlines": "50;50;50",
+      "dropped": "0",
+      "fires": "1",
+      "hardware_requests": "A:50",
+      "hardware_stops": "1",
+      "revoked_fires": "1",
+      "scenario": "pending_offload_error",
+      "schedules": "3",
+      "send_failures": "0",
+      "token_revocations": "1",
+      "udp": "B@0;C@0;A@0",
+      "variant": "previous"
+    },
+    {
+      "backend": "application",
+      "cancels": "2",
+      "deadlines": "50;50",
+      "dropped": "0",
+      "fires": "0",
+      "hardware_requests": "A:50",
+      "hardware_stops": "1",
+      "revoked_fires": "0",
+      "scenario": "pending_network_error",
+      "schedules": "2",
+      "send_failures": "0",
+      "token_revocations": "1",
+      "udp": "B@0;C@0",
+      "variant": "previous"
+    },
+    {
+      "backend": "application",
+      "cancels": "2",
+      "deadlines": "50;50",
+      "dropped": "0",
+      "fires": "0",
+      "hardware_requests": "A:50",
+      "hardware_stops": "1",
+      "revoked_fires": "0",
+      "scenario": "pending_replacement_fallback",
+      "schedules": "2",
+      "send_failures": "0",
+      "token_revocations": "1",
+      "udp": "B@0;C@0",
+      "variant": "previous"
+    },
+    {
+      "backend": "application",
+      "cancels": "2",
+      "deadlines": "50;70;85",
+      "dropped": "0",
+      "fires": "1",
+      "hardware_requests": "A:50;B:50;C:50",
+      "hardware_stops": "3",
+      "revoked_fires": "1",
+      "scenario": "repeated_migration_fallback",
+      "schedules": "3",
+      "send_failures": "0",
+      "token_revocations": "1",
+      "udp": "A@0;B@20;C@35",
+      "variant": "previous"
+    },
+    {
+      "backend": "system",
+      "cancels": "0",
+      "deadlines": "",
+      "dropped": "0",
+      "fires": "0",
+      "hardware_requests": "A:50",
+      "hardware_stops": "1",
+      "revoked_fires": "0",
+      "scenario": "hardware_only",
+      "schedules": "0",
+      "send_failures": "0",
+      "token_revocations": "1",
+      "udp": "",
+      "variant": "candidate"
+    },
+    {
+      "backend": "system",
+      "cancels": "1",
+      "deadlines": "50;100;150;200",
+      "dropped": "0",
+      "fires": "3",
+      "hardware_requests": "A:50",
+      "hardware_stops": "1",
+      "revoked_fires": "0",
+      "scenario": "software_only",
+      "schedules": "4",
+      "send_failures": "0",
+      "token_revocations": "1",
+      "udp": "A@0;A@50;A@100;A@150",
+      "variant": "candidate"
+    },
+    {
+      "backend": "system",
+      "cancels": "0",
+      "deadlines": "",
+      "dropped": "0",
+      "fires": "0",
+      "hardware_requests": "A:50",
+      "hardware_stops": "1",
+      "revoked_fires": "0",
+      "scenario": "active_network_error",
+      "schedules": "0",
+      "send_failures": "0",
+      "token_revocations": "1",
+      "udp": "",
+      "variant": "candidate"
+    },
+    {
+      "backend": "system",
+      "cancels": "1",
+      "deadlines": "50;100",
+      "dropped": "0",
+      "fires": "1",
+      "hardware_requests": "A:50;B:50",
+      "hardware_stops": "2",
+      "revoked_fires": "0",
+      "scenario": "normal_restart",
+      "schedules": "2",
+      "send_failures": "0",
+      "token_revocations": "1",
+      "udp": "B@0;B@50",
+      "variant": "candidate"
+    },
+    {
+      "backend": "system",
+      "cancels": "0",
+      "deadlines": "",
+      "dropped": "0",
+      "fires": "0",
+      "hardware_requests": "A:50",
+      "hardware_stops": "1",
+      "revoked_fires": "0",
+      "scenario": "late_after_drop_open",
+      "schedules": "0",
+      "send_failures": "0",
+      "token_revocations": "1",
+      "udp": "",
+      "variant": "candidate"
+    },
+    {
+      "backend": "system",
+      "cancels": "0",
+      "deadlines": "",
+      "dropped": "0",
+      "fires": "0",
+      "hardware_requests": "A:50",
+      "hardware_stops": "1",
+      "revoked_fires": "0",
+      "scenario": "late_after_drop_closed",
+      "schedules": "0",
+      "send_failures": "0",
+      "token_revocations": "1",
+      "udp": "",
+      "variant": "candidate"
+    },
+    {
+      "backend": "system",
+      "cancels": "1",
+      "deadlines": "50",
+      "dropped": "0",
+      "fires": "0",
+      "hardware_requests": "A:50;B:50",
+      "hardware_stops": "2",
+      "revoked_fires": "0",
+      "scenario": "late_after_replacement",
+      "schedules": "1",
+      "send_failures": "0",
+      "token_revocations": "1",
+      "udp": "B@0",
+      "variant": "candidate"
+    },
+    {
+      "backend": "system",
+      "cancels": "2",
+      "deadlines": "50;50;100;150;200",
+      "dropped": "0",
+      "fires": "3",
+      "hardware_requests": "A:50;B:50",
+      "hardware_stops": "2",
+      "revoked_fires": "0",
+      "scenario": "late_network_after_replacement",
+      "schedules": "5",
+      "send_failures": "0",
+      "token_revocations": "1",
+      "udp": "B@0;B@0;B@50;B@100;B@150",
+      "variant": "candidate"
+    },
+    {
+      "backend": "system",
+      "cancels": "2",
+      "deadlines": "50;50",
+      "dropped": "0",
+      "fires": "0",
+      "hardware_requests": "A:50;C:50",
+      "hardware_stops": "2",
+      "revoked_fires": "0",
+      "scenario": "pending_offload_error",
+      "schedules": "2",
+      "send_failures": "0",
+      "token_revocations": "1",
+      "udp": "B@0;C@0",
+      "variant": "candidate"
+    },
+    {
+      "backend": "system",
+      "cancels": "2",
+      "deadlines": "50;50",
+      "dropped": "0",
+      "fires": "0",
+      "hardware_requests": "A:50;C:50",
+      "hardware_stops": "2",
+      "revoked_fires": "0",
+      "scenario": "pending_network_error",
+      "schedules": "2",
+      "send_failures": "0",
+      "token_revocations": "1",
+      "udp": "B@0;C@0",
+      "variant": "candidate"
+    },
+    {
+      "backend": "system",
+      "cancels": "3",
+      "deadlines": "50;50;50;100;150;200",
+      "dropped": "0",
+      "fires": "3",
+      "hardware_requests": "A:50;C:50",
+      "hardware_stops": "2",
+      "revoked_fires": "0",
+      "scenario": "pending_replacement_fallback",
+      "schedules": "6",
+      "send_failures": "0",
+      "token_revocations": "1",
+      "udp": "B@0;C@0;C@0;C@50;C@100;C@150",
+      "variant": "candidate"
+    },
+    {
+      "backend": "system",
+      "cancels": "3",
+      "deadlines": "50;70;85;135;185",
+      "dropped": "0",
+      "fires": "2",
+      "hardware_requests": "A:50;B:50;C:50",
+      "hardware_stops": "3",
+      "revoked_fires": "0",
+      "scenario": "repeated_migration_fallback",
+      "schedules": "5",
+      "send_failures": "0",
+      "token_revocations": "1",
+      "udp": "A@0;B@20;C@35;C@85;C@135",
+      "variant": "candidate"
+    },
+    {
+      "backend": "application",
+      "cancels": "0",
+      "deadlines": "",
+      "dropped": "0",
+      "fires": "0",
+      "hardware_requests": "A:50",
+      "hardware_stops": "1",
+      "revoked_fires": "0",
+      "scenario": "hardware_only",
+      "schedules": "0",
+      "send_failures": "0",
+      "token_revocations": "1",
+      "udp": "",
+      "variant": "candidate"
+    },
+    {
+      "backend": "application",
+      "cancels": "1",
+      "deadlines": "50;100;150;200",
+      "dropped": "0",
+      "fires": "3",
+      "hardware_requests": "A:50",
+      "hardware_stops": "1",
+      "revoked_fires": "0",
+      "scenario": "software_only",
+      "schedules": "4",
+      "send_failures": "0",
+      "token_revocations": "1",
+      "udp": "A@0;A@50;A@100;A@150",
+      "variant": "candidate"
+    },
+    {
+      "backend": "application",
+      "cancels": "0",
+      "deadlines": "",
+      "dropped": "0",
+      "fires": "0",
+      "hardware_requests": "A:50",
+      "hardware_stops": "1",
+      "revoked_fires": "0",
+      "scenario": "active_network_error",
+      "schedules": "0",
+      "send_failures": "0",
+      "token_revocations": "1",
+      "udp": "",
+      "variant": "candidate"
+    },
+    {
+      "backend": "application",
+      "cancels": "1",
+      "deadlines": "50;100",
+      "dropped": "0",
+      "fires": "1",
+      "hardware_requests": "A:50;B:50",
+      "hardware_stops": "2",
+      "revoked_fires": "0",
+      "scenario": "normal_restart",
+      "schedules": "2",
+      "send_failures": "0",
+      "token_revocations": "1",
+      "udp": "B@0;B@50",
+      "variant": "candidate"
+    },
+    {
+      "backend": "application",
+      "cancels": "0",
+      "deadlines": "",
+      "dropped": "0",
+      "fires": "0",
+      "hardware_requests": "A:50",
+      "hardware_stops": "1",
+      "revoked_fires": "0",
+      "scenario": "late_after_drop_open",
+      "schedules": "0",
+      "send_failures": "0",
+      "token_revocations": "1",
+      "udp": "",
+      "variant": "candidate"
+    },
+    {
+      "backend": "application",
+      "cancels": "0",
+      "deadlines": "",
+      "dropped": "0",
+      "fires": "0",
+      "hardware_requests": "A:50",
+      "hardware_stops": "1",
+      "revoked_fires": "0",
+      "scenario": "late_after_drop_closed",
+      "schedules": "0",
+      "send_failures": "0",
+      "token_revocations": "1",
+      "udp": "",
+      "variant": "candidate"
+    },
+    {
+      "backend": "application",
+      "cancels": "1",
+      "deadlines": "50",
+      "dropped": "0",
+      "fires": "0",
+      "hardware_requests": "A:50;B:50",
+      "hardware_stops": "2",
+      "revoked_fires": "0",
+      "scenario": "late_after_replacement",
+      "schedules": "1",
+      "send_failures": "0",
+      "token_revocations": "1",
+      "udp": "B@0",
+      "variant": "candidate"
+    },
+    {
+      "backend": "application",
+      "cancels": "2",
+      "deadlines": "50;50;100;150;200",
+      "dropped": "0",
+      "fires": "3",
+      "hardware_requests": "A:50;B:50",
+      "hardware_stops": "2",
+      "revoked_fires": "0",
+      "scenario": "late_network_after_replacement",
+      "schedules": "5",
+      "send_failures": "0",
+      "token_revocations": "1",
+      "udp": "B@0;B@0;B@50;B@100;B@150",
+      "variant": "candidate"
+    },
+    {
+      "backend": "application",
+      "cancels": "2",
+      "deadlines": "50;50",
+      "dropped": "0",
+      "fires": "0",
+      "hardware_requests": "A:50;C:50",
+      "hardware_stops": "2",
+      "revoked_fires": "0",
+      "scenario": "pending_offload_error",
+      "schedules": "2",
+      "send_failures": "0",
+      "token_revocations": "1",
+      "udp": "B@0;C@0",
+      "variant": "candidate"
+    },
+    {
+      "backend": "application",
+      "cancels": "2",
+      "deadlines": "50;50",
+      "dropped": "0",
+      "fires": "0",
+      "hardware_requests": "A:50;C:50",
+      "hardware_stops": "2",
+      "revoked_fires": "0",
+      "scenario": "pending_network_error",
+      "schedules": "2",
+      "send_failures": "0",
+      "token_revocations": "1",
+      "udp": "B@0;C@0",
+      "variant": "candidate"
+    },
+    {
+      "backend": "application",
+      "cancels": "3",
+      "deadlines": "50;50;50;100;150;200",
+      "dropped": "0",
+      "fires": "3",
+      "hardware_requests": "A:50;C:50",
+      "hardware_stops": "2",
+      "revoked_fires": "0",
+      "scenario": "pending_replacement_fallback",
+      "schedules": "6",
+      "send_failures": "0",
+      "token_revocations": "1",
+      "udp": "B@0;C@0;C@0;C@50;C@100;C@150",
+      "variant": "candidate"
+    },
+    {
+      "backend": "application",
+      "cancels": "3",
+      "deadlines": "50;70;85;135;185",
+      "dropped": "0",
+      "fires": "2",
+      "hardware_requests": "A:50;B:50;C:50",
+      "hardware_stops": "3",
+      "revoked_fires": "0",
+      "scenario": "repeated_migration_fallback",
+      "schedules": "5",
+      "send_failures": "0",
+      "token_revocations": "1",
+      "udp": "A@0;B@20;C@35;C@85;C@135",
+      "variant": "candidate"
+    }
+  ],
+  "ntp": {
+    "candidate": {
+      "FIRST_FAILED_detector_wifi_cellular_stale": {
+        "events": [
+          [
+            0,
+            0,
+            48,
+            "wifi",
+            "request_timeout"
+          ],
+          [
+            5000,
+            0,
+            48,
+            "cellular",
+            "request"
+          ],
+          [
+            5150,
+            0,
+            48,
+            "cellular",
+            "reply"
+          ]
+        ],
+        "work": {
+          "gnss_injections": 1,
+          "queries": 2,
+          "suggestions": 1
+        }
+      },
+      "FRESH_gnss_cellular_cellular_stale": {
+        "events": [
+          [
+            0,
+            0,
+            48,
+            "cellular",
+            "request"
+          ],
+          [
+            150,
+            0,
+            48,
+            "cellular",
+            "reply"
+          ]
+        ],
+        "work": {
+          "gnss_injections": 1,
+          "queries": 1,
+          "suggestions": 1
+        }
+      },
+      "FRESH_gnss_wifi_cellular_stale": {
+        "events": [
+          [
+            0,
+            0,
+            48,
+            "wifi",
+            "request"
+          ],
+          [
+            600,
+            0,
+            48,
+            "wifi",
+            "reply"
+          ]
+        ],
+        "work": {
+          "gnss_injections": 1,
+          "queries": 1,
+          "suggestions": 1
+        }
+      },
+      "solo_cellular": {
+        "events": [
+          [
+            0,
+            0,
+            48,
+            "cellular",
+            "request"
+          ],
+          [
+            150,
+            0,
+            48,
+            "cellular",
+            "reply"
+          ]
+        ],
+        "work": {
+          "gnss_injections": 1,
+          "queries": 1,
+          "suggestions": 1
+        }
+      }
+    },
+    "prior": {
+      "FIRST_FAILED_detector_wifi_cellular_stale": {
+        "events": [
+          [
+            0,
+            0,
+            48,
+            "wifi",
+            "request_timeout"
+          ],
+          [
+            5000,
+            0,
+            48,
+            "cellular",
+            "request"
+          ],
+          [
+            5150,
+            0,
+            48,
+            "cellular",
+            "reply"
+          ]
+        ],
+        "work": {
+          "gnss_injections": 1,
+          "queries": 2,
+          "suggestions": 1
+        }
+      },
+      "FRESH_gnss_cellular_cellular_stale": {
+        "events": [
+          [
+            0,
+            0,
+            48,
+            "cellular",
+            "request"
+          ],
+          [
+            150,
+            0,
+            48,
+            "cellular",
+            "reply"
+          ],
+          [
+            150,
+            0,
+            48,
+            "cellular",
+            "request"
+          ],
+          [
+            300,
+            0,
+            48,
+            "cellular",
+            "reply"
+          ]
+        ],
+        "work": {
+          "gnss_injections": 1,
+          "queries": 2,
+          "suggestions": 1
+        }
+      },
+      "FRESH_gnss_wifi_cellular_stale": {
+        "events": [
+          [
+            0,
+            0,
+            48,
+            "wifi",
+            "request"
+          ],
+          [
+            600,
+            0,
+            48,
+            "wifi",
+            "reply"
+          ],
+          [
+            600,
+            0,
+            48,
+            "cellular",
+            "request"
+          ],
+          [
+            750,
+            0,
+            48,
+            "cellular",
+            "reply"
+          ]
+        ],
+        "work": {
+          "gnss_injections": 1,
+          "queries": 2,
+          "suggestions": 1
+        }
+      },
+      "solo_cellular": {
+        "events": [
+          [
+            0,
+            0,
+            48,
+            "cellular",
+            "request"
+          ],
+          [
+            150,
+            0,
+            48,
+            "cellular",
+            "reply"
+          ]
+        ],
+        "work": {
+          "gnss_injections": 1,
+          "queries": 1,
+          "suggestions": 1
+        }
+      }
+    },
+    "upstream": {
+      "FIRST_FAILED_detector_wifi_cellular_stale": {
+        "events": [
+          [
+            0,
+            0,
+            48,
+            "wifi",
+            "request_timeout"
+          ],
+          [
+            5000,
+            0,
+            48,
+            "cellular",
+            "request"
+          ],
+          [
+            5150,
+            0,
+            48,
+            "cellular",
+            "reply"
+          ]
+        ],
+        "work": {
+          "gnss_injections": 1,
+          "queries": 2,
+          "suggestions": 1
+        }
+      },
+      "FRESH_gnss_cellular_cellular_stale": {
+        "events": [
+          [
+            0,
+            0,
+            48,
+            "cellular",
+            "request"
+          ],
+          [
+            150,
+            0,
+            48,
+            "cellular",
+            "reply"
+          ],
+          [
+            150,
+            0,
+            48,
+            "cellular",
+            "request"
+          ],
+          [
+            300,
+            0,
+            48,
+            "cellular",
+            "reply"
+          ]
+        ],
+        "work": {
+          "gnss_injections": 1,
+          "queries": 2,
+          "suggestions": 1
+        }
+      },
+      "FRESH_gnss_wifi_cellular_stale": {
+        "events": [
+          [
+            0,
+            0,
+            48,
+            "wifi",
+            "request"
+          ],
+          [
+            600,
+            0,
+            48,
+            "wifi",
+            "reply"
+          ],
+          [
+            600,
+            0,
+            48,
+            "cellular",
+            "request"
+          ],
+          [
+            750,
+            0,
+            48,
+            "cellular",
+            "reply"
+          ]
+        ],
+        "work": {
+          "gnss_injections": 1,
+          "queries": 2,
+          "suggestions": 1
+        }
+      },
+      "solo_cellular": {
+        "events": [
+          [
+            0,
+            0,
+            48,
+            "cellular",
+            "request"
+          ],
+          [
+            150,
+            0,
+            48,
+            "cellular",
+            "reply"
+          ]
+        ],
+        "work": {
+          "gnss_injections": 1,
+          "queries": 1,
+          "suggestions": 1
+        }
+      }
+    }
+  },
+  "ntpwire": [
+    {
+      "client_failures": "0",
+      "client_successes": "6",
+      "replies": "6",
+      "requests": "6",
+      "rounds": "3",
+      "scenario": "SUCCESS",
+      "variant": "upstream"
+    },
+    {
+      "client_failures": "3",
+      "client_successes": "3",
+      "replies": "6",
+      "requests": "6",
+      "rounds": "3",
+      "scenario": "REJECTED_REPLY",
+      "variant": "upstream"
+    },
+    {
+      "client_failures": "3",
+      "client_successes": "3",
+      "replies": "3",
+      "requests": "6",
+      "rounds": "3",
+      "scenario": "NO_REPLY",
+      "variant": "upstream"
+    },
+    {
+      "client_failures": "0",
+      "client_successes": "6",
+      "replies": "6",
+      "requests": "6",
+      "rounds": "3",
+      "scenario": "SUCCESS",
+      "variant": "previous"
+    },
+    {
+      "client_failures": "3",
+      "client_successes": "3",
+      "replies": "6",
+      "requests": "6",
+      "rounds": "3",
+      "scenario": "REJECTED_REPLY",
+      "variant": "previous"
+    },
+    {
+      "client_failures": "3",
+      "client_successes": "3",
+      "replies": "3",
+      "requests": "6",
+      "rounds": "3",
+      "scenario": "NO_REPLY",
+      "variant": "previous"
+    },
+    {
+      "client_failures": "0",
+      "client_successes": "3",
+      "replies": "3",
+      "requests": "3",
+      "rounds": "3",
+      "scenario": "SUCCESS",
+      "variant": "candidate"
+    },
+    {
+      "client_failures": "3",
+      "client_successes": "3",
+      "replies": "6",
+      "requests": "6",
+      "rounds": "3",
+      "scenario": "REJECTED_REPLY",
+      "variant": "candidate"
+    },
+    {
+      "client_failures": "3",
+      "client_successes": "3",
+      "replies": "3",
+      "requests": "6",
+      "rounds": "3",
+      "scenario": "NO_REPLY",
+      "variant": "candidate"
+    }
+  ],
+  "psds": {
+    "candidate": {
+      "boot_demand_already_fulfilled": {
+        "events": [
+          [
+            -59000,
+            0,
+            65536,
+            "wifi",
+            "download"
+          ]
+        ],
+        "work": {
+          "download_locks": 1,
+          "downloads": 1,
+          "event_locks": 1,
+          "injections": 1
+        }
+      },
+      "fresh_offline_demand": {
+        "events": [
+          [
+            -60000,
+            0,
+            65536,
+            "wifi",
+            "download"
+          ],
+          [
+            0,
+            200,
+            65536,
+            "cellular",
+            "download"
+          ]
+        ],
+        "work": {
+          "download_locks": 2,
+          "downloads": 2,
+          "event_locks": 3,
+          "injections": 2
+        }
+      },
+      "prior_failure_recovery": {
+        "events": [
+          [
+            0,
+            200,
+            65536,
+            "cellular",
+            "download"
+          ]
+        ],
+        "work": {
+          "download_locks": 2,
+          "downloads": 2,
+          "event_locks": 2,
+          "injections": 1
+        }
+      },
+      "reconnect_dequeued_before_success": {
+        "events": [
+          [
+            0,
+            0,
+            65536,
+            "wifi",
+            "download"
+          ]
+        ],
+        "work": {
+          "download_locks": 1,
+          "downloads": 1,
+          "event_locks": 2,
+          "injections": 1
+        }
+      }
+    },
+    "prior": {
+      "boot_demand_already_fulfilled": {
+        "events": [
+          [
+            -59000,
+            0,
+            65536,
+            "wifi",
+            "download"
+          ],
+          [
+            0,
+            200,
+            65536,
+            "cellular",
+            "download"
+          ]
+        ],
+        "work": {
+          "download_locks": 2,
+          "downloads": 2,
+          "event_locks": 2,
+          "injections": 2
+        }
+      },
+      "fresh_offline_demand": {
+        "events": [
+          [
+            -60000,
+            0,
+            65536,
+            "wifi",
+            "download"
+          ],
+          [
+            0,
+            200,
+            65536,
+            "cellular",
+            "download"
+          ]
+        ],
+        "work": {
+          "download_locks": 2,
+          "downloads": 2,
+          "event_locks": 3,
+          "injections": 2
+        }
+      },
+      "prior_failure_recovery": {
+        "events": [
+          [
+            0,
+            200,
+            65536,
+            "cellular",
+            "download"
+          ]
+        ],
+        "work": {
+          "download_locks": 2,
+          "downloads": 2,
+          "event_locks": 2,
+          "injections": 1
+        }
+      },
+      "reconnect_dequeued_before_success": {
+        "events": [
+          [
+            0,
+            0,
+            65536,
+            "wifi",
+            "download"
+          ],
+          [
+            0,
+            200,
+            65536,
+            "cellular",
+            "download"
+          ]
+        ],
+        "work": {
+          "download_locks": 2,
+          "downloads": 2,
+          "event_locks": 2,
+          "injections": 2
+        }
+      }
+    },
+    "upstream": {
+      "boot_demand_already_fulfilled": {
+        "events": [
+          [
+            -59000,
+            0,
+            65536,
+            "wifi",
+            "download"
+          ],
+          [
+            0,
+            200,
+            65536,
+            "cellular",
+            "download"
+          ]
+        ],
+        "work": {
+          "download_locks": 2,
+          "downloads": 2,
+          "event_locks": 2,
+          "injections": 2
+        }
+      },
+      "fresh_offline_demand": {
+        "events": [
+          [
+            -60000,
+            0,
+            65536,
+            "wifi",
+            "download"
+          ],
+          [
+            0,
+            200,
+            65536,
+            "cellular",
+            "download"
+          ]
+        ],
+        "work": {
+          "download_locks": 2,
+          "downloads": 2,
+          "event_locks": 3,
+          "injections": 2
+        }
+      },
+      "prior_failure_recovery": {
+        "events": [
+          [
+            0,
+            200,
+            65536,
+            "cellular",
+            "download"
+          ]
+        ],
+        "work": {
+          "download_locks": 2,
+          "downloads": 2,
+          "event_locks": 2,
+          "injections": 1
+        }
+      },
+      "reconnect_dequeued_before_success": {
+        "events": [
+          [
+            0,
+            0,
+            65536,
+            "wifi",
+            "download"
+          ],
+          [
+            0,
+            200,
+            65536,
+            "cellular",
+            "download"
+          ]
+        ],
+        "work": {
+          "download_locks": 2,
+          "downloads": 2,
+          "event_locks": 2,
+          "injections": 2
+        }
+      }
+    }
+  },
+  "source_hashes": {
+    "ipsec_candidate_patch_sha256": "6eb88873ba3311e9d7d5e4042f94bccd49d43aa16562f70089b37bdaeb3bc0a1",
+    "ipsec_stock_git_blobs": {
+      "keepalive/HardwareKeepaliveImpl.java": "5433a80300a50c434259a78062eb89a4bfcaac7b",
+      "keepalive/IkeNattKeepalive.java": "bb2f92c1fbba82c98a3d2596950151c1a09b9f65",
+      "keepalive/SoftwareKeepaliveImpl.java": "b0e0309f40dc845bd703c434554b3aa00f4e01d2",
+      "net/IkeConnectionController.java": "7d6a2d9544dbebc3e59da2064cc46a50b6d9880f",
+      "utils/IkeAlarm.java": "7cf106abb83f683827908b6fb73b1487bda8af34"
+    },
+    "ntp_sha256": {
+      "candidate": {
+        "core/java/android/util/NtpTrustedTime.java": "c3b42702f25a643ac622f09ee24f8b51c29e9c73b890109a17aabed7213c3fdb",
+        "core/java/android/util/TrustedTime.java": "02ca19d2c9778a0a7c5b4e5bd81e7371406f58a1ebe952a053472c2fa92c95f7",
+        "services/core/java/com/android/server/location/gnss/ExponentialBackOff.java": "46a1be0f9da17891cc3722e5c7a01ea3fd709ae5f7edcb944ee25ff926048f42",
+        "services/core/java/com/android/server/location/gnss/NetworkTimeHelper.java": "38729336b7e459addfb51016a3b983c1136a73559c8cdf32cde0aa9aefd03b78",
+        "services/core/java/com/android/server/location/gnss/NtpNetworkTimeHelper.java": "0040e41ca743473649c1695de32a58826a40855f846ff25da403d18884041fdd",
+        "services/core/java/com/android/server/timedetector/NetworkTimeUpdateService.java": "20d303325baea696eec3f4be1e42344fce34e90fcbd6567bd101b57d6b4cd789"
+      },
+      "prior": {
+        "core/java/android/util/NtpTrustedTime.java": "c84046006fd5c8efddfa4c39a10deb33b8db44e26e326987404a2afbeebba461",
+        "core/java/android/util/TrustedTime.java": "02ca19d2c9778a0a7c5b4e5bd81e7371406f58a1ebe952a053472c2fa92c95f7",
+        "services/core/java/com/android/server/location/gnss/ExponentialBackOff.java": "46a1be0f9da17891cc3722e5c7a01ea3fd709ae5f7edcb944ee25ff926048f42",
+        "services/core/java/com/android/server/location/gnss/NetworkTimeHelper.java": "38729336b7e459addfb51016a3b983c1136a73559c8cdf32cde0aa9aefd03b78",
+        "services/core/java/com/android/server/location/gnss/NtpNetworkTimeHelper.java": "e9c216635284fa3702010b9239f95dba1e69be731715bc7cbe883bedc8959316",
+        "services/core/java/com/android/server/timedetector/NetworkTimeUpdateService.java": "e690643b63db5745c33840e3adc8f739f77086b7de97aa2529b9f0b13d85cbfe"
+      },
+      "upstream": {
+        "core/java/android/util/NtpTrustedTime.java": "c84046006fd5c8efddfa4c39a10deb33b8db44e26e326987404a2afbeebba461",
+        "core/java/android/util/TrustedTime.java": "02ca19d2c9778a0a7c5b4e5bd81e7371406f58a1ebe952a053472c2fa92c95f7",
+        "services/core/java/com/android/server/location/gnss/ExponentialBackOff.java": "46a1be0f9da17891cc3722e5c7a01ea3fd709ae5f7edcb944ee25ff926048f42",
+        "services/core/java/com/android/server/location/gnss/NetworkTimeHelper.java": "38729336b7e459addfb51016a3b983c1136a73559c8cdf32cde0aa9aefd03b78",
+        "services/core/java/com/android/server/location/gnss/NtpNetworkTimeHelper.java": "e9c216635284fa3702010b9239f95dba1e69be731715bc7cbe883bedc8959316",
+        "services/core/java/com/android/server/timedetector/NetworkTimeUpdateService.java": "e690643b63db5745c33840e3adc8f739f77086b7de97aa2529b9f0b13d85cbfe"
+      }
+    },
+    "psds_sha256": {
+      "candidate": "04b49ce7feaff213ffb646aa769faf4b566e2537d11a44a3aaaf53851ff07956",
+      "prior": "bc98ef24886143085f2bdfb48b7e9ffee124a78b09b96af299ccf1b17b161264",
+      "upstream": "34fb6154299f17498163b3bf884ae78f9db56a8bdbad85556dddbfbe3bb9245d"
+    },
+    "sync_sha256": {
+      "candidate": [
+        "743fcb6cdf89affb8f4ba45d0af8ba96eb969f9001f912392ab9ad06d307ebf7",
+        "7be19efe15b2de8574d80a45d36d6345d3f5a83e7f2247f2eafdfbc863e5f529",
+        "8b8199f7de8f7ad42620d1560d9b312b0e2d623fe333c2e7dbfda2990a170997"
+      ],
+      "fork": [
+        "5cfd272d51e96e1c8790f41b7c90eea20095099cecbc537c6b778121f27881f0",
+        "7be19efe15b2de8574d80a45d36d6345d3f5a83e7f2247f2eafdfbc863e5f529",
+        "8b8199f7de8f7ad42620d1560d9b312b0e2d623fe333c2e7dbfda2990a170997"
+      ],
+      "upstream": [
+        "a501ba36349a1964ffbaa8d0b05666806e25ad5c51733441053d3a1d07b714e4",
+        "1f10b9bac36c08e2c90577245ffcdd5859b468cfa041166f416caa5819f4593e",
+        "8b8199f7de8f7ad42620d1560d9b312b0e2d623fe333c2e7dbfda2990a170997"
+      ]
+    }
+  },
+  "sync": {
+    "candidate": {
+      "CANCEL_RACE": {
+        "events": [
+          [
+            0,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            11000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            15000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ]
+        ],
+        "work": {
+          "cancels": 1,
+          "completions": 1,
+          "starts": 2
+        }
+      },
+      "ELIGIBLE_EXPEDITED": {
+        "events": [
+          [
+            0,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            1000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            5000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            11000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            15000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ]
+        ],
+        "work": {
+          "cancels": 1,
+          "completions": 2,
+          "starts": 3
+        }
+      },
+      "IO_FAILURE": {
+        "events": [
+          [
+            0,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            31602,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            35602,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ]
+        ],
+        "work": {
+          "cancels": 0,
+          "completions": 1,
+          "starts": 2
+        }
+      },
+      "LOST_ACCESS": {
+        "events": [
+          [
+            0,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            4000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ]
+        ],
+        "work": {
+          "cancels": 0,
+          "completions": 1,
+          "starts": 1
+        }
+      },
+      "LOST_ACCOUNT": {
+        "events": [
+          [
+            0,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            4000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ]
+        ],
+        "work": {
+          "cancels": 0,
+          "completions": 1,
+          "starts": 1
+        }
+      },
+      "LOWER_OR_EQUAL_BIAS": {
+        "events": [
+          [
+            0,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            4000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            11000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            15000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ]
+        ],
+        "work": {
+          "cancels": 0,
+          "completions": 2,
+          "starts": 2
+        }
+      },
+      "NO_OVERLAP": {
+        "events": [
+          [
+            0,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            4000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ]
+        ],
+        "work": {
+          "cancels": 0,
+          "completions": 1,
+          "starts": 1
+        }
+      },
+      "PARALLEL_ACCOUNTS": {
+        "events": [
+          [
+            0,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            1000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            4000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            5000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ]
+        ],
+        "work": {
+          "cancels": 0,
+          "completions": 2,
+          "starts": 2
+        }
+      },
+      "SETTINGS_OVERRIDE": {
+        "events": [
+          [
+            0,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            1000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            5000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            11000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            15000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ]
+        ],
+        "work": {
+          "cancels": 1,
+          "completions": 2,
+          "starts": 3
+        }
+      },
+      "STALE_EXPEDITED": {
+        "events": [
+          [
+            0,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            4000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ]
+        ],
+        "work": {
+          "cancels": 0,
+          "completions": 1,
+          "starts": 1
+        }
+      },
+      "TIMEOUT": {
+        "events": [
+          [
+            0,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            31602,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            35602,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ]
+        ],
+        "work": {
+          "cancels": 1,
+          "completions": 1,
+          "starts": 2
+        }
+      }
+    },
+    "prior": {
+      "CANCEL_RACE": {
+        "events": [
+          [
+            0,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            11000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            15000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ]
+        ],
+        "work": {
+          "cancels": 1,
+          "completions": 1,
+          "starts": 2
+        }
+      },
+      "ELIGIBLE_EXPEDITED": {
+        "events": [
+          [
+            0,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            1000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            5000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            11000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            15000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ]
+        ],
+        "work": {
+          "cancels": 1,
+          "completions": 2,
+          "starts": 3
+        }
+      },
+      "IO_FAILURE": {
+        "events": [
+          [
+            0,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            31602,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            35602,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ]
+        ],
+        "work": {
+          "cancels": 0,
+          "completions": 1,
+          "starts": 2
+        }
+      },
+      "LOST_ACCESS": {
+        "events": [
+          [
+            0,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            11000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            15000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ]
+        ],
+        "work": {
+          "cancels": 1,
+          "completions": 1,
+          "starts": 2
+        }
+      },
+      "LOST_ACCOUNT": {
+        "events": [
+          [
+            0,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            11000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            15000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ]
+        ],
+        "work": {
+          "cancels": 1,
+          "completions": 1,
+          "starts": 2
+        }
+      },
+      "LOWER_OR_EQUAL_BIAS": {
+        "events": [
+          [
+            0,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            4000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            11000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            15000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ]
+        ],
+        "work": {
+          "cancels": 0,
+          "completions": 2,
+          "starts": 2
+        }
+      },
+      "NO_OVERLAP": {
+        "events": [
+          [
+            0,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            4000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ]
+        ],
+        "work": {
+          "cancels": 0,
+          "completions": 1,
+          "starts": 1
+        }
+      },
+      "PARALLEL_ACCOUNTS": {
+        "events": [
+          [
+            0,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            1000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            4000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            5000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ]
+        ],
+        "work": {
+          "cancels": 0,
+          "completions": 2,
+          "starts": 2
+        }
+      },
+      "SETTINGS_OVERRIDE": {
+        "events": [
+          [
+            0,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            1000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            5000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            11000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            15000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ]
+        ],
+        "work": {
+          "cancels": 1,
+          "completions": 2,
+          "starts": 3
+        }
+      },
+      "STALE_EXPEDITED": {
+        "events": [
+          [
+            0,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            11000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            15000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ]
+        ],
+        "work": {
+          "cancels": 1,
+          "completions": 1,
+          "starts": 2
+        }
+      },
+      "TIMEOUT": {
+        "events": [
+          [
+            0,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            31602,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            35602,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ]
+        ],
+        "work": {
+          "cancels": 1,
+          "completions": 1,
+          "starts": 2
+        }
+      }
+    },
+    "upstream": {
+      "CANCEL_RACE": {
+        "events": [
+          [
+            0,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            11000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            15000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ]
+        ],
+        "work": {
+          "cancels": 1,
+          "completions": 1,
+          "starts": 2
+        }
+      },
+      "ELIGIBLE_EXPEDITED": {
+        "events": [
+          [
+            0,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            1000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            5000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            11000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            15000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ]
+        ],
+        "work": {
+          "cancels": 1,
+          "completions": 2,
+          "starts": 3
+        }
+      },
+      "IO_FAILURE": {
+        "events": [
+          [
+            0,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            31602,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            35602,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ]
+        ],
+        "work": {
+          "cancels": 0,
+          "completions": 1,
+          "starts": 2
+        }
+      },
+      "LOST_ACCESS": {
+        "events": [
+          [
+            0,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            11000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            15000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ]
+        ],
+        "work": {
+          "cancels": 1,
+          "completions": 1,
+          "starts": 2
+        }
+      },
+      "LOST_ACCOUNT": {
+        "events": [
+          [
+            0,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            11000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            15000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ]
+        ],
+        "work": {
+          "cancels": 1,
+          "completions": 1,
+          "starts": 2
+        }
+      },
+      "LOWER_OR_EQUAL_BIAS": {
+        "events": [
+          [
+            0,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            4000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            11000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            15000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ]
+        ],
+        "work": {
+          "cancels": 0,
+          "completions": 2,
+          "starts": 2
+        }
+      },
+      "NO_OVERLAP": {
+        "events": [
+          [
+            0,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            4000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ]
+        ],
+        "work": {
+          "cancels": 0,
+          "completions": 1,
+          "starts": 1
+        }
+      },
+      "PARALLEL_ACCOUNTS": {
+        "events": [
+          [
+            0,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            1000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            4000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            5000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ]
+        ],
+        "work": {
+          "cancels": 0,
+          "completions": 2,
+          "starts": 2
+        }
+      },
+      "SETTINGS_OVERRIDE": {
+        "events": [
+          [
+            0,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            1000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            5000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            11000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            15000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ]
+        ],
+        "work": {
+          "cancels": 1,
+          "completions": 2,
+          "starts": 3
+        }
+      },
+      "STALE_EXPEDITED": {
+        "events": [
+          [
+            0,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            11000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            15000,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ]
+        ],
+        "work": {
+          "cancels": 1,
+          "completions": 1,
+          "starts": 2
+        }
+      },
+      "TIMEOUT": {
+        "events": [
+          [
+            0,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            31602,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ],
+          [
+            35602,
+            0,
+            32768,
+            "cellular",
+            "chunk"
+          ]
+        ],
+        "work": {
+          "cancels": 1,
+          "completions": 1,
+          "starts": 2
+        }
+      }
+    }
+  }
+}
