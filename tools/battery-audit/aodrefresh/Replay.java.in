@@ -18,6 +18,7 @@ public final class Replay {
             DozeMachine.State.DOZE_SUSPEND_TRIGGERS;
     private static final DozeMachine.State FINISH = DozeMachine.State.FINISH;
     private static long now;
+    private static long wallOffset;
 
     @interface AnyThread {}
     @interface MainThread {}
@@ -31,7 +32,7 @@ public final class Replay {
         static long elapsedRealtime() { return now; }
     }
     static class System {
-        static long currentTimeMillis() { return 60_000 + now; }
+        static long currentTimeMillis() { return wallOffset + now; }
     }
     static class Formatter {
         static String formatShortElapsedTime(Context context, long delay) {
@@ -47,7 +48,7 @@ public final class Replay {
             DOZE, DOZE_AOD, DOZE_AOD_DOCKED, DOZE_AOD_PAUSED, DOZE_AOD_PAUSING,
             DOZE_SUSPEND_TRIGGERS, DOZE_REQUEST_PULSE, DOZE_PULSING,
             DOZE_PULSING_BRIGHT, DOZE_PULSING_WITHOUT_UI, DOZE_PULSING_AUTH_UI,
-            DOZE_PULSE_DONE, INITIALIZED, FINISH
+            DOZE_PULSE_DONE, UNINITIALIZED, INITIALIZED, FINISH
         }
         interface Part {
             void transitionTo(State oldState, State newState);
@@ -125,25 +126,67 @@ public final class Replay {
         void execute(Runnable runnable);
     }
     static class AlarmManager {
+        static final int ELAPSED_REALTIME_WAKEUP = 2;
+        interface OnAlarmListener {
+            void onAlarm();
+        }
+        record PendingAlarm(Handler handler, Runnable dispatch, long due) {}
+        final Map<OnAlarmListener, PendingAlarm> pending = new HashMap<>();
         int scheduled;
+        int canceled;
+
+        void setExact(int type, long time, String tag, OnAlarmListener listener, Handler handler) {
+            expect(type, ELAPSED_REALTIME_WAKEUP, "alarm type");
+            expect(tag, "doze_time_tick", "alarm tag");
+            remove(listener);
+            scheduled++;
+            Runnable dispatch = () -> {
+                pending.remove(listener);
+                listener.onAlarm();
+            };
+            pending.put(listener, new PendingAlarm(handler, dispatch, time));
+            handler.postDelayed(dispatch, Math.max(0, time - now));
+        }
+
+        private void remove(OnAlarmListener listener) {
+            PendingAlarm removed = pending.remove(listener);
+            if (removed != null) {
+                removed.handler().removeCallbacks(removed.dispatch());
+            }
+        }
+
+        void cancel(OnAlarmListener listener) {
+            canceled++;
+            remove(listener);
+        }
+
+        OnAlarmListener takeNext() {
+            OnAlarmListener listener = pending.entrySet().stream()
+                    .min(Comparator.comparingLong(alarm -> alarm.getValue().due()))
+                    .orElseThrow().getKey();
+            remove(listener);
+            return listener;
+        }
     }
-    static class AlarmTimeout {
+    static class AlarmTimeout implements AlarmManager.OnAlarmListener {
         static final int MODE_RESCHEDULE_IF_SCHEDULED = 1;
         final AlarmManager alarm;
         final Handler handler;
-        final Runnable callback;
+        final AlarmManager.OnAlarmListener callback;
 
-        AlarmTimeout(AlarmManager alarm, Runnable callback, String tag, Handler handler) {
+        AlarmTimeout(AlarmManager alarm, AlarmManager.OnAlarmListener callback, String tag,
+                Handler handler) {
             this.alarm = alarm;
             this.callback = callback;
             this.handler = handler;
         }
         boolean schedule(long delay, int mode) {
-            cancel();
-            alarm.scheduled++;
-            return handler.postDelayed(callback, delay);
+            alarm.setExact(AlarmManager.ELAPSED_REALTIME_WAKEUP, now + delay, "doze_time_tick",
+                    this, handler);
+            return true;
         }
-        void cancel() { handler.removeCallbacks(callback); }
+        void cancel() { alarm.cancel(this); }
+        public void onAlarm() { callback.onAlarm(); }
     }
 
     interface WakeLock {
@@ -164,6 +207,7 @@ public final class Replay {
     static class MeasuredWakeLock implements WakeLock {
         final Map<String, Integer> reasons = new HashMap<>();
         int count;
+        int acquires;
         long changedAt;
         long heldMs;
         long referenceMs;
@@ -179,6 +223,7 @@ public final class Replay {
             updateTime();
             reasons.merge(reason, 1, Integer::sum);
             count++;
+            acquires++;
         }
         public void release(String reason) {
             updateTime();
@@ -205,7 +250,11 @@ public final class Replay {
                 new DelayedWakeLock(background, lock), host, ui, background,
                 new DozeParameters(), background::post, new DozeLog());
 
-        Fixture() { now = 0; }
+        Fixture() {
+            now = 0;
+            wallOffset = 60_000;
+            instance.setDozeMachine(new DozeMachine());
+        }
 
         void state(DozeMachine.State previous, DozeMachine.State next) {
             instance.transitionTo(previous, next);

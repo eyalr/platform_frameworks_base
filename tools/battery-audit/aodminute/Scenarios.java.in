@@ -1,0 +1,148 @@
+    static void report(Fixture f, String scenario, long end, List<Long> ticks, int arms,
+            int cancels, int acquires, int outstanding) {
+        f.loop.advanceTo(end);
+        f.lock.updateTime();
+        expect(f.host.ticks, ticks, scenario + " tick times");
+        expect(f.alarm.scheduled, arms, scenario + " alarm arms");
+        expect(f.alarm.canceled, cancels, scenario + " alarm cancellations");
+        expect(f.lock.acquires, acquires, scenario + " lock acquisitions");
+        expect(f.lock.count, outstanding, scenario + " outstanding lock references");
+        String times = ticks.size() > 10 ? ticks.getFirst() + ".." + ticks.getLast()
+                : f.host.ticks.toString().replace(" ", "");
+        java.lang.System.out.printf("%s\t%d\t%s\t%d\t%d\t%d\t%d\t%d%n", scenario,
+                ticks.size(), times, arms, cancels, acquires,
+                f.lock.heldMs, outstanding);
+    }
+
+    static Fixture visible() {
+        Fixture f = new Fixture();
+        f.state(DozeMachine.State.INITIALIZED, DOZE_AOD);
+        return f;
+    }
+
+    static void timeZoneCase(String name, String zone, String wallTime, List<Long> expected,
+            long end) {
+        java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone(zone));
+        Fixture f = new Fixture();
+        wallOffset = java.time.Instant.parse(wallTime).toEpochMilli();
+        f.state(DozeMachine.State.INITIALIZED, DOZE_AOD);
+        report(f, name, end, expected, expected.size() + 1, 0, expected.size(), 0);
+    }
+
+    public static void main(String[] args) {
+        boolean candidate = args[0].equals("candidate");
+        java.util.Locale.setDefault(java.util.Locale.ROOT);
+        java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("UTC"));
+        java.lang.System.out.println("scenario\ttick_count\ttick_times_ms\talarm_arms\talarm_cancels\t"
+                + "lock_acquires\tnominal_lock_held_ms\trefs_at_end");
+        Fixture f = visible();
+        report(f, "visible_three_minutes", 180_100, List.of(60_000L, 120_000L, 180_000L),
+                4, 0, 3, 0);
+
+        f = visible();
+        List<Long> eightHours = java.util.stream.LongStream.rangeClosed(1, 480)
+                .map(minute -> minute * 60_000L).boxed().toList();
+        report(f, "visible_eight_hours", 28_800_100, eightHours, 481, 0, 480, 0);
+
+        f = visible();
+        f.loop.advanceTo(10_000);
+        f.state(DOZE_AOD, DOZE_AOD_PAUSED);
+        report(f, "paused_eight_hours", 28_810_100, List.of(), 1, 1, 0, 0);
+
+        f = visible();
+        f.loop.advanceTo(30_000);
+        f.state(DOZE_AOD, DOZE_AOD_DOCKED);
+        f.loop.advanceTo(90_000);
+        f.state(DOZE_AOD_DOCKED, DOZE_AOD_PAUSING);
+        report(f, "docked_and_pausing_stay_visible", 120_100, List.of(60_000L, 120_000L),
+                3, 0, 2, 0);
+
+        f = new Fixture();
+        f.loop.advanceTo(59_800);
+        f.state(DOZE, DOZE_AOD);
+        report(f, "visible_overlap_with_followup", 60_400, List.of(59_800L, 60_000L, 60_300L),
+                2, 0, 2, 0);
+
+        for (DozeMachine.State pulse : List.of(DozeMachine.State.DOZE_PULSING,
+                DozeMachine.State.DOZE_PULSING_BRIGHT, DozeMachine.State.DOZE_PULSING_WITHOUT_UI,
+                DozeMachine.State.DOZE_PULSING_AUTH_UI)) {
+            f = new Fixture();
+            f.state(DOZE, DozeMachine.State.DOZE_REQUEST_PULSE);
+            f.state(DozeMachine.State.DOZE_REQUEST_PULSE, pulse);
+            report(f, pulse.name().toLowerCase(java.util.Locale.ROOT), 60_100,
+                    List.of(60_000L), 2, 0, 1, 0);
+        }
+
+        f = visible();
+        f.loop.advanceTo(10_000);
+        f.state(DOZE_AOD, DOZE_AOD_PAUSED);
+        f.state(DOZE_AOD_PAUSED, DOZE_AOD);
+        report(f, "resume_before_bg_cancel", 60_100, List.of(10_000L, 10_500L, 60_000L),
+                3, 1, 2, 0);
+
+        f = visible();
+        var queued = f.alarm.takeNext();
+        f.loop.advanceTo(60_000);
+        f.state(DOZE_AOD, DOZE_AOD_PAUSED);
+        queued.onAlarm();
+        report(f, "dispatched_alarm_after_hide", 60_100,
+                candidate ? List.of() : List.of(60_000L), 1, 0, candidate ? 0 : 1, 0);
+
+        f = visible();
+        queued = f.alarm.takeNext();
+        f.loop.advanceTo(60_000);
+        f.state(DOZE_AOD, DOZE_AOD_PAUSED);
+        f.state(DOZE_AOD_PAUSED, DOZE_AOD);
+        // Let cancellation complete before the older, already-dispatched callback arrives.
+        f.loop.advanceTo(60_000);
+        queued.onAlarm();
+        report(f, "old_dispatch_after_resume", 120_100,
+                candidate ? List.of(60_000L, 60_500L, 120_000L)
+                        : List.of(60_000L, 60_000L, 60_500L, 120_000L),
+                candidate ? 3 : 4, 1, candidate ? 2 : 3, 0);
+
+        f = visible();
+        queued = f.alarm.takeNext();
+        f.loop.advanceTo(60_000);
+        queued.onAlarm();
+        f.state(DOZE_AOD, FINISH);
+        report(f, "posted_tick_after_finish", 60_100,
+                candidate ? List.of() : List.of(60_000L), 2, 1, 1, 0);
+
+        f = visible();
+        f.instance.destroy();
+        report(f, "destroy_without_transition", 300_100,
+                candidate ? List.of() : List.of(60_000L, 120_000L, 180_000L, 240_000L, 300_000L),
+                candidate ? 1 : 6, candidate ? 1 : 0, candidate ? 0 : 5, 0);
+
+        f = visible();
+        f.ui.reject = true;
+        report(f, "handler_rejects_tick", 60_100, List.of(), 2, 0, 1, candidate ? 0 : 1);
+
+        f = visible();
+        f.loop.advanceTo(30_000);
+        wallOffset += 30_000;
+        report(f, "forward_wall_clock_correction", 150_100, List.of(60_000L, 90_000L, 150_000L),
+                4, 0, 3, 0);
+
+        f = visible();
+        f.loop.advanceTo(30_000);
+        wallOffset -= 15_000;
+        report(f, "backward_wall_clock_correction", 135_100, List.of(60_000L, 75_000L, 135_000L),
+                4, 0, 3, 0);
+
+        f = visible();
+        f.loop.advanceTo(30_000);
+        java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("Asia/Kathmandu"));
+        report(f, "zone_change_while_armed", 120_100, List.of(60_000L, 120_000L), 3, 0, 2, 0);
+
+        timeZoneCase("spring_forward", "America/Los_Angeles", "2025-03-09T09:59:29Z",
+                List.of(31_000L, 91_000L, 151_000L), 151_100);
+        timeZoneCase("first_fall_back_hour", "America/Los_Angeles", "2025-11-02T08:59:29Z",
+                candidate ? List.of(31_000L, 91_000L, 151_000L) : List.of(), 151_100);
+        timeZoneCase("second_fall_back_hour", "America/Los_Angeles", "2025-11-02T09:01:29Z",
+                List.of(31_000L, 91_000L, 151_000L), 151_100);
+        timeZoneCase("fractional_hour_zone", "Asia/Kathmandu", "2025-11-02T09:01:29Z",
+                List.of(31_000L, 91_000L, 151_000L), 151_100);
+    }
+}

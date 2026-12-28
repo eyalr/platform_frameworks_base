@@ -1,0 +1,4 @@
+source	iterations_per_run	median_ns_per_calculation	median_jvm_bytes_per_calculation	checksum
+upstream	100000	1064.52	560.00	3000090000
+baseline	100000	817.20	560.00	3000090000
+candidate	100000	6.71	0.00	3000090000

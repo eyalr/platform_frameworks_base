@@ -1,0 +1,53 @@
+import java.lang.management.ManagementFactory;
+import java.util.Arrays;
+import java.util.Calendar;
+import java.util.TimeZone;
+
+import com.sun.management.ThreadMXBean;
+
+public final class Benchmark {
+    private static final int BATCH = 100_000;
+    private static final int RUNS = 7;
+    private static volatile long sink;
+
+    /* round method */
+
+    private static long delay(long time) {
+        /* delay formula */
+    }
+
+    private static void runBatch(long wallTime) {
+        long total = 0;
+        for (int i = 0; i < BATCH; i++) {
+            total += delay(wallTime + 73_027L * i);
+        }
+        sink = total;
+    }
+
+    public static void main(String[] args) {
+        java.util.Locale.setDefault(java.util.Locale.ROOT);
+        TimeZone.setDefault(TimeZone.getTimeZone("Asia/Kathmandu"));
+        var bean = (ThreadMXBean) ManagementFactory.getThreadMXBean();
+        long thread = Thread.currentThread().threadId();
+        bean.setThreadAllocatedMemoryEnabled(true);
+        long wallTime = 1_735_689_600_000L;
+        for (int warmup = 0; warmup < 5; warmup++) {
+            runBatch(wallTime + warmup);
+        }
+        double[] times = new double[RUNS];
+        double[] bytes = new double[RUNS];
+        for (int run = 0; run < RUNS; run++) {
+            long allocated = bean.getThreadAllocatedBytes(thread);
+            long start = System.nanoTime();
+            runBatch(wallTime + run);
+            times[run] = (System.nanoTime() - start) / (double) BATCH;
+            bytes[run] = (bean.getThreadAllocatedBytes(thread) - allocated) / (double) BATCH;
+        }
+        Arrays.sort(times);
+        Arrays.sort(bytes);
+        System.out.println("iterations_per_run\tmedian_ns_per_calculation\t"
+                + "median_jvm_bytes_per_calculation\tchecksum");
+        System.out.printf(java.util.Locale.ROOT, "%d\t%.2f\t%.2f\t%d%n",
+                BATCH, times[RUNS / 2], bytes[RUNS / 2], sink);
+    }
+}

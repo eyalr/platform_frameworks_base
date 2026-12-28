@@ -1,0 +1,10 @@
+snapshot,scenario,timer_callbacks,primary_arms,secondary_arms,event_callbacks
+upstream,prompt_check_results,120,120,0,120
+upstream,primary_clears_disagreement,60,61,120,1
+upstream,persistent_disagreement,2,3,3,3
+prior,prompt_check_results,120,120,0,120
+prior,primary_clears_disagreement,60,61,120,1
+prior,persistent_disagreement,2,3,3,3
+candidate,prompt_check_results,0,120,0,120
+candidate,primary_clears_disagreement,0,1,60,1
+candidate,persistent_disagreement,2,3,3,3
