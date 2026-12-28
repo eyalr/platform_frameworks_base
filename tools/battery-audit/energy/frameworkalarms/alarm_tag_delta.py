@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare nine allowlisted Android alarm delivery counters locally."""
+"""Compare allowlisted Android alarm delivery counters locally."""
 
 import argparse
 import importlib.util
@@ -17,6 +17,7 @@ ALARM_TAGS = {
     "DeviceIdleController.motion_registration": ("device_idle_motion_registration", "android"),
     "DeviceIdleController.motion": ("device_idle_motion", "android"),
     "DeviceIdleController.sensing": ("device_idle_sensing", "android"),
+    "AnyMotionDetector": ("any_motion_resume", "android"),
 }
 ELAPSED = re.compile(r"^  nowRTC=[^\n]* nowELAPSED=([0-9]{1,19})$", re.MULTILINE)
 SYSTEMUI_UID = re.compile(r"1000|u[0-9]{1,5}(?:a|s)[0-9]{1,5}")

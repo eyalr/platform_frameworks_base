@@ -11,6 +11,8 @@ TTL = "com.android.server.notification.TimeToLiveHelper"
 WIDGET = "android.appwidget.action.APPWIDGET_UPDATE"
 DOZE = "doze_time_tick"
 DEEP = "DeviceIdleController.deep"
+MOTION_RESUME = "AnyMotionDetector"
+MOTION_RESUME_ABSENT = "any_motion_resume\tabsent\t-\t-"
 IDLE_ABSENT = tuple(
     f"device_idle_{name}\tabsent\t-\t-"
     for name in ("light", "motion_registration", "motion", "sensing")
@@ -69,20 +71,22 @@ def main(framework):
     succeeded(run(framework, before, after),
               "audio_music_active\tobserved\t3\t2", "notification_ttl\tobserved\t0\t0",
               "widget_update\tobserved\t10\t10", "doze_time_tick\tobserved\t2\t2",
-              "device_idle_deep\tobserved\t1\t1", *IDLE_ABSENT)
+              "device_idle_deep\tobserved\t1\t1", *IDLE_ABSENT, MOTION_RESUME_ABSENT)
     rejected(run(framework, before, ambiguous))
     rejected(run(framework, before, after.replace("u0a123:com.android.systemui",
                                                   "u0a999:com.android.systemui")))
     succeeded(run(framework, before, ambiguous, ("--systemui-uid", "u0a999")),
               "audio_music_active\tobserved\t3\t2", "notification_ttl\tobserved\t0\t0",
               "widget_update\tobserved\t10\t10", "doze_time_tick\tobserved\t28\t28",
-              "device_idle_deep\tobserved\t1\t1", *IDLE_ABSENT)
+              "device_idle_deep\tobserved\t1\t1", *IDLE_ABSENT, MOTION_RESUME_ABSENT)
     empty_first = snapshot(1000, [])
     empty_last = snapshot(2000, [])
-    succeeded(run(framework, empty_first, empty_last),
-              "audio_music_active\tabsent\t-\t-", "notification_ttl\tabsent\t-\t-",
-              "widget_update\tabsent\t-\t-", "doze_time_tick\tabsent\t-\t-",
-              "device_idle_deep\tabsent\t-\t-", *IDLE_ABSENT)
+    other_absent = (
+        "audio_music_active\tabsent\t-\t-", "notification_ttl\tabsent\t-\t-",
+        "widget_update\tabsent\t-\t-", "doze_time_tick\tabsent\t-\t-",
+        "device_idle_deep\tabsent\t-\t-", *IDLE_ABSENT,
+    )
+    succeeded(run(framework, empty_first, empty_last), *other_absent, MOTION_RESUME_ABSENT)
     rejected(run(framework, before, empty_last))
     rejected(run(framework, after, before))
     rejected(run(framework, before, after.replace("4 wakeups:", "5 wakeups:", 1)
@@ -91,7 +95,27 @@ def main(framework):
     rejected(run(framework, before, after.replace("  Alarm manager stats:", PRIVATE)))
     rejected(run(framework, before, after.replace("3 alarms, last", "1 alarms, last", 1)))
     rejected(run(framework, before, after, ("--systemui-uid", PRIVATE)))
-    print("12 synthetic checks passed.")
+    motion_before = snapshot(1000, [
+        ("1000", "android", [("walarm", MOTION_RESUME, 2)]),
+    ])
+    unselected = [
+        ("1000", PRIVATE, [("walarm", MOTION_RESUME, 90)]),
+        ("u0a124", "android", [("walarm", MOTION_RESUME, 91)]),
+    ]
+    motion_after = snapshot(2000, [
+        ("1000", "android", [("walarm", MOTION_RESUME, 3), ("alarm", MOTION_RESUME, 1),
+                             ("walarm", f"{MOTION_RESUME}.{PRIVATE}", 92)]),
+        *unselected,
+    ])
+    succeeded(run(framework, motion_before, motion_after),
+              *other_absent, "any_motion_resume\tobserved\t2\t1")
+    wrong_attribution = snapshot(2000, [
+        ("1000", "android", [("walarm", f"{MOTION_RESUME}.{PRIVATE}", 92)]),
+        *unselected,
+    ])
+    succeeded(run(framework, empty_first, wrong_attribution), *other_absent, MOTION_RESUME_ABSENT)
+    rejected(run(framework, motion_before, wrong_attribution))
+    print("15 synthetic checks passed.")
 
 
 if __name__ == "__main__":
