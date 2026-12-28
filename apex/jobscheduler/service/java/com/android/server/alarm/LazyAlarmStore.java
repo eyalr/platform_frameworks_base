@@ -114,6 +114,12 @@ public class LazyAlarmStore implements AlarmStore {
     }
 
     @Override
+    public boolean hasAlarmDueBy(long elapsedDeadline) {
+        return !mAlarms.isEmpty()
+                && mAlarms.get(mAlarms.size() - 1).getWhenElapsed() <= elapsedDeadline;
+    }
+
+    @Override
     public long getNextWakeupDeliveryTime() {
         final long start = mStatLogger.getTime();
         long nextWakeup = 0;

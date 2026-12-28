@@ -306,6 +306,9 @@ public final class AlarmManagerServiceTest {
         private long mWakeupElapsed;
         private long mNonWakeupElapsed;
         private int mWakeupDisarms;
+        private int mNonWakeupDisarms;
+        private int mWakeupSets;
+        private int mNonWakeupSets;
         private int mFlags; // Flags used to decide what needs to be evaluated.
 
         synchronized long getElapsed() {
@@ -318,16 +321,24 @@ public final class AlarmManagerServiceTest {
             switch (type) {
                 case ELAPSED_REALTIME_WAKEUP:
                     mWakeupElapsed = millisElapsed;
+                    mWakeupSets++;
                     break;
                 case ELAPSED_REALTIME:
                     mNonWakeupElapsed = millisElapsed;
+                    mNonWakeupSets++;
                     break;
             }
         }
 
-        synchronized void disarmWakeup() {
-            mWakeupElapsed = 0;
-            mWakeupDisarms++;
+        synchronized void disarm(int type) {
+            if (type == ELAPSED_REALTIME_WAKEUP) {
+                mWakeupElapsed = 0;
+                mWakeupDisarms++;
+            } else {
+                assertEquals(ELAPSED_REALTIME, type);
+                mNonWakeupElapsed = 0;
+                mNonWakeupDisarms++;
+            }
         }
 
         synchronized long getWakeupElapsed() {
@@ -340,6 +351,18 @@ public final class AlarmManagerServiceTest {
 
         synchronized int getWakeupDisarms() {
             return mWakeupDisarms;
+        }
+
+        synchronized int getNonWakeupDisarms() {
+            return mNonWakeupDisarms;
+        }
+
+        synchronized int getWakeupSets() {
+            return mWakeupSets;
+        }
+
+        synchronized int getNonWakeupSets() {
+            return mNonWakeupSets;
         }
 
         synchronized int getType() {
@@ -404,8 +427,7 @@ public final class AlarmManagerServiceTest {
 
         @Override
         boolean disarmAlarm(int type) {
-            assertEquals(ELAPSED_REALTIME_WAKEUP, type);
-            mTestTimer.disarmWakeup();
+            mTestTimer.disarm(type);
             return true;
         }
 
@@ -1221,6 +1243,58 @@ public final class AlarmManagerServiceTest {
         assertEquals(0, mTestTimer.getWakeupDisarms());
     }
 
+    @Test
+    public void identicalKernelDeadlinesAreOnlyReprogrammedWhenDue() {
+        final long nonWakeupTime = mNowElapsedTest + 10_000;
+        final long wakeupTime = nonWakeupTime + 10_000;
+        setTestAlarm(ELAPSED_REALTIME, nonWakeupTime, getNewMockPendingIntent());
+        setTestAlarm(ELAPSED_REALTIME_WAKEUP, wakeupTime, getNewMockPendingIntent());
+        assertEquals(1, mTestTimer.getNonWakeupSets());
+        assertEquals(1, mTestTimer.getWakeupSets());
+
+        mService.rescheduleKernelAlarmsLocked();
+        assertEquals(1, mTestTimer.getNonWakeupSets());
+        assertEquals(1, mTestTimer.getWakeupSets());
+
+        mNowElapsedTest = nonWakeupTime;
+        mService.rescheduleKernelAlarmsLocked();
+        assertEquals(2, mTestTimer.getNonWakeupSets());
+        assertEquals(1, mTestTimer.getWakeupSets());
+
+        mNowElapsedTest = wakeupTime;
+        mService.rescheduleKernelAlarmsLocked();
+        assertEquals(3, mTestTimer.getNonWakeupSets());
+        assertEquals(2, mTestTimer.getWakeupSets());
+    }
+
+    @Test
+    public void cancelAndReAddOrdinaryNonWakeupKeepsFutureTimer() {
+        final long triggerTime = mNowElapsedTest + 10_000;
+        final PendingIntent operation = getNewMockPendingIntent();
+        setTestAlarm(ELAPSED_REALTIME, triggerTime, operation);
+
+        mService.removeImpl(operation, null);
+        assertEquals(triggerTime, mTestTimer.getNonWakeupElapsed());
+        assertEquals(0, mTestTimer.getNonWakeupDisarms());
+
+        setTestAlarm(ELAPSED_REALTIME, triggerTime, operation);
+        assertEquals(1, mTestTimer.getNonWakeupSets());
+    }
+
+    @Test
+    public void handlerFallbackRepostsIdenticalDeadline() {
+        spyOn(mInjector);
+        doReturn(false).when(mInjector).isAlarmDriverPresent();
+        final long triggerTime = mNowElapsedTest + 10_000;
+        setTestAlarm(ELAPSED_REALTIME, triggerTime, getNewMockPendingIntent());
+
+        mService.rescheduleKernelAlarmsLocked();
+
+        verify(mService.mHandler, times(2)).sendMessageAtTime(any(Message.class), eq(triggerTime));
+        assertEquals(0, mTestTimer.getNonWakeupSets());
+        assertEquals(0, mTestTimer.getNonWakeupDisarms());
+    }
+
     private void testQuotasDeferralOnSet(LongConsumer alarmSetter, int quota, long window)
             throws Exception {
         final long firstTrigger = mNowElapsedTest + 10;
@@ -1840,6 +1914,7 @@ public final class AlarmManagerServiceTest {
         mNowElapsedTest += numAlarms + 5;
         mTestTimer.expire();
         assertEquals(numAlarms, mService.mPendingNonWakeupAlarms.size());
+        assertEquals(mService.mNextNonWakeupDeliveryTime, mTestTimer.getNonWakeupElapsed());
 
         // These alarms should be sent on interactive state change to true
         mService.interactiveStateChangedLocked(false);
@@ -1849,6 +1924,8 @@ public final class AlarmManagerServiceTest {
             verify(pis[i]).send(eq(mMockContext), eq(0), any(Intent.class), any(),
                     any(Handler.class), isNull(), any());
         }
+        assertEquals(0, mTestTimer.getNonWakeupElapsed());
+        assertEquals(1, mTestTimer.getNonWakeupDisarms());
     }
 
     /**
@@ -1859,9 +1936,13 @@ public final class AlarmManagerServiceTest {
     public void allNonWakeupAlarmsSentAtomically() throws Exception {
         final int numAlarms = 5;
         final AtomicInteger alarmsFired = new AtomicInteger(0);
+        final PendingIntent nextOperation = getNewMockPendingIntent();
         for (int i = 0; i < numAlarms; i++) {
             final IAlarmListener listener = getNewListener(() -> {
-                alarmsFired.incrementAndGet();
+                if (alarmsFired.incrementAndGet() == 1) {
+                    setTestAlarm(ELAPSED_REALTIME,
+                            mService.mNextNonWakeupDeliveryTime + 10_000, nextOperation);
+                }
                 mService.mPendingNonWakeupAlarms.clear();
             });
             setTestAlarmWithListener(ELAPSED_REALTIME, mNowElapsedTest + i + 5, listener);
@@ -1871,6 +1952,7 @@ public final class AlarmManagerServiceTest {
         mNowElapsedTest += numAlarms + 5;
         mTestTimer.expire();
         assertEquals(numAlarms, mService.mPendingNonWakeupAlarms.size());
+        final long nextTrigger = mService.mNextNonWakeupDeliveryTime + 10_000;
 
         // All of these alarms should be sent on interactive state change to true
         mService.interactiveStateChangedLocked(false);
@@ -1878,6 +1960,8 @@ public final class AlarmManagerServiceTest {
 
         assertEquals(numAlarms, alarmsFired.get());
         assertEquals(0, mService.mPendingNonWakeupAlarms.size());
+        assertEquals(nextTrigger, mTestTimer.getNonWakeupElapsed());
+        assertEquals(0, mTestTimer.getNonWakeupDisarms());
     }
 
     @Test
@@ -1896,7 +1980,135 @@ public final class AlarmManagerServiceTest {
         for (int i = 0; i < numAlarms; i++) {
             mService.removeLocked(pis[i], null, REMOVE_REASON_UNDEFINED);
             assertEquals(numAlarms - i - 1, mService.mAlarmsPerUid.get(TEST_CALLING_UID, 0));
+            if (i < numAlarms - 1) {
+                assertEquals(mService.mNextNonWakeupDeliveryTime, mTestTimer.getNonWakeupElapsed());
+                assertEquals(0, mTestTimer.getNonWakeupDisarms());
+            }
         }
+        assertEquals(0, mTestTimer.getNonWakeupElapsed());
+        assertEquals(1, mTestTimer.getNonWakeupDisarms());
+    }
+
+    @Test
+    public void wakeupDeliveryDisarmsDrainedNonWakeupTimer() throws Exception {
+        final PendingIntent deferred = getNewMockPendingIntent();
+        final PendingIntent wakeup = getNewMockPendingIntent();
+        final long wakeupTime = mNowElapsedTest + 20;
+        setTestAlarm(ELAPSED_REALTIME_WAKEUP, wakeupTime, wakeup);
+        deferNonWakeupAlarm(deferred);
+
+        mNowElapsedTest = wakeupTime;
+        mTestTimer.expire(1 << ELAPSED_REALTIME_WAKEUP);
+
+        verify(wakeup).send(eq(mMockContext), eq(0), any(Intent.class), any(),
+                any(Handler.class), isNull(), any());
+        verify(deferred).send(eq(mMockContext), eq(0), any(Intent.class), any(),
+                any(Handler.class), isNull(), any());
+        assertTrue(mService.mPendingNonWakeupAlarms.isEmpty());
+        assertEquals(1, mTestTimer.getNonWakeupDisarms());
+        assertEquals(0, mTestTimer.getWakeupDisarms());
+    }
+
+    @Test
+    public void unblockingWakeupDisarmsDrainedNonWakeupTimer() throws Exception {
+        final PendingIntent deferred = getNewMockPendingIntent();
+        deferNonWakeupAlarm(deferred);
+        final PendingIntent wakeup = getNewMockPendingIntent();
+        when(mAppStateTracker.areAlarmsRestricted(TEST_CALLING_UID,
+                TEST_CALLING_PACKAGE)).thenReturn(true);
+        final long wakeupTime = mNowElapsedTest + 20;
+        setTestAlarm(ELAPSED_REALTIME_WAKEUP, wakeupTime, wakeup);
+        mNowElapsedTest = wakeupTime;
+        mTestTimer.expire(1 << ELAPSED_REALTIME_WAKEUP);
+        assertNotNull(mService.mPendingBackgroundAlarms.get(TEST_CALLING_UID));
+        assertEquals(1, mService.mPendingNonWakeupAlarms.size());
+
+        mListener.unblockAlarmsForUid(TEST_CALLING_UID);
+
+        verify(wakeup).send(eq(mMockContext), eq(0), any(Intent.class), any(),
+                any(Handler.class), isNull(), any());
+        verify(deferred).send(eq(mMockContext), eq(0), any(Intent.class), any(),
+                any(Handler.class), isNull(), any());
+        assertTrue(mService.mPendingNonWakeupAlarms.isEmpty());
+        assertEquals(1, mTestTimer.getNonWakeupDisarms());
+        assertEquals(0, mTestTimer.getWakeupDisarms());
+    }
+
+    @Test
+    public void replaceDeferredAlarmReprogramsNonWakeupTimer() throws Exception {
+        final PendingIntent deferred = getNewMockPendingIntent();
+        deferNonWakeupAlarm(deferred);
+        final long replacementTime = mService.mNextNonWakeupDeliveryTime + 10_000;
+
+        setTestAlarm(ELAPSED_REALTIME, replacementTime, deferred);
+
+        assertTrue(mService.mPendingNonWakeupAlarms.isEmpty());
+        assertEquals(replacementTime, mTestTimer.getNonWakeupElapsed());
+        assertEquals(0, mTestTimer.getNonWakeupDisarms());
+    }
+
+    @Test
+    public void failedNonWakeupReplacementAndDisarmKeepOldDeadlineTracked() throws Exception {
+        final PendingIntent deferred = getNewMockPendingIntent();
+        deferNonWakeupAlarm(deferred);
+        final long deferredTime = mService.mNextNonWakeupDeliveryTime;
+        spyOn(mInjector);
+        doReturn(false).when(mInjector).setAlarm(ELAPSED_REALTIME, deferredTime + 10_000);
+        setTestAlarm(ELAPSED_REALTIME, deferredTime + 10_000, deferred);
+        assertEquals(deferredTime, mTestTimer.getNonWakeupElapsed());
+
+        doReturn(false).doCallRealMethod().when(mInjector).disarmAlarm(ELAPSED_REALTIME);
+        mService.removeImpl(deferred, null);
+        assertEquals(deferredTime, mTestTimer.getNonWakeupElapsed());
+
+        mService.rescheduleKernelAlarmsLocked();
+        assertEquals(0, mTestTimer.getNonWakeupElapsed());
+        assertEquals(1, mTestTimer.getNonWakeupDisarms());
+    }
+
+    @Test
+    public void deferredTimerCanDeliverWakeupWithinItsWindow() throws Exception {
+        setDeviceConfigLong(KEY_MIN_WINDOW, 0);
+        final PendingIntent deferred = getNewMockPendingIntent();
+        deferNonWakeupAlarm(deferred);
+        final long deferredTime = mService.mNextNonWakeupDeliveryTime;
+        final PendingIntent wakeup = getNewMockPendingIntent();
+        setTestAlarm(ELAPSED_REALTIME_WAKEUP, deferredTime - 100, 200, wakeup, 0,
+                FLAG_STANDALONE, TEST_CALLING_UID, null);
+        assertEquals(deferredTime + 100, mTestTimer.getWakeupElapsed());
+
+        mService.removeImpl(deferred, null);
+
+        assertEquals(deferredTime, mTestTimer.getNonWakeupElapsed());
+        assertEquals(0, mTestTimer.getNonWakeupDisarms());
+        mNowElapsedTest = deferredTime;
+        mTestTimer.expire(1 << ELAPSED_REALTIME);
+        verify(wakeup).send(eq(mMockContext), eq(0), any(Intent.class), any(),
+                any(Handler.class), isNull(), any());
+    }
+
+    @Test
+    public void expiredDeferredNonWakeupSkipsDisarm() throws Exception {
+        final PendingIntent deferred = getNewMockPendingIntent();
+        deferNonWakeupAlarm(deferred);
+        doReturn(false).when(mService).checkAllowNonWakeupDelayLocked(anyLong());
+
+        mNowElapsedTest = mService.mNextNonWakeupDeliveryTime;
+        mTestTimer.expire(1 << ELAPSED_REALTIME);
+
+        verify(deferred).send(eq(mMockContext), eq(0), any(Intent.class), any(),
+                any(Handler.class), isNull(), any());
+        assertEquals(0, mTestTimer.getNonWakeupDisarms());
+    }
+
+    private void deferNonWakeupAlarm(PendingIntent operation) throws InterruptedException {
+        final long triggerTime = mNowElapsedTest + 10;
+        setTestAlarm(ELAPSED_REALTIME, triggerTime, operation);
+        doReturn(true).when(mService).checkAllowNonWakeupDelayLocked(anyLong());
+        mNowElapsedTest = triggerTime;
+        mTestTimer.expire(1 << ELAPSED_REALTIME);
+        assertEquals(1, mService.mPendingNonWakeupAlarms.size());
+        assertEquals(mService.mNextNonWakeupDeliveryTime, mTestTimer.getNonWakeupElapsed());
     }
 
     @Test

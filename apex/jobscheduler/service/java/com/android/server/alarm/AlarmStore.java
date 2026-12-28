@@ -75,6 +75,11 @@ public interface AlarmStore {
     int size();
 
     /**
+     * Returns whether an alarm's effective earliest delivery time is at or before the deadline.
+     */
+    boolean hasAlarmDueBy(long elapsedDeadline);
+
+    /**
      * Get the next wakeup delivery time of all alarms in this store.
      *
      * @return a long timestamp in the {@link SystemClock#elapsedRealtime() elapsed}
