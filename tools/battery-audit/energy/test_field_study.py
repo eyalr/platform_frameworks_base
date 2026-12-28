@@ -145,3 +145,35 @@ class FieldStudyTest(unittest.TestCase):
         report = idle_window.study(self.manifest)
         self.assertNotIn("[S1]:MODEM/mean_mW", report["per_build"]["candidate"])
         self.assertEqual(report["blocks"][0]["candidate"]["unchanged_energy_counters"], ["[S1]:MODEM"])
+
+    def test_flat_optional_rail_preserves_exposed_labels_across_cycles(self):
+        plan = self.plan(cycles=2)
+        for block in plan["blocks"][::6]:
+            arm = block["order"][0]
+            self.edit(block[arm]["after"], lambda data: data["readings"]["rails"]["data"].update(
+                {"[S1]:MODEM": 10010},
+            ))
+
+        report = idle_window.study(self.manifest)
+        self.assertEqual(report["primary_uncertainty"]["metric"], "mAh_per_completed_job")
+        self.assertEqual(
+            report["primary_uncertainty"]["candidate_minus_control"]["upstream"]["paired_blocks"], 12,
+        )
+        for metrics in report["per_build"].values():
+            self.assertNotIn("[S1]:MODEM/mean_mW", metrics)
+        for index in (0, 6):
+            arm = plan["blocks"][index]["order"][0]
+            self.assertEqual(report["blocks"][index][arm]["unchanged_energy_counters"], ["[S1]:MODEM"])
+
+    def test_changed_exposed_rail_labels_are_rejected_across_cycles(self):
+        plan = self.plan(cycles=2)
+        spec = plan["blocks"][6]["candidate"]
+
+        def rename_rail(data):
+            channels = data["readings"]["rails"]["data"]
+            channels["[S1]:WIFI"] = channels.pop("[S1]:MODEM")
+
+        for phase in ("before", "after"):
+            self.edit(spec[phase], rename_rail)
+        with self.assertRaisesRegex(ValueError, r"Block 7\. Measurement sources or exposed rail labels"):
+            idle_window.study(self.manifest)

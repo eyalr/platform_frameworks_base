@@ -800,8 +800,10 @@ def study(path):
                     raise ValueError("Starting battery levels or temperatures differ across the block.")
             for report in reports.values():
                 channels = report["rails"]["channels"] if report["rails"] else {}
-                keys = (report["charge"] is not None, channels.keys(), report["timers"].keys(),
-                        report.get("wake_details", {}).keys())
+                keys = (
+                    report["charge"] is not None, frozenset(channels), frozenset(report["timers"]),
+                    frozenset(report.get("wake_details", {})),
+                )
                 if sample_keys is None:
                     sample_keys = keys
                 if sample_keys != keys:
