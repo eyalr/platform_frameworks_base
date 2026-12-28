@@ -1,0 +1,143 @@
+// Copyright 2026 The Android Open Source Project
+// SPDX-License-Identifier: Apache-2.0
+import com.android.net.module.util.HexDump;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+/** Fixed inputs for the production APF compiler's host replay. */
+public final class HostFilter {
+    private static final String TAG = "ApfReplay";
+    private final int mApfVersionSupported;
+    private final int mApfRamSize;
+    private final int mInstallableProgramSizeClamp;
+    private final int mMaximumApfProgramSize;
+    private final byte[] mHardwareAddress = {2, 0, 0, 0, 0, 0x42};
+    private final byte[] mIPv4Address = {(byte) 192, 0, 2, 42};
+    private final int mIPv4PrefixLength = 24;
+    private final InetAddress mIPv6LinkLocalAddress =
+            android.net.InetAddresses.parseNumericAddress("fe80::42");
+    private final boolean mIsRunning = true;
+    private final boolean mMulticastFilter = true;
+    private final boolean mInDozeMode = false;
+    private final boolean mHasClat = false;
+    private final boolean mDrop802_3Frames = true;
+    private final int[] mEthTypeBlackList = {};
+    private final ArrayList<Ra> mRas = new ArrayList<>();
+    private final List<byte[]> mTrackedGarps = List.of();
+    private final List<Object> mOffloadRules = List.of();
+    private final Set<Long> mLowPowerStandbyPortsTcpLocal = Set.of();
+    private final Set<Long> mLowPowerStandbyPortsTcpRemote = Set.of();
+    private final Set<Long> mLowPowerStandbyPortsUdpLocal = Set.of();
+    private final Set<Long> mLowPowerStandbyPortsUdpRemote = Set.of();
+
+    private boolean mMdnsReplyFilterFailOpen;
+    private int mNumOfMdnsRuleToOffload;
+    private int mLastTimeInstalledProgram;
+    private int mLastInstalledProgramMinLifetime;
+    private int mOverEstimatedProgramSize;
+    private int mNumFilteredRas;
+    private int mNumProgramUpdates;
+    private int mNumZeroLifetimeRas;
+    private int mMaxProgramSize;
+    private final int mAcceptRaMinLft = 60;
+    private final int mMinRdnssLifetimeSec = 120;
+    private byte[] mLastInstalledProgram;
+    private byte[] installedProgram;
+
+    private HostFilter(int version, int ramSize, int clamp) {
+        mApfVersionSupported = version;
+        mApfRamSize = ramSize;
+        mInstallableProgramSizeClamp = clamp;
+        int counterBytes = hasDataAccess(version) ? Counter.totalSize() : 0;
+        mMaximumApfProgramSize = Math.max(0, Math.min(ramSize - counterBytes,
+                mInstallableProgramSizeClamp));
+    }
+
+    public static void main(String[] args) throws Exception {
+        HostFilter filter = new HostFilter(Integer.parseInt(args[0]), Integer.parseInt(args[1]),
+                Integer.parseInt(args[2]));
+        Path output = Path.of(args[3]);
+        for (int i = 4; i < args.length; i++) {
+            final byte[] packet = Files.readAllBytes(Path.of(args[i]));
+            filter.mRas.add(filter.new Ra(packet, packet.length));
+        }
+        filter.installNewProgram();
+        if (filter.installedProgram == null || filter.installedProgram.length == 0
+                || filter.installedProgram.length > filter.mMaximumApfProgramSize) {
+            throw new IllegalStateException("APF replay did not install a valid program");
+        }
+        Files.write(output, filter.installedProgram);
+        System.out.printf("%d\t%d\t%d\t%d%n", filter.mMaximumApfProgramSize,
+                filter.installedProgram.length, filter.mNumFilteredRas,
+                filter.mOverEstimatedProgramSize);
+    }
+
+    private int secondsSinceBoot() {
+        return 1000;
+    }
+
+    private void installPacketFilter(byte[] program, String logInfo) {
+        installedProgram = program;
+    }
+
+    private String getApfConfigMessage() {
+        return "APF host replay";
+    }
+
+    private void sendNetworkQuirkMetrics(NetworkQuirkEvent event) {
+        throw new IllegalStateException("APF reported " + event);
+    }
+
+    private List<byte[]> getKnownMacAddresses() {
+        return new ArrayList<>(List.of(mHardwareAddress));
+    }
+
+    private List<byte[]> getIpv6Addresses(boolean includeNonTentative, boolean includeTentative,
+            boolean includeAnycast) {
+        return new ArrayList<>(List.of(mIPv6LinkLocalAddress.getAddress()));
+    }
+
+    // Keep real ARP transmission enabled on v6+. Other optional offloads are disabled.
+    private boolean enableArpOffload() { return useApfV6Generator(); }
+    private boolean enableNdOffload() { return false; }
+    private boolean enableIgmpOffload() { return false; }
+    private boolean enableMldOffload() { return false; }
+    private boolean enableMdns4Filter() { return false; }
+    private boolean enableMdns6Filter() { return false; }
+    private boolean enableMdns4Offload() { return false; }
+    private boolean enableMdns6Offload() { return false; }
+    private boolean enableAcceptMagicPacketFilter() { return false; }
+    private boolean enableHandleLowPowerStandbyPortsFilter() { return false; }
+    private boolean enableIpv4PingOffload() { return false; }
+    private boolean enableIpv6PingOffload() { return false; }
+
+    private void generateNsFilter(ApfV6GeneratorBase<?> gen) { throw disabled(); }
+    private void generateIgmpFilter(ApfV6GeneratorBase<?> gen) { throw disabled(); }
+    private void generateMldFilter(ApfV6GeneratorBase<?> gen) { throw disabled(); }
+    private void generateUnicastIpv4PingOffload(ApfV6GeneratorBase<?> gen) { throw disabled(); }
+    private void generateUnicastIpv6PingOffload(ApfV6GeneratorBase<?> gen) { throw disabled(); }
+    private void generateAcceptMagicPacketFilter(ApfV6GeneratorBase<?> gen) { throw disabled(); }
+    private void generateIPv4MdnsFilter(ApfV6GeneratorBase<?> gen, short query, short reply) {
+        throw disabled();
+    }
+    private void generateIPv6MdnsFilter(ApfV6GeneratorBase<?> gen, short query, short reply) {
+        throw disabled();
+    }
+    private void generateMdnsQueryOffload(ApfV6GeneratorBase<?> gen, short label, int size) {
+        throw disabled();
+    }
+    private void generateMdnsReplyFilter(ApfV6GeneratorBase<?> gen, short label, boolean failOpen) {
+        throw disabled();
+    }
+    private static IllegalStateException disabled() {
+        return new IllegalStateException("Disabled host replay feature was called");
+    }
+
+    // The production keepalive emitters return before emitting any instructions for an empty set.
+    private void generateV4KeepaliveFilters(ApfV4GeneratorBase<?> gen) { gen.getUniqueLabel(); }
+    private void generateV4NattKeepaliveFilters(ApfV4GeneratorBase<?> gen) { gen.getUniqueLabel(); }
+    private void generateV6KeepaliveFilters(ApfV4GeneratorBase<?> gen) { gen.getUniqueLabel(); }
+
+    /* PRODUCTION_DECLARATIONS */
+}

@@ -6,6 +6,18 @@ This review uses public Android 17 QPR2 sources. No retail phone was connected, 
 
 The five original changes cover Launcher3, ranking transport, SystemUI, JobScheduler and alarm delivery. The framework branch also includes [compact notification ranking keys](https://github.com/eyalr/platform_frameworks_base/commit/e298ade4654dcc31dc8820d87a19bd4f016b57e4). Patch files in the test folders are inputs for the verifiers. Use the clean revisions specified in each folder. The separate experiment branches start at the pinned framework revision so each change can be evaluated on its own.
 
+## Wi-Fi packet filtering
+
+The [NetworkStack patch and APF replay](apf/README.md) fit additional duplicate IPv6 router
+advertisement filters into constrained Wi-Fi firmware. With 2,048 bytes of APF RAM and ten
+learned advertisements, APF v6 delivered four of ten exact repeats to Android. Upstream and
+the prior fork each delivered seven. All three already suppressed every repeat at 4,096 bytes.
+The extra comparisons cost firmware instructions. There is no measured phone energy result.
+
+Apply the patch in `packages/modules/NetworkStack` when building Android. The framework fork
+contains the patch, tests and measurement tools. Updating the framework alone leaves the
+installed Wi-Fi filter compiler unchanged.
+
 ## Screen-off wakeups
 
 These three changes are enabled in the framework. They preserve the app-facing APIs.
