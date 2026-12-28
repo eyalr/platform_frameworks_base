@@ -1,0 +1,4 @@
+upstream: PASS, cap after resume=1, 60 s listens/energy=200/200 mJ (firmware 900 ms=200/200 mJ, alarm deferred=200), wakeup alarm requests=0
+previous: PASS, cap after resume=1, 60 s listens/energy=200/200 mJ (firmware 900 ms=200/200 mJ, alarm deferred=200), wakeup alarm requests=0
+candidate: PASS, cap after resume=9, 60 s listens/energy=22/22 mJ (firmware 900 ms=66/66 mJ, alarm deferred=200), wakeup alarm requests=0
+All variants after grace: 1333 listens and 1333 mJ in a quiet hour (4000 listens with a firmware 900 ms cap)

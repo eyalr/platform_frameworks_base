@@ -1,0 +1,234 @@
+diff --git a/src/android/net/dhcp/DhcpClient.java b/src/android/net/dhcp/DhcpClient.java
+--- a/src/android/net/dhcp/DhcpClient.java
++++ b/src/android/net/dhcp/DhcpClient.java
+@@ -59,6 +59,7 @@
+ import static com.android.networkstack.util.NetworkStackUtils.DHCP_SLOW_RETRANSMISSION_VERSION;
+
+ import android.annotation.Hide;
++import android.app.AlarmManager;
+ import android.content.Context;
+ import android.net.DhcpResults;
+ import android.net.InetAddresses;
+@@ -80,6 +81,7 @@
+ import android.os.Handler;
+ import android.os.Message;
+ import android.os.PowerManager;
++import android.os.Process;
+ import android.os.SystemClock;
+ import android.os.SystemProperties;
+ import android.provider.Settings;
+@@ -161,6 +163,8 @@
+
+     // Timers and timeouts.
+     private static final int SECONDS = 1000;
++    private static final long MIN_LEASE_FOR_RENEWAL_BATCH_MS = 2 * 60 * 60 * SECONDS;
++    private static final long MAX_RENEWAL_BATCH_WINDOW_MS = 2 * 60 * SECONDS;
+     private static final int FIRST_TIMEOUT_MS         =   1 * SECONDS;
+     private static final int MAX_TIMEOUT_MS           = 512 * SECONDS;
+     private static final int IPMEMORYSTORE_TIMEOUT_MS =   1 * SECONDS;
+@@ -363,6 +367,7 @@
+
+     // System services / libraries we use.
+     private final Context mContext;
++    private final AlarmManager mAlarmManager;
+     private final Random mRandom;
+     private final IpConnectivityLog mMetricsLog = new IpConnectivityLog();
+     @NonNull
+@@ -377,6 +382,8 @@
+     private final WakeupMessage mKickAlarm;
+     private final WakeupMessage mTimeoutAlarm;
+     private final WakeupMessage mRenewAlarm;
++    @Nullable
++    private RenewalBatchAlarm mRenewalBatchAlarm;
+     private final WakeupMessage mRebindAlarm;
+     private final WakeupMessage mExpiryAlarm;
+     private final String mIfaceName;
+@@ -391,6 +398,7 @@
+     private long mTransactionStartMillis;
+     private DhcpResults mDhcpLease;
+     private long mDhcpLeaseExpiry;
++    private boolean mBatchFirstRenewal;
+     private long mT2;
+     private DhcpResults mOffer;
+     private Configuration mConfiguration;
+@@ -437,9 +445,12 @@
+     private State mIpv6OnlyWaitState = new Ipv6OnlyWaitState();
+     private State mDhcpRefreshingAddressState = new DhcpRefreshingAddressState();
+
++    private String getAlarmTag(String cmdName) {
++        return DhcpClient.class.getSimpleName() + "." + mIfaceName + "." + cmdName;
++    }
++
+     private WakeupMessage makeWakeupMessage(String cmdName, int cmd) {
+-        cmdName = DhcpClient.class.getSimpleName() + "." + mIfaceName + "." + cmdName;
+-        return new WakeupMessage(mContext, getHandler(), cmdName, cmd);
++        return new WakeupMessage(mContext, getHandler(), getAlarmTag(cmdName), cmd);
+     }
+
+     /**
+@@ -573,6 +584,7 @@
+
+         mDependencies = deps;
+         mContext = context;
++        mAlarmManager = (AlarmManager) mContext.getSystemService(Context.ALARM_SERVICE);
+         mController = controller;
+         mIfaceName = iface;
+         mIpMemoryStore = deps.getIpMemoryStore();
+@@ -669,6 +681,9 @@
+
+     private void confirmDhcpLease(DhcpPacket packet, DhcpResults results) {
+         setDhcpLeaseExpiry(packet);
++        // Core UIDs are exempt from minimum alarm window expansion and idle quotas.
++        mBatchFirstRenewal = mConfiguration.isWifi && packet.mT1 == null && packet.mT2 == null
++                && Process.myUid() < Process.FIRST_APPLICATION_UID;
+         acceptDhcpResults(results, "Confirmed");
+     }
+
+@@ -879,7 +894,46 @@
+         return transmitPacket(packet, "DHCPDECLINE", DhcpPacket.ENCAP_L2, INADDR_BROADCAST);
+     }
+
++    @VisibleForTesting
++    public static long getRenewalBatchWindowMs(long remainingDelay) {
++        if (remainingDelay < MIN_LEASE_FOR_RENEWAL_BATCH_MS) return 0;
++        return Math.min(MAX_RENEWAL_BATCH_WINDOW_MS, remainingDelay / 64);
++    }
++
++    private void scheduleRenewal(long renewAt, long windowMs) {
++        if (windowMs == 0) {
++            mRenewAlarm.schedule(renewAt);
++            return;
++        }
++        mRenewalBatchAlarm = new RenewalBatchAlarm();
++        mAlarmManager.setWindow(AlarmManager.ELAPSED_REALTIME_WAKEUP, renewAt - windowMs,
++                windowMs, getAlarmTag("RENEW"), mRenewalBatchAlarm, getHandler());
++    }
++
++    private void cancelRenewalBatchAlarm() {
++        if (mRenewalBatchAlarm == null) return;
++        mAlarmManager.cancel(mRenewalBatchAlarm);
++        mRenewalBatchAlarm = null;
++    }
++
++    private final class RenewalBatchAlarm implements AlarmManager.OnAlarmListener {
++        @Override
++        public void onAlarm() {
++            // A callback already posted to the DHCP handler can outlive cancellation.
++            if (mRenewalBatchAlarm != this) return;
++            mRenewalBatchAlarm = null;
++            // Match WakeupMessage: process the state transition before returning to AlarmManager.
++            final Message message = obtainMessage(CMD_RENEW_DHCP);
++            getHandler().dispatchMessage(message);
++            message.recycle();
++        }
++    }
++
+     private void scheduleLeaseTimers() {
++        final boolean batchRenewal = mBatchFirstRenewal;
++        // Use the window once per acquisition. Repeatedly advancing default T1 would shorten
++        // the interval between successful renewals for the lifetime of the connection.
++        mBatchFirstRenewal = false;
+         if (mDhcpLeaseExpiry == 0) {
+             Log.d(TAG, "Infinite lease, no timer scheduling needed");
+             return;
+@@ -896,7 +950,10 @@
+         final long renewDelay = remainingDelay / 2;
+         final long rebindDelay = remainingDelay * 7 / 8;
+         mT2 = now + rebindDelay;
+-        mRenewAlarm.schedule(now + renewDelay);
++        // RFC 2131 section 4.4.5 permits fuzz around default T1. End the window at
++        // the existing T1 so coalescing can only advance the target renewal time.
++        final long windowMs = batchRenewal ? getRenewalBatchWindowMs(remainingDelay) : 0;
++        scheduleRenewal(now + renewDelay, windowMs);
+         mRebindAlarm.schedule(now + rebindDelay);
+         mExpiryAlarm.schedule(now + remainingDelay);
+         Log.d(TAG, "Scheduling renewal in " + (renewDelay / 1000) + "s");
+@@ -966,6 +1023,7 @@
+     private void clearDhcpState() {
+         mDhcpLease = null;
+         mDhcpLeaseExpiry = 0;
++        mBatchFirstRenewal = false;
+         mT2 = 0;
+         mOffer = null;
+     }
+@@ -1084,16 +1142,25 @@
+         public final List<DhcpOption> options;
+         public final boolean isWifiManagedProfile;
+         public final int hostnameSetting;
++        public final boolean isWifi;
+
+         public Configuration(@Nullable final String l2Key, final boolean isPreconnectionEnabled,
+                 @NonNull final List<DhcpOption> options,
+                 final boolean isWifiManagedProfile,
+                 final int hostnameSetting) {
++            this(l2Key, isPreconnectionEnabled, options, isWifiManagedProfile, hostnameSetting,
++                    false);
++        }
++
++        public Configuration(@Nullable final String l2Key, final boolean isPreconnectionEnabled,
++                @NonNull final List<DhcpOption> options, final boolean isWifiManagedProfile,
++                final int hostnameSetting, final boolean isWifi) {
+             this.l2Key = l2Key;
+             this.isPreconnectionEnabled = isPreconnectionEnabled;
+             this.options = options;
+             this.isWifiManagedProfile = isWifiManagedProfile;
+             this.hostnameSetting = hostnameSetting;
++            this.isWifi = isWifi;
+         }
+     }
+
+@@ -1876,6 +1943,7 @@
+         public void exit() {
+             super.exit();
+             mLastBoundExitTime = SystemClock.elapsedRealtime();
++            cancelRenewalBatchAlarm();
+         }
+
+         @Override
+diff --git a/src/android/net/ip/IpClient.java b/src/android/net/ip/IpClient.java
+--- a/src/android/net/ip/IpClient.java
++++ b/src/android/net/ip/IpClient.java
+@@ -3304,7 +3304,7 @@
+         }
+         mDhcpClient.sendMessage(DhcpClient.CMD_START_DHCP, new DhcpClient.Configuration(mL2Key,
+                 isUsingPreconnection(), options, isManagedWifiProfile,
+-                mConfiguration.mHostnameSetting));
++                mConfiguration.mHostnameSetting, mCurrentBssid != null));
+     }
+
+     private boolean hasPermission(String permissionName) {
+diff --git a/tests/unit/src/android/net/ip/DhcpClientTest.kt b/tests/unit/src/android/net/ip/DhcpClientTest.kt
+--- a/tests/unit/src/android/net/ip/DhcpClientTest.kt
++++ b/tests/unit/src/android/net/ip/DhcpClientTest.kt
+@@ -25,6 +25,7 @@
+
+ import com.android.networkstack.R
+ import com.android.networkstack.metrics.IpProvisioningMetrics
++import java.util.concurrent.TimeUnit.HOURS
+ import org.junit.Before
+ import org.junit.Test
+ import org.junit.runner.RunWith
+@@ -45,7 +46,7 @@
+ const val PROP_INVALID = "ro.notproduct.and.notvendor"
+
+ /**
+- * Unit tests for DhcpClient (currently only for its Dependencies class). Note that most of
++ * Unit tests for DhcpClient. Note that most of
+  * DhcpClient's functionality is (and should be) tested in the IpClient integration tests and in the
+  * DhcpPacket unit tests, not here. This test class is mostly intended to test small bits of
+  * functionality that would be difficult to exercise in those larger tests.
+@@ -99,4 +100,14 @@
+         setHostnameProps(arrayOf(PROP_EMPTY, PROP3))
+         assertEquals(HOSTNAME3, deps.getCustomHostname(context))
+     }
++
++    @Test
++    fun testRenewalBatchWindow() {
++        val minimumDuration = HOURS.toMillis(2)
++        assertEquals(0L, DhcpClient.getRenewalBatchWindowMs(-1))
++        assertEquals(0L, DhcpClient.getRenewalBatchWindowMs(0))
++        assertEquals(0L, DhcpClient.getRenewalBatchWindowMs(minimumDuration - 1))
++        assertEquals(112_500L, DhcpClient.getRenewalBatchWindowMs(minimumDuration))
++        assertEquals(120_000L, DhcpClient.getRenewalBatchWindowMs(HOURS.toMillis(24)))
++    }
+ }

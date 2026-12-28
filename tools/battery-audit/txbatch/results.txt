@@ -1,0 +1,49 @@
+bc256a863fcca9da855f31ec7c59a7ba4f04010bd46886457f1a4f0daa154054  work/tools/battery-audit/txbatch/experiment.patch
+patching file src/android/net/dhcp/DhcpClient.java
+patching file src/android/net/ip/IpClient.java
+patching file tests/unit/src/android/net/ip/DhcpClientTest.kt
+90107bba0292cf24cb9b6a49e5280a3a893e569afd1b315fc5c97f62619056e5  radio/upstream/src/android/net/dhcp/DhcpClient.java
+90107bba0292cf24cb9b6a49e5280a3a893e569afd1b315fc5c97f62619056e5  radio/previous/src/android/net/dhcp/DhcpClient.java
+30aeece599ff98028eeb7bb44b5dd9c8fbf12632a56047da026521147f08fc85  candidate (experiment.patch)/src/android/net/dhcp/DhcpClient.java
+60d9f24042357bc3d5eb66b40347a0c70c088ed3f9cb2878f345fa1de2714396  upstream/apex/jobscheduler/service/java/com/android/server/alarm/LazyAlarmStore.java
+11e1217d656d63948e513e8562ac15ca7a174a69c21b3b3cd43b97ae8f2d9c29  radio/framework-previous/apex/jobscheduler/service/java/com/android/server/alarm/LazyAlarmStore.java
+02d4e27b3c82310a72bdcf80e4adbfd6e41f805c96bcdb83409021966a15957e  radio/framework-previous/core/java/com/android/internal/util/WakeupMessage.java
+UpstreamAlarmStore
+  upstream compatible: Result[deviceWakeTimes=2, radioBursts=2, requests=1, renewTimes=[14401030]]
+  upstream standalone: Result[deviceWakeTimes=2, radioBursts=2, requests=1, renewTimes=[14401000]]
+  upstream disconnect: Result[deviceWakeTimes=1, radioBursts=1, requests=0, renewTimes=[]]
+  upstream steady trace (early phase): 6 requests, 12 wake times, 12 radio bursts
+  upstream steady trace (original phase): 6 requests, 7 wake times, 7 radio bursts
+  upstream unanswered trace: 16 requests, 18 wake times, 17 radio bursts
+  previous compatible: Result[deviceWakeTimes=2, radioBursts=2, requests=1, renewTimes=[14401030]]
+  previous standalone: Result[deviceWakeTimes=2, radioBursts=2, requests=1, renewTimes=[14401000]]
+  previous disconnect: Result[deviceWakeTimes=1, radioBursts=1, requests=0, renewTimes=[]]
+  previous steady trace (early phase): 6 requests, 12 wake times, 12 radio bursts
+  previous steady trace (original phase): 6 requests, 7 wake times, 7 radio bursts
+  previous unanswered trace: 16 requests, 18 wake times, 17 radio bursts
+  candidate compatible: Result[deviceWakeTimes=1, radioBursts=1, requests=1, renewTimes=[14341030]]
+  candidate standalone: Result[deviceWakeTimes=2, radioBursts=2, requests=1, renewTimes=[14401000]]
+  candidate disconnect: Result[deviceWakeTimes=1, radioBursts=1, requests=1, renewTimes=[14341000]]
+  candidate steady trace (early phase): 6 requests, 6 wake times, 6 radio bursts
+  candidate steady trace (original phase): 6 requests, 11 wake times, 11 radio bursts
+  candidate unanswered trace: 16 requests, 17 wake times, 16 radio bursts
+PreviousAlarmStore
+  upstream compatible: Result[deviceWakeTimes=2, radioBursts=2, requests=1, renewTimes=[14401030]]
+  upstream standalone: Result[deviceWakeTimes=2, radioBursts=2, requests=1, renewTimes=[14401000]]
+  upstream disconnect: Result[deviceWakeTimes=1, radioBursts=1, requests=0, renewTimes=[]]
+  upstream steady trace (early phase): 6 requests, 12 wake times, 12 radio bursts
+  upstream steady trace (original phase): 6 requests, 7 wake times, 7 radio bursts
+  upstream unanswered trace: 16 requests, 18 wake times, 17 radio bursts
+  previous compatible: Result[deviceWakeTimes=2, radioBursts=2, requests=1, renewTimes=[14401030]]
+  previous standalone: Result[deviceWakeTimes=2, radioBursts=2, requests=1, renewTimes=[14401000]]
+  previous disconnect: Result[deviceWakeTimes=1, radioBursts=1, requests=0, renewTimes=[]]
+  previous steady trace (early phase): 6 requests, 12 wake times, 12 radio bursts
+  previous steady trace (original phase): 6 requests, 7 wake times, 7 radio bursts
+  previous unanswered trace: 16 requests, 18 wake times, 17 radio bursts
+  candidate compatible: Result[deviceWakeTimes=1, radioBursts=1, requests=1, renewTimes=[14341030]]
+  candidate standalone: Result[deviceWakeTimes=2, radioBursts=2, requests=1, renewTimes=[14401000]]
+  candidate disconnect: Result[deviceWakeTimes=1, radioBursts=1, requests=1, renewTimes=[14341000]]
+  candidate steady trace (early phase): 6 requests, 6 wake times, 6 radio bursts
+  candidate steady trace (original phase): 6 requests, 11 wake times, 11 radio bursts
+  candidate unanswered trace: 16 requests, 17 wake times, 16 radio bursts
+PASS

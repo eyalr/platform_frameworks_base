@@ -1,0 +1,439 @@
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.Inet6Address;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.PriorityQueue;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
+
+public final class DtimReplay {
+    static final int CMD_SET_DTIM_MULTIPLIER_AFTER_DELAY = 17;
+    static final int DTIM_MULTIPLIER_RESET = 0; // Representative reset sentinel.
+    static final int PROV_IPV6_SLAAC = 1;
+    static final int PROV_IPV6_DISABLED = 2;
+    static final int PROV_IPV6_LINKLOCAL = 3;
+    static final InetAddress V4 = address("192.0.2.2");
+    static final InetAddress LINK_LOCAL = address("fe80::1");
+    static final InetAddress ULA = address("fd00::1");
+    static final InetAddress GUA = address("2001:db8::1");
+
+    @interface Nullable {}
+    @interface NonNull {}
+
+    static final class SystemClock {
+        static long elapsed;
+        static long uptime;
+
+        static long elapsedRealtime() { return elapsed; }
+
+        static void move(long elapsedMs, long uptimeMs) {
+            require(elapsedMs - elapsed >= uptimeMs - uptime && uptimeMs >= uptime,
+                    "Clock increments");
+            elapsed = elapsedMs;
+            uptime = uptimeMs;
+        }
+    }
+
+    static final class SdkLevel {
+        static boolean modern;
+
+        static boolean isAtLeastU() { return modern; }
+    }
+
+    static final class AlarmManager {
+        static final int ELAPSED_REALTIME_WAKEUP = 2;
+        static final int ELAPSED_REALTIME = 3;
+        interface OnAlarmListener { void onAlarm(); }
+
+        OnAlarmListener pending;
+        long deadline;
+        int scheduled;
+        int delivered;
+        int wakeupRequests;
+
+        void setExact(int type, long when, String tag, OnAlarmListener listener, Handler handler) {
+            if (type == ELAPSED_REALTIME_WAKEUP) wakeupRequests++;
+            require(type == ELAPSED_REALTIME, "Grace alarm must be non-wakeup");
+            require(pending == null, "Duplicate elapsed alarm");
+            pending = listener;
+            deadline = when;
+            scheduled++;
+        }
+
+        void cancel(OnAlarmListener listener) {
+            require(listener == pending, "Canceled the active listener");
+            pending = null;
+        }
+
+        void deliverDue() {
+            if (pending != null && deadline <= SystemClock.elapsed) {
+                OnAlarmListener listener = pending;
+                pending = null;
+                delivered++;
+                listener.onAlarm();
+            }
+        }
+    }
+
+    static final class Handler {}
+
+    static final class Configuration {
+        int mIPv6ProvisioningMode;
+    }
+
+    record LinkAddress(InetAddress getAddress) {}
+
+    record LinkProperties(List<LinkAddress> getLinkAddresses) {
+        boolean hasIpv4Address() {
+            return getLinkAddresses.stream().anyMatch(a -> a.getAddress() instanceof Inet4Address);
+        }
+    }
+
+    static final class CollectionUtils {
+        static <T> boolean any(List<T> values, Predicate<T> predicate) {
+            return values.stream().anyMatch(predicate);
+        }
+    }
+
+    static final class Dependencies {
+        final Map<String, Integer> config = new HashMap<>();
+
+        int getDeviceConfigPropertyInt(String name, int fallback) {
+            return config.getOrDefault(name, fallback);
+        }
+    }
+
+    abstract static class Client {
+        final String mTag = "IpClient.test";
+        final Configuration mConfiguration = new Configuration();
+        final Dependencies mDependencies = new Dependencies();
+        final AlarmManager mAlarmManager = new AlarmManager();
+        final Handler handler = new Handler();
+        final List<Integer> sentCaps = new ArrayList<>();
+        final PriorityQueue<Long> handlerDeadlines = new PriorityQueue<>();
+        final Client mCallback = this;
+        Object mCurrentBssid = new Object();
+        LinkProperties mLinkProperties = new LinkProperties(List.of());
+        boolean mMulticastFiltering = true;
+        long mStartTimeMillis;
+        boolean deferred;
+        boolean running;
+
+        abstract void start();
+        abstract void enterRunning();
+        abstract void exitRunning();
+        abstract void exitStarted();
+        abstract void resetCap();
+        abstract void apply();
+        abstract void ipv4SuccessCallback(LinkProperties newLp);
+        abstract void dispatch(int what);
+        abstract void setMaxDtimMultiplier(int multiplier);
+
+        void log(String ignored) {}
+        void dispatchCallback(int delta, LinkProperties newLp) {}
+        Handler getHandler() { return handler; }
+
+        void sendMessageDelayed(int command, long delay) {
+            require(command == CMD_SET_DTIM_MULTIPLIER_AFTER_DELAY, "Known message");
+            handlerDeadlines.add(SystemClock.uptime + Math.max(0, delay));
+        }
+
+        void removeMessages(int command) {
+            require(command == CMD_SET_DTIM_MULTIPLIER_AFTER_DELAY, "Known message");
+            handlerDeadlines.clear();
+        }
+
+        void enter() {
+            running = true;
+            enterRunning();
+            if (deferred) {
+                deferred = false;
+                dispatch(CMD_SET_DTIM_MULTIPLIER_AFTER_DELAY);
+            }
+            pumpHandler();
+        }
+
+        void stop() {
+            if (running) exitRunning();
+            exitStarted();
+            running = false;
+            deferred = false;
+            mLinkProperties = new LinkProperties(List.of());
+            resetCap();
+        }
+
+        void pumpHandler() {
+            while (handlerDeadline() <= SystemClock.uptime) {
+                handlerDeadlines.remove();
+                if (running) {
+                    dispatch(CMD_SET_DTIM_MULTIPLIER_AFTER_DELAY);
+                } else {
+                    deferred = true;
+                }
+            }
+        }
+
+        long handlerDeadline() {
+            return handlerDeadlines.isEmpty() ? Long.MAX_VALUE : handlerDeadlines.element();
+        }
+
+        void installLinkProperties(InetAddress... addresses) {
+            List<LinkAddress> links = new ArrayList<>();
+            for (InetAddress address : addresses) links.add(new LinkAddress(address));
+            mLinkProperties = new LinkProperties(links);
+        }
+
+        void update(InetAddress... addresses) {
+            installLinkProperties(addresses);
+            apply();
+        }
+
+        void ipv4Success(InetAddress... addresses) {
+            installLinkProperties(addresses);
+            ipv4SuccessCallback(mLinkProperties);
+        }
+
+        void filter(boolean enabled) {
+            mMulticastFiltering = enabled;
+            apply();
+        }
+
+        int cap() { return sentCaps.isEmpty() ? DTIM_MULTIPLIER_RESET : sentCaps.getLast(); }
+    }
+
+    /* PRODUCTION */
+
+    static InetAddress address(String literal) {
+        try {
+            return InetAddress.getByName(literal);
+        } catch (Exception e) {
+            throw new IllegalArgumentException(literal, e);
+        }
+    }
+
+    static void require(boolean condition, String description) {
+        if (!condition) throw new AssertionError(description);
+    }
+
+    static void expect(long expected, long actual, String description) {
+        require(expected == actual, description + ": expected " + expected + ", got " + actual);
+    }
+
+    static Client fresh(Supplier<Client> implementation, int ipv6Mode) {
+        SystemClock.elapsed = 0;
+        SystemClock.uptime = 0;
+        SdkLevel.modern = true;
+        Client client = implementation.get();
+        client.mConfiguration.mIPv6ProvisioningMode = ipv6Mode;
+        return client;
+    }
+
+    static Client initialV4(Supplier<Client> implementation) {
+        Client client = fresh(implementation, PROV_IPV6_SLAAC);
+        client.start();
+        client.enter();
+        client.update(LINK_LOCAL);
+        SystemClock.move(2_000, 2_000);
+        // The DHCP success path installs LP first. A later identical netlink LP returns early.
+        client.ipv4Success(LINK_LOCAL, V4);
+        expect(1, client.cap(), "SLAAC gets full grace with a DHCP address");
+        return client;
+    }
+
+    // The AP DTIM period is 300 ms. The station starts a new interval after the last wake.
+    static int listens(int durationMs, int cap, int firmwareCap) {
+        return durationMs / (300 * Math.min(cap, firmwareCap));
+    }
+
+    record PostResume(int cap, int wakeupRequests) {}
+
+    static PostResume suspendedReplay(Supplier<Client> implementation, boolean candidate) {
+        Client client = initialV4(implementation);
+        SystemClock.move(3_000, 3_000); // Suspend entry.
+        SystemClock.move(23_000, 3_000); // An unrelated event resumes the application processor.
+        client.mAlarmManager.deliverDue();
+        client.pumpHandler();
+        int cap = client.cap();
+        expect(candidate ? 9 : 1, cap, "Cap after unrelated resume");
+        expect(candidate ? 1 : 0, client.mAlarmManager.delivered, "Alarm delivery count");
+        SystemClock.move(24_000, 4_000);
+        SystemClock.move(84_000, 4_000); // Second modeled idle interval.
+        client.pumpHandler();
+        expect(cap, client.cap(), "Cap remains stable through second suspend");
+        SystemClock.move(98_000, 18_000);
+        client.pumpHandler();
+        expect(9, client.cap(), "Awake-time bound reached");
+        require(client.sentCaps.equals(List.of(1, 9)), "One change to the configured IPv4 cap");
+        expect(Long.MAX_VALUE, client.handlerDeadline(), "No remaining Handler deadline");
+        return new PostResume(cap, client.mAlarmManager.wakeupRequests);
+    }
+
+    static int deferredAlarmReplay(Supplier<Client> implementation) {
+        Client client = initialV4(implementation);
+        SystemClock.move(23_000, 3_000); // The elapsed alarm is pending, but delivery is deferred.
+        AlarmManager.OnAlarmListener alarm = client.mAlarmManager.pending;
+        client.pumpHandler();
+        expect(1, client.cap(), "No alarm delivery yet");
+        int cap = client.cap();
+        SystemClock.move(38_000, 18_000);
+        client.pumpHandler();
+        expect(9, client.cap(), "Fallback still applies the stock cap");
+        if (alarm != null) alarm.onAlarm();
+        client.mAlarmManager.deliverDue();
+        require(client.sentCaps.equals(List.of(1, 9)), "Late alarm cannot emit another change");
+        return cap;
+    }
+
+    static void networkStates(Supplier<Client> implementation, boolean candidate) {
+        for (int ipv6Mode : List.of(PROV_IPV6_DISABLED, PROV_IPV6_LINKLOCAL)) {
+            Client client = fresh(implementation, ipv6Mode);
+            client.start();
+            client.enter();
+            client.update(LINK_LOCAL, V4);
+            expect(9, client.cap(), "Known IPv4 cap without SLAAC");
+            expect(0, client.mAlarmManager.scheduled, "No elapsed alarm without SLAAC");
+            expect(Long.MAX_VALUE, client.handlerDeadline(), "No grace timer without SLAAC");
+        }
+        Client client = fresh(implementation, PROV_IPV6_LINKLOCAL);
+        client.start();
+        client.enter();
+        client.update(LINK_LOCAL);
+        expect(0, client.cap(), "Link-local alone preserves driver default");
+
+        client = fresh(implementation, PROV_IPV6_SLAAC);
+        client.start();
+        client.enter();
+        client.update(LINK_LOCAL);
+        expect(1, client.cap(), "Conservative during addressless SLAAC");
+        expect(0, client.mAlarmManager.scheduled, "Elapsed alarm requires IPv4");
+        client.update(GUA);
+        expect(2, client.cap(), "IPv6 only with GUA");
+        client.update(GUA, V4);
+        expect(2, client.cap(), "Dual stack");
+        expect(0, client.mAlarmManager.scheduled, "No alarm when IPv6 completes first");
+
+        client = initialV4(implementation);
+        SystemClock.move(4_000, 4_000);
+        client.update(V4, ULA, LINK_LOCAL);
+        expect(2, client.cap(), "Dual stack with ULA");
+        require(client.mAlarmManager.pending == null, "Canceled when any non-link-local IPv6 arrives");
+        client.update(V4, LINK_LOCAL);
+        expect(1, client.cap(), "IPv6 loss before expiry restores grace");
+        expect(candidate ? 2 : 0, client.mAlarmManager.scheduled, "Rearm after IPv6 loss");
+        if (candidate) expect(18_000, client.mAlarmManager.deadline, "Rearm keeps deadline");
+        client.filter(false);
+        expect(1, client.cap(), "Multicast lock still gets cap 1");
+        require(client.mAlarmManager.pending == null, "Lock suppresses elapsed alarm");
+        SystemClock.move(20_000, 5_000);
+        client.mAlarmManager.deliverDue();
+        expect(1, client.cap(), "Lock held across elapsed deadline");
+        client.filter(true);
+        expect(9, client.cap(), "Unlock detects expired grace with IPv4");
+
+        client = fresh(implementation, PROV_IPV6_SLAAC);
+        client.mCurrentBssid = null;
+        client.start();
+        client.enter();
+        client.update(V4, LINK_LOCAL);
+        expect(1, client.cap(), "Absent BSSID keeps the grace policy");
+        expect(0, client.mAlarmManager.scheduled, "Absent BSSID skips the extra alarm");
+        SystemClock.move(18_000, 18_000);
+        client.pumpHandler();
+        expect(9, client.cap(), "Absent BSSID keeps the original Handler fallback");
+    }
+
+    static void lifecycle(Supplier<Client> implementation, boolean candidate) {
+        Client client = fresh(implementation, PROV_IPV6_SLAAC);
+        client.start();
+        SystemClock.move(20_000, 3_000);
+        client.enter();
+        client.update(V4, LINK_LOCAL);
+        expect(9, client.cap(), "Late RunningState does not restart grace after suspend");
+        expect(0, client.mAlarmManager.scheduled, "No alarm for already expired deadline");
+        if (candidate) {
+            expect(Long.MAX_VALUE, client.handlerDeadline(), "Expired grace handled on entry");
+        }
+
+        client = initialV4(implementation);
+        AlarmManager.OnAlarmListener stale = client.mAlarmManager.pending;
+        client.stop();
+        expect(DTIM_MULTIPLIER_RESET, client.cap(), "Stop resets driver");
+        require(client.mAlarmManager.pending == null, "Stop cancels pending alarm");
+        if (candidate) expect(Long.MAX_VALUE, client.handlerDeadline(), "Stop cancels uptime message");
+        client.start();
+        client.enter();
+        client.update(V4, LINK_LOCAL);
+        expect(1, client.cap(), "Restart owns fresh grace");
+        AlarmManager.OnAlarmListener current = client.mAlarmManager.pending;
+        if (stale != null) stale.onAlarm();
+        require(current == client.mAlarmManager.pending, "Old callback leaves new listener intact");
+        expect(1, client.cap(), "Old callback does not change new cap");
+        SystemClock.move(18_000, 18_000);
+        client.pumpHandler();
+        expect(1, client.cap(), "Original Handler deadline cannot end new grace early");
+        SystemClock.move(20_000, 20_000);
+        client.pumpHandler();
+        expect(9, client.cap(), "Restart uses its own deadline");
+    }
+
+    static void deviceConfigAndSdk(Supplier<Client> implementation, boolean candidate) {
+        Client client = fresh(implementation, PROV_IPV6_SLAAC);
+        client.mDependencies.config.put("ipclient_initial_provisioning_dtim_delay", 12_000);
+        client.mDependencies.config.put("ipclient_before_ipv6_prov_max_dtim_multiplier", 3);
+        client.mDependencies.config.put("ipclient_ipv4_only_max_dtim_multiplier", 7);
+        client.mDependencies.config.put("ipclient_multicast_lock_max_dtim_multiplier", 2);
+        client.start();
+        client.enter();
+        client.update(V4);
+        expect(3, client.cap(), "Configured grace cap");
+        if (candidate) expect(12_000, client.mAlarmManager.deadline, "Configured deadline");
+        client.filter(false);
+        expect(2, client.cap(), "Configured lock cap");
+        client.filter(true);
+        expect(3, client.cap(), "Unlock before deadline restores configured grace");
+        SystemClock.move(11_999, 11_999);
+        client.mAlarmManager.deliverDue();
+        client.pumpHandler();
+        expect(3, client.cap(), "No early cap change");
+        SystemClock.move(12_000, 12_000);
+        client.pumpHandler();
+        expect(7, client.cap(), "Configured IPv4 cap");
+        require(client.mAlarmManager.pending == null, "Handler win cancels elapsed alarm");
+
+        client = fresh(implementation, PROV_IPV6_SLAAC);
+        SdkLevel.modern = false;
+        client.start();
+        client.enter();
+        client.update(V4);
+        expect(0, client.sentCaps.size(), "Pre-U callback gate");
+        expect(0, client.mAlarmManager.scheduled, "No new timer on pre-U");
+    }
+
+    static void run(String label, Supplier<Client> implementation, boolean candidate) {
+        PostResume resume = suspendedReplay(implementation, candidate);
+        int deferredCap = deferredAlarmReplay(implementation);
+        networkStates(implementation, candidate);
+        lifecycle(implementation, candidate);
+        deviceConfigAndSdk(implementation, candidate);
+        int ordinaryListens = listens(60_000, resume.cap(), 9);
+        int cappedListens = listens(60_000, resume.cap(), 3);
+        // 10 ms per listen above sleep at 100 mW costs 1 mJ per listen.
+        System.out.printf("%s: PASS, cap after resume=%d, 60 s listens/energy=%d/%d mJ"
+                + " (firmware 900 ms=%d/%d mJ, alarm deferred=%d), wakeup alarm requests=%d%n",
+                label, resume.cap(), ordinaryListens, ordinaryListens, cappedListens, cappedListens,
+                listens(60_000, deferredCap, 9), resume.wakeupRequests());
+    }
+
+    public static void main(String[] args) {
+        run("upstream", Upstream::new, false);
+        run("previous", Previous::new, false);
+        run("candidate", Candidate::new, true);
+        int steadyListens = listens(3_600_000, 9, 9);
+        System.out.printf("All variants after grace: %d listens and %d mJ in a quiet hour"
+                + " (%d listens with a firmware 900 ms cap)%n",
+                steadyListens, steadyListens, listens(3_600_000, 9, 3));
+    }
+}
