@@ -6,6 +6,54 @@ This review uses public Android 17 QPR2 sources. No retail phone was connected, 
 
 The five original changes cover Launcher3, ranking transport, SystemUI, JobScheduler and alarm delivery. The framework branch also includes [compact notification ranking keys](https://github.com/eyalr/platform_frameworks_base/commit/e298ade4654dcc31dc8820d87a19bd4f016b57e4). Patch files in the test folders are inputs for the verifiers. Use the clean revisions specified in each folder. The separate experiment branches start at the pinned framework revision so each change can be evaluated on its own.
 
+## Screen-off wakeups
+
+These three changes are enabled in the framework. They preserve the app-facing APIs.
+The host comparisons use [AOSP Android 17 QPR2](https://github.com/aosp-mirror/platform_frameworks_base/tree/008444ab4b0b846a884dcbe6de97d8d5cd4e7451),
+the [fork immediately before these changes](https://github.com/eyalr/platform_frameworks_base/tree/080151fb57a0237e1917680aab92bd17c7d0076d)
+and this revision. Each row measures a separate workload.
+
+| Workload | Upstream | Prior fork | Current | What was counted |
+| --- | ---: | ---: | ---: | --- |
+| [GPS batching](gnssbatch/README.md) over the hour after the first flush | 120 | 120 | 12 | Timer-driven flushes plus hardware buffer reports in a simulated receiver |
+| [Last wakeup cancelled](disarm/README.md) in 20 trials | 20 | 20 | 0 | Expiries on the wakeup slot using Linux `CLOCK_BOOTTIME` timerfds |
+| Same cancellation with a separate non-wakeup timer | 20 | 20 | 0 | Wakeup slot expiries. The other timer still fired 20 times in each build |
+| [Idle checks](idledemand/README.md) over 100 simulated screen-off intervals with no idle jobs and flexibility disabled | 100 | 100 | 0 | Wake-capable idleness alarm deliveries |
+| Idle checks with a job requiring idle, or with flexibility enabled | 100 | 100 | 100 | Wake-capable deliveries in each control |
+
+The GPS receiver takes a fix every five seconds. It initially flushes every 30 seconds. After
+the allowed delay increases, the framework preserves the first deadline for buffered locations
+and lets the 60-fix hardware buffer fill thereafter. Counting that first flush gives 121 signals
+on either baseline and 13 on the candidate. All three delivered the same 726 fixes in order.
+The replay assumes the receiver accepts the new configuration and retains its buffered fixes.
+
+The idle check can still run if the processor is already awake. When work arrives during a
+deferred alarm's delivery window, JobScheduler keeps the original end of the window. The tests
+also cover unplugging during a pending charging window and registering work after the window.
+
+### Reproduce the comparison
+
+Use Linux, a C++17 compiler, Python 3.10 or newer and JDK 21. From the candidate checkout,
+pass three framework source directories in the order above. The [offline suite](smoke4/README.md)
+can also stage the sources from Git and check the production files against their recorded hashes.
+
+```sh
+python3 tools/battery-audit/energy/wake_cost.py /path/to/upstream /path/to/prior . --mj-per-resume 1
+```
+
+The input of 1 mJ is a unit scale for a sensitivity calculation. If an isolated resume costs
+`E` mJ, the GPS replay saves `108 × E` mJ in resume energy when each signal wakes the processor
+independently. If each signal overlaps an existing wake, the incremental resume saving is zero.
+The calculation excludes processing, sensor and radio energy. It cannot establish phone power
+or predict how often these workloads occur.
+
+For hardware tests, use the [paired screen-off study](energy/README.md#count-kernel-suspend-cycles-and-selected-alarm-deliveries)
+with `--wake-details` on all builds. Compare successful suspend cycles, alarm deliveries,
+screen-off awake time, charge and individual rails separately. Keep the number and timing of
+requested fixes or jobs fixed, verify delivery deadlines, and retain the controls above.
+Check that no other wakeup remains armed during the cancellation test. A kernel timer that
+expires after cancellation can wake the processor without any corresponding alarm delivery.
+
 ## JobScheduler wakeups and radio activity
 
 The [deadline change](deadlines/README.md) is enabled by default. A periodic deadline only removes the time constraint. For example, a job that still needs charging cannot use that wakeup while the phone is unplugged. The scheduler keeps one-off override deadlines, revisits blocked work when constraints change, and selects the earliest eligible job even when the head of the deadline queue is blocked. Apps keep the same JobScheduler API.

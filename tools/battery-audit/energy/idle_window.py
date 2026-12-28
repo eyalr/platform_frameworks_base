@@ -11,6 +11,7 @@ import subprocess
 import sys
 
 import rail_window
+import wake_details
 
 
 SUBSYSTEMS = frozenset((
@@ -34,10 +35,12 @@ DUMP_COMMANDS = {
     "timers": "dumpsys -t 10 batterystats -c android",
     "rails": f"dumpsys -t 10 {rail_window.HAL}",
     "wakeups": "dumpsys -t 10 batterystats --wakeups",
+    "kernel_suspends": "dumpsys -t 10 suspend_control_internal --kernel_suspends",
+    "alarm_deliveries": "dumpsys -t 10 alarm",
 }
 CAPTURE_ORDER = {
-    "before": ("battery", "timers", "rails", "wakeups"),
-    "after": ("wakeups", "battery", "timers", "rails"),
+    "before": ("battery", "timers", "rails", "kernel_suspends", "alarm_deliveries", "wakeups"),
+    "after": ("wakeups", "kernel_suspends", "alarm_deliveries", "battery", "timers", "rails"),
 }
 
 
@@ -45,7 +48,13 @@ def digest(value):
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
-def read_command(phase, rails):
+def capture_names(phase, rails, include_wake_details):
+    return [name for name in CAPTURE_ORDER[phase]
+            if (name != "rails" or rails)
+            and (include_wake_details or name not in wake_details.COUNTERS)]
+
+
+def read_command(phase, rails, include_wake_details=False):
     identity = (
         "cat /proc/sys/kernel/random/boot_id && pidof system_server && "
         "serial=$(getprop ro.boot.serialno) && "
@@ -55,15 +64,14 @@ def read_command(phase, rails):
         "getprop ro.build.version.incremental"
     )
     commands = [identity]
-    for name in CAPTURE_ORDER[phase]:
-        if name != "rails" or rails:
-            commands.extend((
-                f"printf '\\n=== {name} ===\\n'",
-                "cat /proc/uptime",
-                f"{DUMP_COMMANDS[name]} && rc=0 || rc=$?",
-                'printf "\\n=== status=%s ===\\n" "$rc"',
-                "cat /proc/uptime",
-            ))
+    for name in capture_names(phase, rails, include_wake_details):
+        commands.extend((
+            f"printf '\\n=== {name} ===\\n'",
+            "cat /proc/uptime",
+            f"{DUMP_COMMANDS[name]} && rc=0 || rc=$?",
+            'printf "\\n=== status=%s ===\\n" "$rc"',
+            "cat /proc/uptime",
+        ))
     commands.extend(("printf '\\n=== end ===\\n'", identity))
     return "set -e; " + "; ".join(commands)
 
@@ -210,9 +218,10 @@ def parse_wakeups(output, end_cs):
     }
 
 
-def parse_capture(output, phase, rails):
-    sections = re.split(r"\n=== (battery|timers|rails|wakeups|end) ===\n", output)
-    expected = [name for name in CAPTURE_ORDER[phase] if name != "rails" or rails] + ["end"]
+def parse_capture(output, phase, rails, include_wake_details=False):
+    delimiters = "|".join((*DUMP_COMMANDS, "end"))
+    sections = re.split(rf"\n=== ({delimiters}) ===\n", output)
+    expected = capture_names(phase, rails, include_wake_details) + ["end"]
     if sections[1::2] != expected:
         raise ValueError("ADB returned an incomplete capture.")
     identity = parse_identity(sections[0])
@@ -239,17 +248,21 @@ def parse_capture(output, phase, rails):
             data = parse_battery(raw)
         elif name == "timers":
             data = parse_timers(raw)
-        else:
+        elif name == "wakeups":
             data = parse_wakeups(raw, end)
+        else:
+            data = wake_details.PARSERS[name](raw)
         readings[name] = {"bracket_cs": [start, end], "data": data}
     return {"version": 1, "phase": phase, "identity": identity, "readings": readings}
 
 
-def capture(phase, rails, serial):
+def capture(phase, rails, serial, include_wake_details=False):
     try:
         result = subprocess.run(
-            ["adb", *(["-s", serial] if serial else []), "shell", read_command(phase, rails)],
-            capture_output=True, encoding="utf-8", errors="replace", timeout=50,
+            ["adb", *(["-s", serial] if serial else []), "shell",
+             read_command(phase, rails, include_wake_details)],
+            capture_output=True, encoding="utf-8", errors="replace",
+            timeout=70 if include_wake_details else 50,
         )
     except FileNotFoundError:
         raise ValueError("adb was not found. Add Android SDK Platform Tools to PATH.") from None
@@ -257,7 +270,7 @@ def capture(phase, rails, serial):
         raise ValueError("ADB timed out. Check the device connection and retry.") from None
     if result.returncode:
         raise ValueError("The ADB session did not complete. Verify the authorized device connection.")
-    return parse_capture(result.stdout, phase, rails)
+    return parse_capture(result.stdout, phase, rails, include_wake_details)
 
 
 def is_digest(value):
@@ -272,20 +285,18 @@ def load_snapshot(path):
     try:
         snapshot = json.loads(path.read_text(encoding="utf-8"))
         phase, identity, readings = (snapshot[key] for key in ("phase", "identity", "readings"))
+        with_details = not readings.keys().isdisjoint(wake_details.COUNTERS)
+        expected = capture_names(phase, "rails" in readings, with_details)
         if (
             type(snapshot["version"]) is not int
             or snapshot["version"] != 1
             or identity.keys() != {"boot", "process", "device", "build"}
             or not all(map(is_digest, identity.values()))
-            or readings.keys() not in (
-                set(CAPTURE_ORDER[phase]), set(CAPTURE_ORDER[phase]) - {"rails"},
-            )
+            or readings.keys() != set(expected)
         ):
             raise ValueError
         previous_end = 0
-        for name in CAPTURE_ORDER[phase]:
-            if name not in readings:
-                continue
+        for name in expected:
             start, end = readings[name]["bracket_cs"]
             if not is_uint(start) or not is_uint(end) or not previous_end <= start <= end:
                 raise ValueError
@@ -327,6 +338,13 @@ def load_snapshot(path):
                 not re.fullmatch(rail_window.LABEL, name) or name != name.strip()
                 or not is_uint(value) for name, value in rails.items()
             ):
+                raise ValueError
+        if with_details:
+            for name, counter_names in wake_details.COUNTERS.items():
+                values = readings[name]["data"]
+                if values.keys() != set(counter_names) or not all(map(is_uint, values.values())):
+                    raise ValueError
+            if not wake_details.alarm_counts_consistent(readings["alarm_deliveries"]["data"]):
                 raise ValueError
     except (AttributeError, KeyError, TypeError, ValueError):
         raise ValueError(f"Invalid idle snapshot: {path}") from None
@@ -419,6 +437,24 @@ def wakeup_report(first, last):
     }
 
 
+def wake_details_report(first, last):
+    report = {}
+    for source, names in wake_details.COUNTERS.items():
+        start, end = first[source], last[source]
+        timing = timed_interval(start, end)
+        counts = {name: end["data"][name] - start["data"][name] for name in names}
+        if any(count < 0 for count in counts.values()) or (
+            source == "alarm_deliveries" and not wake_details.alarm_counts_consistent(counts)
+        ):
+            raise ValueError(f"A {source} counter decreased during the window.")
+        report[source] = {
+            **timing,
+            "counts": counts,
+            "per_hour": {name: count * 3600 / timing["seconds"] for name, count in counts.items()},
+        }
+    return report
+
+
 def compare(before, after, completed=None):
     identity = before["identity"]
     if before["phase"] != "before" or after["phase"] != "after":
@@ -467,7 +503,7 @@ def compare(before, after, completed=None):
         if rails:
             for channel in rails["channels"].values():
                 channel["mJ_per_completed_job"] = channel["delta_mJ"] / completed
-    return {
+    result = {
         "completed_jobs": completed,
         "battery_endpoints": {
             "level_pct": [start_battery["level_pct"], end_battery["level_pct"]],
@@ -479,6 +515,9 @@ def compare(before, after, completed=None):
         "charge": charge,
         "rails": rails,
     }
+    if "kernel_suspends" in first:
+        result["wake_details"] = wake_details_report(first, last)
+    return result
 
 
 BUILDS = ("upstream", "prior_fork", "candidate")
@@ -498,6 +537,10 @@ def study_metrics(report):
     for subsystem, counts in wakeups["by_subsystem"].items():
         for key, count in counts.items():
             metrics[f"{subsystem}/{key}_per_hour"] = count * 3600 / wakeups["window_s"]
+    for source, data in report.get("wake_details", {}).items():
+        for name, count in data["counts"].items():
+            metrics[f"wake_details/{source}/{name}"] = count
+            metrics[f"wake_details/{source}/{name}_per_hour"] = data["per_hour"][name]
     if report["charge"]:
         for key in ("mean_mA", "mAh_per_completed_job"):
             if key in report["charge"]:
@@ -568,7 +611,8 @@ def study(path):
                     raise ValueError("Starting battery levels or temperatures differ across the block.")
             for report in reports.values():
                 channels = report["rails"]["channels"] if report["rails"] else {}
-                keys = (report["charge"] is not None, channels.keys(), report["timers"].keys())
+                keys = (report["charge"] is not None, channels.keys(), report["timers"].keys(),
+                        report.get("wake_details", {}).keys())
                 if sample_keys is None:
                     sample_keys = keys
                 if sample_keys != keys:
@@ -613,6 +657,8 @@ def main():
     snapshot.add_argument("phase", choices=CAPTURE_ORDER)
     snapshot.add_argument("path", type=Path)
     snapshot.add_argument("--no-rails", action="store_true", help="Skip the optional live HAL read")
+    snapshot.add_argument("--wake-details", action="store_true",
+                          help="Include kernel suspend and selected alarm delivery counts")
     comparison = actions.add_parser("compare", help="Report window deltas and rates in JSON")
     comparison.add_argument("before", type=Path)
     comparison.add_argument("after", type=Path)
@@ -622,7 +668,7 @@ def main():
     args = parser.parse_args()
     try:
         if args.action == "snapshot":
-            result = capture(args.phase, not args.no_rails, args.serial)
+            result = capture(args.phase, not args.no_rails, args.serial, args.wake_details)
             with args.path.open("x", encoding="utf-8") as file:
                 json.dump(result, file, indent=2, sort_keys=True)
                 file.write("\n")

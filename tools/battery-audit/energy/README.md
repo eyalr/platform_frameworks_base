@@ -108,6 +108,35 @@ The study verifies one phone, distinct and stable builds, no reused or overlappi
 - `charge` reports endpoint fuel-gauge change in mAh and mean current in mA. Battery voltage varies, so the report keeps charge in mAh. Zero can indicate gauge resolution or a stale reading, and an increasing gauge reading invalidates the run. Hardware `rails` report each exposed channel independently in mJ and mean mW, with separate timing bounds. The earlier rail timing and channel coverage limitations also apply here.
 - Compare mode accepts a successful completion count for per-job charge, rail and supported wakeup ratios. A zero completion count yields time-normalized metrics only. Entries for the wakeup, gauge and rail sources show their own intervals. Keep the workload away from the capture brackets to give each source the same work.
 
+### Count kernel suspend cycles and selected alarm deliveries
+
+Add `--wake-details` at both endpoints and in every arm of a study. For example, use these commands for a window on a build without a readable rail meter.
+
+```sh
+python3 idle_window.py snapshot before before-details.json --no-rails --wake-details
+# Run the same measured screen-off workload here on each build.
+python3 idle_window.py snapshot after after-details.json --no-rails --wake-details
+python3 idle_window.py compare before-details.json after-details.json > report-details.json
+```
+
+`wake_details.kernel_suspends` reports kernel suspend successes and failures, with count deltas and rates per hour. Each source has its own elapsed-time bracket. `wake_details.alarm_deliveries` reports total deliveries and the wakeup-class subset for the system's `JS idleness` and `GnssLocationProvider` alarm tags. The GNSS tag includes navigation alarms as well as batching alarms. A wakeup-class alarm can run while the device is already awake or be delivered alongside other alarms. Kernel suspend counts, framework alarm deliveries, BatteryStats wakeup attribution, fuel-gauge charge and rail energy describe different observations. [Kernel suspend stats format](https://android.googlesource.com/platform/system/hardware/interfaces/+/refs/heads/main/suspend/1.0/default/SuspendControlService.cpp#292) · [Framework Alarm Stats](https://github.com/aosp-mirror/platform_frameworks_base/blob/008444ab4b0b846a884dcbe6de97d8d5cd4e7451/apex/jobscheduler/service/java/com/android/server/alarm/AlarmManagerService.java#L3298)
+
+The alarm parser reads the full Alarm Stats section and stores only the selected counters. The study includes both count and rate summaries and paired differences. Captures reject incomplete or unrecognized dumps, detectable counter decreases and differing sets of enabled sources. The two extra service dumps can affect idle state. Keep the workload away from the capture brackets and use the same capture options for each run.
+
+### Compare the three wakeup changes
+
+Use the [three source revisions and host results](../README.md#screen-off-wakeups) for the comparison. Build all three images for one test device with otherwise identical settings. Use a separate study for each workload. Record the source revision, software configuration and test conditions alongside each manifest. Keep raw dumps local.
+
+| Workload | Test setup | Checks before interpreting energy |
+| --- | --- | --- |
+| GNSS batching | Use an authorized location test client with a fixed fix interval. Start with a batch shorter than the device buffer. Increase the permitted delay so that a full buffer fits. Keep the receiver active and verify the merged request reaches the GNSS provider. | Verify the receiver supports batching and accepts reconfiguration. Record fix timestamps, batch sizes and callback times. Compare equal numbers of fixes and confirm delays stay within the requested limits. Include steady short-batch and hardware-only controls. |
+| Last alarm cancellation | On a dedicated test image, arm and cancel the final pending wakeup before its deadline. Repeat with a separate non-wakeup alarm and with a surviving wakeup. | Confirm the wakeup slot was actually the last one, including scheduled user starts. The cancelled alarm should have zero deliveries on all builds. Check kernel suspend cycles and alarm-attributed CPU wakeups around its former expiry. |
+| JobScheduler idleness | Exercise repeated screen-off intervals longer than the inactivity threshold and its full alarm window. Keep flexibility disabled and check for existing idle or restricted jobs. Repeat with an idle job and with flexibility enabled as separate controls. | Verify job eligibility and completion times, including a job added inside the window. Check wakeup-class and total `JS idleness` deliveries separately. An idle transition can be observed on a later activity without an alarm delivery. |
+
+Use `--wake-details` on every endpoint. Omit `--no-rails` for energy measurements where the device exposes its live meters. Compare the same rail and the same completed work across arms. For a workload with no submitted jobs use zero for both job fields and compare per-hour rates. Retain the location or alarm workload log separately so that the job counts are never used as a substitute for work verification.
+
+The [host sensitivity calculation](wake_cost.py) runs the three source replays and requires a cost per isolated resume. [Example output](wake-cost-example.md) uses 1 mJ as a unit scale. This input is arbitrary. Derive a device-specific cost in separate matched runs with and without a known isolated resume before using the calculation to interpret a meter reading. The calculation excludes the cost of any change to CPU work, peripheral activity or the time the device stays awake after a resume.
+
 ### Confirm suspend and resume in a separate Perfetto run
 
 Run this optional diagnostic with the same phone setup to correlate the timing of suspends and resumes with the workload. The trace contains only the requested suspend tracepoint and Perfetto metadata. Keep it local. Trace collection and the open ADB connection can change idle behavior, so collect battery and wakeup figures in separate untraced windows. [Perfetto command line](https://perfetto.dev/docs/reference/perfetto-cli) · [Android suspend analysis](https://perfetto.dev/docs/analysis/stdlib-docs#android-suspend)

@@ -1,0 +1,10 @@
+b83721a60c9838e52cadc7047994bf80ab213642  apex/jobscheduler/service/java/com/android/server/alarm/AlarmManagerService.java
+c39068cddd08128791ee13cbd48fb745c8db6d26  apex/jobscheduler/service/java/com/android/server/job/controllers/FlexibilityController.java
+dc40ff218c322ea86ba69bcd0529ab40bb79fdde  apex/jobscheduler/service/java/com/android/server/job/controllers/IdleController.java
+6fb9d23e70b6ec073b9ff31d6116ef46db9a35d1  apex/jobscheduler/service/java/com/android/server/job/controllers/idle/DeviceIdlenessTracker.java
+3f55c02c1444866cef9e6d6b30a7ee49206780ff  apex/jobscheduler/service/java/com/android/server/job/controllers/idle/IdlenessListener.java
+33a68a16b342ede6d3d814a20acb216e72b7aa55  apex/jobscheduler/service/java/com/android/server/job/controllers/idle/IdlenessTracker.java
+8865c86751d61a01159f9b5ce3eb55dbcba295aa  apex/jobscheduler/service/jni/com_android_server_alarm_AlarmManagerService.cpp
+557d279bffc0bab7929e6d93f9fa9c648ad259d7  services/core/java/com/android/server/location/gnss/GnssLocationProvider.java
+f355bdac2b0f00217c59f054a1ffa5e648607781  services/tests/mockingservicestests/src/com/android/server/alarm/AlarmManagerServiceTest.java
+0f3328a264ad4e6a7d2537316f4230cfe37ee537  services/tests/mockingservicestests/src/com/android/server/job/controllers/idle/DeviceIdlenessTrackerTest.java

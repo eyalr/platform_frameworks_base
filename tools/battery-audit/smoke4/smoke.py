@@ -11,6 +11,7 @@ import tempfile
 
 BASE = "008444ab4b0b846a884dcbe6de97d8d5cd4e7451"
 BATTERY_PRIOR = "060bfa8cdb62efb3359229883a97ad06cfa649a2"
+WAKE_PRIOR = "080151fb57a0237e1917680aab92bd17c7d0076d"
 SCROLL_BASE = "e4383d5b6508c8114e7d58c5a7e0e9d8197d7394"
 SYNC4 = "fd893a2a54e13c15702335a11990f944a9117c6f"
 LAUNCHER_BASE = "91b64952f67240db038e90bfeed2c7e297697d9c"
@@ -41,6 +42,23 @@ SCHEDULER_REPLAY_INPUTS = (
     *SCHEDULER_OUTPUTS[:3], CONTROLLERS / "JobStatus.java", CONTROLLERS / "StateController.java",
 )
 GNSS = Path("services/core/java/com/android/server/location/gnss")
+GNSS_PROVIDER = GNSS / "GnssLocationProvider.java"
+ALARM_JNI = Path("apex/jobscheduler/service/jni/com_android_server_alarm_AlarmManagerService.cpp")
+ALARM_TEST = CONTROLLER_TESTS.parent.parent / "alarm/AlarmManagerServiceTest.java"
+IDLE_REPLAY_INPUTS = (
+    CONTROLLERS / "IdleController.java", CONTROLLERS / "FlexibilityController.java",
+    *(CONTROLLERS / "idle" / name for name in
+      ("DeviceIdlenessTracker.java", "IdlenessListener.java", "IdlenessTracker.java")),
+)
+IDLE_TEST = CONTROLLER_TESTS / "idle/DeviceIdlenessTrackerTest.java"
+WAKE_REPLAYS = {
+    "disarm": (ALARM_SERVICE, ALARM_JNI),
+    "gnssbatch": (GNSS_PROVIDER,),
+    "idledemand": IDLE_REPLAY_INPUTS,
+}
+WAKE_OUTPUTS = (
+    *(path for paths in WAKE_REPLAYS.values() for path in paths), ALARM_TEST, IDLE_TEST,
+)
 FAST_SCROLL = Path("src/com/android/launcher3/views/RecyclerViewFastScroller.java")
 HERE = Path(__file__).resolve().parent
 
@@ -134,35 +152,74 @@ def verify_final_sync(fixtures, framework, reconnect, perf, work):
     verify_patch(framework, reconnect, perf, patch, work)
 
 
-def scheduler_hashes(fixtures):
+def published_blob(framework, perf, path, optional=False):
     try:
-        manifest = deliver(fixtures, "smoke4", "jobscheduler-blobs.txt")
+        return git(framework, "rev-parse", "--verify", "--quiet",
+                   f"{perf}:{path.as_posix()}").decode().strip()
+    except subprocess.CalledProcessError:
+        if not optional:
+            raise
+        return None
+
+
+def blob_manifest(fixtures, filename, paths, optional=False):
+    try:
+        manifest = deliver(fixtures, "smoke4", filename)
     except FileNotFoundError:
+        if not optional:
+            raise
         return {}
     entries = {}
     for line in manifest.read_text().splitlines():
         match = re.fullmatch(r"([0-9a-f]{40})  (\S+)", line)
         if not match or Path(match[2]) in entries:
-            raise ValueError(f"Invalid JobScheduler blob manifest: {manifest}")
+            raise ValueError(f"Invalid blob manifest: {manifest}")
         entries[Path(match[2])] = match[1]
-    if entries.keys() != set(SCHEDULER_OUTPUTS):
-        raise ValueError(f"Unexpected paths in JobScheduler blob manifest: {manifest}")
+    if entries.keys() != set(paths):
+        raise ValueError(f"Unexpected paths in blob manifest: {manifest}")
     return entries
 
 
-def smoke_scheduler(fixtures, framework, perf, work):
+def verify_blobs(framework, perf, expected):
+    for path, sha in expected.items():
+        actual = published_blob(framework, perf, path)
+        if actual != sha:
+            raise ValueError(f"{perf}:{path}: expected {sha}, published {actual}")
+        print(f"PASS published {path} {actual}", flush=True)
+
+
+def wake_hashes(fixtures, framework, perf):
+    if perf == WAKE_PRIOR:
+        return {}
+    expected = blob_manifest(fixtures, "wakeup-blobs.txt", WAKE_OUTPUTS, optional=True)
+    # A selected commit may be staged with only the required source blobs. Detect the
+    # wakeup fixes by the new fixture path or any pinned blob and verify every output.
+    marker = Path("tools/battery-audit/smoke4/wakeup-blobs.txt")
+    if (published_blob(framework, perf, marker, optional=True) is not None
+            or any(published_blob(framework, perf, path, optional=True) == sha
+                   for path, sha in expected.items())):
+        if not expected:
+            raise ValueError("Missing smoke4/wakeup-blobs.txt for the selected performance ref")
+        return expected
+    return {}
+
+
+def smoke_wakeup_fixes(fixtures, framework, perf, work):
+    for name, paths in WAKE_REPLAYS.items():
+        roots = [export(framework, ref, work / name / label, paths)
+                 for label, ref in (("upstream", BASE), ("prior", WAKE_PRIOR),
+                                    ("candidate", perf))]
+        arguments = ("--rounds", 1) if name == "disarm" else ()
+        run(deliver(fixtures, name, "replay.py"), *roots, *arguments)
+
+
+def smoke_scheduler(fixtures, framework, perf, wake, work):
     patch = deliver(fixtures, "activehandoff", "network_activity_handoff.patch")
     handoff_outputs = {path: pair[1] for path, pair in patch_entries(patch).items()}
-    expected = scheduler_hashes(fixtures)
+    expected = blob_manifest(fixtures, "jobscheduler-blobs.txt", SCHEDULER_OUTPUTS, optional=True)
 
     def published(path, optional=False):
-        try:
-            return git(framework, "rev-parse", "--verify", "--quiet",
-                       f"{perf}:{path.as_posix()}").decode().strip()
-        except subprocess.CalledProcessError:
-            if not optional:
-                raise
-            return None
+        return published_blob(framework, perf, path, optional)
 
     legacy = all(published(path) == sha for path, sha in handoff_outputs.items())
     if legacy and expected:
@@ -174,11 +231,9 @@ def smoke_scheduler(fixtures, framework, perf, work):
         return
     if not expected:
         raise ValueError("Missing smoke4/jobscheduler-blobs.txt for the selected performance ref")
-    for path, sha in expected.items():
-        actual = published(path)
-        if actual != sha:
-            raise ValueError(f"{perf}:{path}: expected {sha}, published {actual}")
-        print(f"PASS published {path} {actual}", flush=True)
+    if wake:
+        expected[ALARM_SERVICE] = wake[ALARM_SERVICE]
+    verify_blobs(framework, perf, expected)
 
     roots = [export(framework, ref, work / label, SCHEDULER_REPLAY_INPUTS)
              for label, ref in (("scheduler-base", BASE), ("scheduler-prior", BATTERY_PRIOR),
@@ -195,6 +250,9 @@ def smoke_scheduler(fixtures, framework, perf, work):
 def smoke(args, work):
     fw, launcher = args.framework, args.launcher
     perf, lists = revision(fw, args.framework_perf), revision(fw, args.list_perf)
+    wake = wake_hashes(args.fixtures, fw, perf)
+    if wake:
+        verify_blobs(fw, perf, wake)
     launch_perf = revision(launcher, LAUNCHER_PERF)
     sync_perf = revision(fw, SYNC4)
     verify_final_sync(args.fixtures, fw, sync_perf, perf, work / "sync8")
@@ -233,11 +291,18 @@ def smoke(args, work):
     run(fixture("launcher4", "verify_fast_scroller_test.py"), fast, fast_stock,
         fixture("everydayframes", "verify_fast_scroll.py").parent)
 
-    gnss = verified("psds", "0001-gnss-retire-obsolete-psds-retries.patch")
+    gnss = verified("psds", "0001-gnss-retire-obsolete-psds-retries.patch",
+                    after=WAKE_PRIOR if wake else perf)
     export(fw, BASE, gnss / GNSS, (GNSS / "ExponentialBackOff.java",), flat=True)
-    run(fixture("psds", "run_host.py"), gnss / GNSS)
+    psds_args = ()
+    if wake:
+        provider = export(fw, perf, work / "psds-candidate", (GNSS_PROVIDER,), flat=True)
+        psds_args = ("--candidate-provider", provider / GNSS_PROVIDER.name)
+    run(fixture("psds", "run_host.py"), gnss / GNSS, *psds_args)
 
-    smoke_scheduler(args.fixtures, fw, perf, work)
+    smoke_scheduler(args.fixtures, fw, perf, wake, work)
+    if wake:
+        smoke_wakeup_fixes(args.fixtures, fw, perf, work)
 
     sync = verified("sync4", "0001-sync-preserve-bound-adapters.patch", after=sync_perf)
     export(fw, BASE, sync, (CONTENT / "SyncStorageEngine.java", SCHEDULER))

@@ -1,0 +1,321 @@
+android.annotation.NonNull
+public @interface NonNull {}
+===
+com.android.internal.annotations.GuardedBy
+public @interface GuardedBy { String value(); }
+===
+com.android.internal.annotations.VisibleForTesting
+public @interface VisibleForTesting {}
+===
+android.text.format.DateUtils
+public class DateUtils {
+    public static final long MINUTE_IN_MILLIS = 60_000;
+    public static final long HOUR_IN_MILLIS = 60 * MINUTE_IN_MILLIS;
+}
+===
+android.content.BroadcastReceiver
+public abstract class BroadcastReceiver {
+    public abstract void onReceive(Context context, Intent intent);
+}
+===
+android.content.IntentFilter
+public class IntentFilter {
+    public void addAction(String action) {}
+}
+===
+android.content.Intent
+public class Intent {
+    public static final String ACTION_SCREEN_ON = "screen-on";
+    public static final String ACTION_SCREEN_OFF = "screen-off";
+    public static final String ACTION_DREAMING_STARTED = "dream-start";
+    public static final String ACTION_DREAMING_STOPPED = "dream-stop";
+    public static final String ACTION_DOCK_IDLE = "dock-idle";
+    public static final String ACTION_DOCK_ACTIVE = "dock-active";
+    private final String action;
+    public Intent(String action) { this.action = action; }
+    public String getAction() { return action; }
+}
+===
+android.content.Context
+public abstract class Context {
+    public static final String ALARM_SERVICE = "alarm";
+    public abstract Object getSystemService(String name);
+    public abstract <T> T getSystemService(Class<T> type);
+    public abstract android.content.res.Resources getResources();
+    public abstract android.content.pm.PackageManager getPackageManager();
+    public abstract void registerReceiver(BroadcastReceiver receiver, IntentFilter filter,
+            String permission, Object handler);
+}
+===
+android.content.pm.PackageManager
+public class PackageManager {
+    public static final String FEATURE_AUTOMOTIVE = "car";
+    public static final String FEATURE_PC = "desktop";
+    public boolean hasSystemFeature(String feature) { return false; }
+}
+===
+android.content.res.Resources
+public abstract class Resources {
+    public abstract int getInteger(int id);
+}
+===
+android.os.PowerManager
+public class PowerManager {
+    public boolean interactive = true;
+    public boolean isInteractive() { return interactive; }
+}
+===
+android.os.UserHandle
+public class UserHandle {
+    public static void formatUid(java.io.PrintWriter pw, int uid) {}
+}
+===
+android.provider.DeviceConfig
+public class DeviceConfig {
+    public record Properties(long value) {
+        public long getLong(String key, long def) { return value; }
+    }
+}
+===
+android.app.AlarmManager
+public abstract class AlarmManager {
+    public static final int ELAPSED_REALTIME_WAKEUP = 2;
+    public static final int ELAPSED_REALTIME = 3;
+    public interface OnAlarmListener { void onAlarm(); }
+    public abstract void setWindow(int type, long deadline, long window, String tag,
+            java.util.concurrent.Executor executor, OnAlarmListener listener);
+    public abstract void cancel(OnAlarmListener listener);
+}
+===
+android.app.UiModeManager
+public class UiModeManager {
+    public static final int PROJECTION_TYPE_NONE = 0;
+    public static final int PROJECTION_TYPE_ALL = -1;
+    public @interface ProjectionType {}
+    public interface OnProjectionStateChangedListener {
+        void onProjectionStateChanged(int type, java.util.Set<String> packages);
+    }
+    private OnProjectionStateChangedListener listener;
+    public void addOnProjectionStateChangedListener(int types,
+            java.util.concurrent.Executor executor, OnProjectionStateChangedListener listener) {
+        this.listener = listener;
+    }
+    public void project(boolean enabled) {
+        listener.onProjectionStateChanged(enabled ? 1 : 0, java.util.Set.of());
+    }
+}
+===
+android.util.ArraySet
+public class ArraySet<T> extends java.util.LinkedHashSet<T> {
+    public T valueAt(int i) { return new java.util.ArrayList<T>(this).get(i); }
+}
+===
+android.util.IndentingPrintWriter
+public class IndentingPrintWriter extends java.io.PrintWriter {
+    public IndentingPrintWriter() { super(java.io.Writer.nullWriter()); }
+    public void increaseIndent() {}
+    public void decreaseIndent() {}
+    public IndentingPrintWriter print(String key, long value) { return this; }
+}
+===
+android.util.Log
+public class Log {
+    public static final int DEBUG = 3;
+    public static boolean isLoggable(String tag, int level) { return false; }
+}
+===
+android.util.Slog
+public class Slog {
+    public static void v(String tag, String msg) {}
+    public static void w(String tag, String msg) {}
+    public static void i(String tag, String msg) {}
+    public static void d(String tag, String msg) {}
+}
+===
+android.util.proto.ProtoOutputStream
+public class ProtoOutputStream {
+    public long start(long id) { return 0; }
+    public void end(long token) {}
+    public void write(long id, boolean value) {}
+    public void write(long id, int value) {}
+}
+===
+com.android.internal.R
+public class R {
+    public static class integer {
+        public static final int config_jobSchedulerInactivityIdleThreshold = 1;
+        public static final int config_jobSchedulerInactivityIdleThresholdOnStablePower = 2;
+        public static final int config_jobSchedulerIdleWindowSlop = 3;
+    }
+}
+===
+com.android.server.AppSchedulingModuleThread
+public class AppSchedulingModuleThread {
+    public static Object getHandler() { return null; }
+    public static java.util.concurrent.Executor getExecutor() { return Runnable::run; }
+}
+===
+com.android.server.am.ActivityManagerService
+public class ActivityManagerService {
+    public static final String ACTION_TRIGGER_IDLE = "force-idle";
+}
+===
+com.android.server.job.Flags
+public class Flags {
+    public static boolean desktopIdlenessTrackerEnabled() { return false; }
+}
+===
+com.android.server.job.JobSchedulerService
+public class JobSchedulerService {
+    public static final boolean DEBUG = false;
+    public static java.time.Clock sElapsedRealtimeClock;
+    public boolean charging;
+    public boolean notLow;
+    public int jobCallbacks;
+    public final android.content.Context context;
+    private final Object lock = new Object();
+    public JobSchedulerService(android.content.Context context) { this.context = context; }
+    public Object getLock() { return lock; }
+    public boolean isBatteryCharging() { return charging; }
+    public boolean isBatteryNotLow() { return notLow; }
+    public void onControllerStateChanged(android.util.ArraySet<?> jobs) { jobCallbacks++; }
+}
+===
+com.android.server.job.StateControllerProto
+public class StateControllerProto {
+    public static final long IDLE = 1;
+    public static class IdleController {
+        public static final long IS_IDLE = 1, IDLENESS_TRACKER = 2, TRACKED_JOBS = 3;
+        public static class TrackedJob { public static final long INFO = 1, SOURCE_UID = 2; }
+        public static class IdlenessTracker {
+            public static final long DEVICE_IDLENESS_TRACKER = 1;
+            public static class DeviceIdlenessTracker {
+                public static final long IS_IDLE = 1, IS_SCREEN_ON = 2, IS_DOCK_IDLE = 3,
+                        PROJECTION_ACTIVE = 4;
+            }
+        }
+    }
+}
+===
+com.android.server.job.controllers.RestrictingController
+public abstract class RestrictingController {
+    protected final com.android.server.job.JobSchedulerService mService, mStateChangedListener;
+    protected final android.content.Context mContext;
+    protected final Object mLock;
+    protected RestrictingController(com.android.server.job.JobSchedulerService service) {
+        mService = service;
+        mStateChangedListener = service;
+        mContext = service.context;
+        mLock = service.getLock();
+    }
+    public abstract void maybeStartTrackingJobLocked(JobStatus job, JobStatus lastJob);
+    public abstract void maybeStopTrackingJobLocked(JobStatus job, JobStatus incoming);
+    public abstract void startTrackingRestrictedJobLocked(JobStatus job);
+    public abstract void stopTrackingRestrictedJobLocked(JobStatus job);
+    public void processConstantLocked(android.provider.DeviceConfig.Properties p, String key) {}
+    public void onConstantsUpdatedLocked() {}
+    public void onBatteryStateChangedLocked() {}
+    public void startTrackingLocked() {}
+    public abstract void dumpConstants(android.util.IndentingPrintWriter pw);
+    public abstract void dumpControllerStateLocked(android.util.IndentingPrintWriter pw,
+            java.util.function.Predicate<JobStatus> predicate);
+    public abstract void dumpControllerStateLocked(android.util.proto.ProtoOutputStream proto,
+            long id, java.util.function.Predicate<JobStatus> predicate);
+    protected void logDeviceWideConstraintStateToStatsd(int constraint, boolean satisfied) {}
+}
+===
+com.android.server.job.controllers.JobStatus
+public class JobStatus {
+    public static final int CONSTRAINT_IDLE = 1;
+    public static final int CONSTRAINT_CHARGING = 2;
+    public static final int CONSTRAINT_CONNECTIVITY = 4;
+    public static final int TRACKING_IDLE = 1;
+    public boolean idleRequired = true;
+    public boolean idle;
+    public long updatedElapsed;
+    private boolean tracked;
+    public boolean hasIdleConstraint() { return idleRequired; }
+    public void setTrackingController(int id) { tracked = true; }
+    public boolean clearTrackingController(int id) {
+        boolean wasTracked = tracked;
+        tracked = false;
+        return wasTracked;
+    }
+    public void setIdleConstraintSatisfied(long now, boolean satisfied) {
+        updatedElapsed = now;
+        idle = satisfied;
+    }
+    public void printUniqueId(java.io.PrintWriter pw) {}
+    public void writeToShortProto(android.util.proto.ProtoOutputStream p, long field) {}
+    public int getSourceUid() { return 10000; }
+}
+===
+com.android.server.job.controllers.idle.CarIdlenessTracker
+public class CarIdlenessTracker implements IdlenessTracker {
+    public boolean isIdle() { return false; }
+    public void startTracking(android.content.Context c,
+            com.android.server.job.JobSchedulerService service, IdlenessListener listener) {}
+    public void onBatteryStateChanged(boolean charging, boolean notLow) {}
+    public void processConstant(android.provider.DeviceConfig.Properties properties, String key) {}
+    public void dump(java.io.PrintWriter pw) {}
+    public void dump(android.util.proto.ProtoOutputStream p, long field) {}
+    public void dumpConstants(android.util.IndentingPrintWriter pw) {}
+}
+===
+com.android.server.job.controllers.idle.DesktopIdlenessTracker
+public class DesktopIdlenessTracker extends CarIdlenessTracker {}
+===
+com.android.server.job.controllers.FlexibilityController
+import static com.android.server.job.JobSchedulerService.sElapsedRealtimeClock;
+
+import android.util.Slog;
+
+import java.util.function.LongConsumer;
+
+public class FlexibilityController {
+    private static final boolean DEBUG = false;
+    private static final String TAG = "Flexibility";
+    private static final int CONSTRAINT_IDLE = JobStatus.CONSTRAINT_IDLE;
+    private static final int JOB_SPECIFIC_FLEXIBLE_CONSTRAINTS = JobStatus.CONSTRAINT_CONNECTIVITY;
+    private static final int MSG_CHECK_ALL_JOBS = 1;
+    private final Object mLock;
+    private boolean mFlexibilityEnabled;
+    private int mSatisfiedFlexibleConstraints;
+    private int mAppliedConstraints;
+    private final int mSupportedFlexConstraints = CONSTRAINT_IDLE;
+    private final FcConfig mFcConfig = new FcConfig();
+    static class FcConfig { int APPLIED_CONSTRAINTS; }
+    private final LongConsumer mPrefetchChangedListener = elapsed -> {};
+    private final PrefetchController mPrefetchController = new PrefetchController();
+    static class PrefetchController {
+        void registerPrefetchChangedListener(LongConsumer listener) {}
+        void unRegisterPrefetchChangedListener(LongConsumer listener) {}
+    }
+    private final SpecialAppTracker mSpecialAppTracker = new SpecialAppTracker();
+    static class SpecialAppTracker {
+        void startTracking() {}
+        void stopTracking() {}
+    }
+    private final java.util.Map<Integer, Long> mLastSeenConstraintTimesElapsed =
+            new java.util.HashMap<>();
+    private final Handler mHandler = new Handler();
+    private int messages;
+    class Handler {
+        Handler obtainMessage(int ignored) { return this; }
+        void sendToTarget() { messages++; }
+    }
+    FlexibilityController(Object lock) { mLock = lock; }
+    private int getFlagsAppliedConstraints(int supported) { return supported; }
+    public void applyIdle(boolean enabled) {
+        synchronized (mLock) {
+            mFcConfig.APPLIED_CONSTRAINTS = enabled ? CONSTRAINT_IDLE : 0;
+            updateAppliedConstraintsLocked();
+        }
+    }
+    public long lastSeen(int bits) {
+        return mLastSeenConstraintTimesElapsed.getOrDefault(bits, -1L);
+    }
+    int messages() { return messages; }
+    int satisfied() { return mSatisfiedFlexibleConstraints; }
+    INSERT_PRODUCTION
+}

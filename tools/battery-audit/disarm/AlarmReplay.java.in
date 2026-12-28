@@ -1,0 +1,120 @@
+public final class AlarmReplay {
+    static final int ELAPSED_REALTIME_WAKEUP = 2;
+    static final int ELAPSED_REALTIME = 3;
+    static final long NOW = 10_000;
+
+    static final class Store {
+        long first;
+        long wakeup;
+
+        int size() { return first == 0 ? 0 : 1; }
+        long getNextDeliveryTime() { return first; }
+        long getNextWakeupDeliveryTime() { return wakeup; }
+    }
+
+    static final class UserStore {
+        long wakeup;
+        long getNextWakeupTime() { return wakeup; }
+    }
+
+    static final class Injector {
+        long nowElapsed = NOW;
+        boolean driverPresent = true;
+        boolean failNextSet;
+        boolean failNextDisarm;
+
+        long getElapsedRealtimeMillis() { return nowElapsed; }
+        boolean isAlarmDriverPresent() { return driverPresent; }
+
+        boolean emitSet(int type, long deadline) {
+            if (failNextSet) {
+                failNextSet = false;
+                return false;
+            }
+            if (driverPresent) {
+                System.out.println("S " + type + " " + (deadline - NOW));
+            }
+            return true;
+        }
+
+        boolean disarmAlarm(int type) {
+            if (failNextDisarm) {
+                failNextDisarm = false;
+                System.out.println("E " + type);
+                return false;
+            }
+            if (!driverPresent) throw new AssertionError("Disarm without driver");
+            System.out.println("D " + type);
+            return true;
+        }
+    }
+
+    final Injector mInjector = new Injector();
+    final Store mAlarmStore = new Store();
+    final java.util.List<Long> mPendingNonWakeupAlarms = new java.util.ArrayList<>();
+    UserStore mUserWakeupStore;
+    boolean mStartUserBeforeScheduledAlarms;
+    long mNextWakeup, mNextWakeUpSetAt;
+    long mNextNonWakeup, mNextNonWakeUpSetAt, mNextNonWakeupDeliveryTime;
+
+    @JAVA_HELPERS@
+    @RESCHEDULE@
+
+    private void schedule(long first, long wakeup) {
+        mAlarmStore.first = first == 0 ? 0 : NOW + first;
+        mAlarmStore.wakeup = wakeup == 0 ? 0 : NOW + wakeup;
+        rescheduleKernelAlarmsLocked();
+    }
+
+    private static AlarmReplay scenario(String name) {
+        System.out.println("CASE " + name);
+        return new AlarmReplay();
+    }
+
+    public static void main(String[] args) {
+        AlarmReplay replay = scenario("cancel-last");
+        replay.schedule(4, 4);
+        replay.schedule(0, 0);
+        replay.schedule(0, 0);
+
+        replay = scenario("cancel-last-keep-nonwakeup");
+        replay.schedule(4, 4);
+        replay.schedule(8, 0);
+
+        replay = scenario("cancel-one-of-two");
+        replay.schedule(4, 4);
+        replay.schedule(8, 8);
+
+        replay = scenario("preserve-armed-user-start");
+        replay.mStartUserBeforeScheduledAlarms = true;
+        replay.mUserWakeupStore = new UserStore();
+        replay.mUserWakeupStore.wakeup = NOW + 4;
+        replay.schedule(8, 8);
+        replay.schedule(0, 0);
+
+        replay = scenario("already-elapsed-and-queued");
+        replay.schedule(4, 4);
+        replay.mInjector.nowElapsed = NOW + 4;
+        System.out.println("A 4");
+        replay.schedule(0, 0);
+
+        replay = scenario("no-driver");
+        replay.mInjector.driverPresent = false;
+        replay.schedule(4, 4);
+        replay.schedule(0, 0);
+
+        replay = scenario("failed-replacement-keeps-old-deadline");
+        replay.schedule(8, 8);
+        replay.mInjector.failNextSet = true;
+        replay.schedule(4, 4);
+        replay.mInjector.nowElapsed = NOW + 4;
+        System.out.println("A 4");
+        replay.schedule(0, 0);
+
+        replay = scenario("failed-disarm-can-retry");
+        replay.schedule(8, 8);
+        replay.mInjector.failNextDisarm = true;
+        replay.schedule(0, 0);
+        replay.schedule(0, 0);
+    }
+}

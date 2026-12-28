@@ -52,6 +52,8 @@ def extract(source, name):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("sources", type=Path, help="Folder with pinned GnssLocationProvider.java and ExponentialBackOff.java")
+    parser.add_argument("--candidate-provider", type=Path,
+                        help="Also check the published provider while verifying the original patch")
     args = parser.parse_args()
     names = [PROVIDER.name, "ExponentialBackOff.java"]
     files = [(args.sources / name).read_bytes() for name in names]
@@ -72,7 +74,9 @@ def main():
         subprocess.run(["git", "apply", "--check", patch], cwd=root, check=True)
         subprocess.run(["git", "apply", patch], cwd=root, check=True)
         (root / "Stock.java").write_text(extract(files[0].decode(), "Stock"), encoding="utf-8")
-        (root / "Candidate.java").write_text(extract(provider.read_text(), "Candidate"), encoding="utf-8")
+        candidate = args.candidate_provider or provider
+        (root / "Candidate.java").write_text(extract(candidate.read_text(), "Candidate"),
+                                               encoding="utf-8")
         (root / "ExponentialBackOff.java").write_text(files[1].decode().replace(
             "package com.android.server.location.gnss;", ""), encoding="utf-8")
         subprocess.run([*compiler, "-d", str(root), str(HERE / "PsdsHost.java"),

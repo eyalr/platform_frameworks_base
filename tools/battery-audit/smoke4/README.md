@@ -28,3 +28,13 @@ When the sibling [combined sync patch](../sync8/combined-after-reconnect.patch) 
 The handoff replay uses a temporary copy that stops at its existing benchmark boundary. Sync reconnect uses the original runner with `--forks 1`, which includes one round of its built-in timings. This suite reports no benchmark conclusions.
 
 For a performance ref containing the two revised JobScheduler paths, the runner checks the original handoff patch against the pinned prior battery revision. It then verifies the selected ref's JobScheduler service, two controllers, two platform test files, AlarmManagerService, and AlarmDeliveryWindow against [jobscheduler-blobs.txt](jobscheduler-blobs.txt). It runs the [activation replay](../activation/README.md) and [periodic deadline replay](../deadlines/README.md) with all three staged source trees and runs the [energy harness](../energy/README.md) unit tests. The activation replay checks the candidate with the experiment both disabled and enabled. For the deadline replay, the runner stages AlarmManagerService from the prior fork and candidate, and AlarmDeliveryWindow from the candidate. Selecting an older performance ref with the original handoff blobs preserves its original handoff check.
+
+For the wakeup fixes, the runner verifies the changed AlarmManager, GNSS, and
+JobScheduler paths against [wakeup-blobs.txt](wakeup-blobs.txt). It verifies the
+original PSDS patch against the prior battery revision
+`080151fb57a0237e1917680aab92bd17c7d0076d` and runs the PSDS tests on the selected
+provider. It stages upstream, prior, and candidate sources for the
+[alarm disarm](../disarm/README.md), [GNSS batching](../gnssbatch/README.md), and
+[idle tracking](../idledemand/README.md) replays. This mode requires Linux
+timerfds and a C++17 compiler for the alarm replay. Selecting the pinned prior
+revision keeps the previous suite.

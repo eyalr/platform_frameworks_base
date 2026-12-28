@@ -1,0 +1,10 @@
+Upstream GNSS provider SHA-256: 34fb6154299f17498163b3bf884ae78f9db56a8bdbad85556dddbfbe3bb9245d
+Prior GNSS provider SHA-256: 26d634c8b0712c190171bfb2428d91028801ff63309732c231cd9dc493aac556
+Candidate GNSS provider SHA-256: bc98ef24886143085f2bdfb48b7e9ffee124a78b09b96af299ccf1b17b161264
+Upstream,elapsed_s=612,programmed=21,software_wakeups=20,timer_flushes=20,fifo_reports=0,total_signals=20,starts=3,stops=1,fixes_delivered=122,initial_software_wakeups=1,initial_fifo_reports=0
+Upstream,elapsed_s=3630,programmed=122,software_wakeups=121,timer_flushes=121,fifo_reports=0,total_signals=121,starts=3,stops=1,fixes_delivered=726,initial_software_wakeups=1,initial_fifo_reports=0
+Prior,elapsed_s=612,programmed=21,software_wakeups=20,timer_flushes=20,fifo_reports=0,total_signals=20,starts=3,stops=1,fixes_delivered=122,initial_software_wakeups=1,initial_fifo_reports=0
+Prior,elapsed_s=3630,programmed=122,software_wakeups=121,timer_flushes=121,fifo_reports=0,total_signals=121,starts=3,stops=1,fixes_delivered=726,initial_software_wakeups=1,initial_fifo_reports=0
+Candidate,elapsed_s=612,programmed=2,software_wakeups=1,timer_flushes=1,fifo_reports=1,total_signals=2,starts=3,stops=1,fixes_delivered=122,initial_software_wakeups=1,initial_fifo_reports=0
+Candidate,elapsed_s=3630,programmed=2,software_wakeups=1,timer_flushes=1,fifo_reports=12,total_signals=13,starts=3,stops=1,fixes_delivered=726,initial_software_wakeups=1,initial_fifo_reports=0
+All batching, deadline, delivery, failure, and stale-callback checks passed.

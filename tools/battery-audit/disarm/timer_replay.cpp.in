@@ -1,0 +1,103 @@
+#include <array>
+#include <cerrno>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <iostream>
+#include <string>
+#include <sys/epoll.h>
+#include <sys/timerfd.h>
+#include <time.h>
+#include <unistd.h>
+
+static constexpr int ANDROID_ALARM_TIME_CHANGE_MASK = 1 << 16;
+static constexpr size_t ANDROID_ALARM_TYPE_COUNT = 5;
+static constexpr size_t N_ANDROID_TIMERFDS = ANDROID_ALARM_TYPE_COUNT + 1;
+using TimerFds = std::array<int, N_ANDROID_TIMERFDS>;
+
+@NATIVE_METHODS@
+
+static void check(bool ok, const char* operation) {
+    if (!ok) {
+        perror(operation);
+        std::exit(1);
+    }
+}
+
+int main() {
+    for (std::string op, name; std::cin >> op >> name;) {
+        check(op == "CASE", "expected case");
+        int epollFd = epoll_create1(EPOLL_CLOEXEC);
+        check(epollFd >= 0, "epoll_create1");
+        TimerFds fds;
+        for (size_t i = 0; i < fds.size(); ++i) {
+            fds[i] = timerfd_create(CLOCK_BOOTTIME, TFD_NONBLOCK | TFD_CLOEXEC);
+            check(fds[i] >= 0, "timerfd_create");
+            epoll_event event = {};
+            event.events = EPOLLIN;
+            event.data.u32 = i;
+            check(epoll_ctl(epollFd, EPOLL_CTL_ADD, fds[i], &event) == 0, "epoll_ctl");
+        }
+        AlarmImpl alarm(fds, epollFd);
+        timespec anchor;
+        check(clock_gettime(CLOCK_BOOTTIME, &anchor) == 0, "clock_gettime");
+        const int64_t zero = static_cast<int64_t>(anchor.tv_sec) * 1000000000
+                + anchor.tv_nsec + 30 * 1000000;
+        auto deadline = [zero](int offsetMillis) {
+            const int64_t nanos = zero + offsetMillis * 1000000;
+            return timespec{nanos / 1000000000, nanos % 1000000000};
+        };
+        int sets = 0;
+        int disarms = 0;
+        int failures = 0;
+        while (std::cin >> op && op != "END") {
+            int typeOrOffset;
+            check(static_cast<bool>(std::cin >> typeOrOffset), "read operation");
+            const auto type = typeOrOffset;
+            if (op == "S") {
+                int offset;
+                check(static_cast<bool>(std::cin >> offset), "read deadline");
+                auto time = deadline(offset);
+                check(alarm.set(type, &time) == 0, "AlarmImpl::set");
+                ++sets;
+            } else if (op == "D") {
+                @DISARM_OPERATION@
+            } else if (op == "E") {
+                ++failures;
+            } else if (op == "A") {
+                const auto time = deadline(typeOrOffset);
+                int result;
+                do {
+                    result = clock_nanosleep(CLOCK_BOOTTIME, TIMER_ABSTIME, &time, nullptr);
+                } while (result == EINTR);
+                check(result == 0, "clock_nanosleep");
+            }
+        }
+        // Observe any event even when the wakeup timer would have been the only one armed.
+        const auto end = deadline(12);
+        int woke = 0;
+        for (;;) {
+            timespec now;
+            check(clock_gettime(CLOCK_BOOTTIME, &now) == 0, "clock_gettime");
+            const int64_t remaining = (end.tv_sec - now.tv_sec) * 1000000000LL
+                    + end.tv_nsec - now.tv_nsec;
+            epoll_event ready;
+            int count = epoll_wait(epollFd, &ready, 1,
+                    remaining <= 0 ? 0 : (remaining + 999999) / 1000000);
+            check(count >= 0, "epoll_wait");
+            if (count == 0) break;
+            const int result = alarm.waitForAlarm();
+            check(result > 0, "AlarmImpl::waitForAlarm");
+            woke |= result;
+        }
+
+        // The existing set(0) path must still report an immediate one-shot expiry.
+        timespec zeroDeadline{};
+        check(alarm.set(2, &zeroDeadline) == 0, "set zero");
+        epoll_event ready = {};
+        check(epoll_wait(epollFd, &ready, 1, 1000) == 1, "wait for set zero");
+        check(alarm.waitForAlarm() == (1 << 2), "zero must still expire");
+        std::cout << name << ',' << sets << ',' << disarms << ',' << failures << ','
+                  << ((woke >> 2) & 1) << ',' << ((woke >> 3) & 1) << '\n';
+    }
+}

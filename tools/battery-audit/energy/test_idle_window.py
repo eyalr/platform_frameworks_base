@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import idle_window as idle
 import rail_window
+import wake_details
 
 
 IDENTITY = """0e9500ff-42d1-4300-ae10-102030405060
@@ -46,7 +47,62 @@ def event(ts, attribution):
     )
 
 
-def capture_fixture(phase, offset=0, rails=True):
+def kernel_dump(after):
+    return (
+        "----- Suspend Stats -----\n"
+        f"success: {1400 if after else 1000}\nfail: {14 if after else 12}\n"
+        + "".join(f"{name}: 0\n" for name in wake_details.KERNEL_FAILURE_COUNTERS)
+        + "".join(f"{name}: 0\n" for name in wake_details.KERNEL_HW_COUNTERS)
+        + "\nLast Failures:\n    last_failed_dev: private-kernel-device\n"
+        "    last_failed_errno: -1\n    last_failed_step: freeze\n----------\n"
+    )
+
+
+def alarm_dump(after):
+    js_wakes, js_nonwakes = (6, 2) if after else (3, 1)
+    gnss_nonwakes = 5 if after else 2
+    return (
+        "Current Alarm Manager state:\n"
+        "  Top Alarms:\n"
+        "    +1m0s0ms running, 99 wakeups, 99 alarms: 1000:android\n"
+        "      *walarm*:JS idleness\n\n"
+        "  Alarm Stats:\n"
+        f"  *ACTIVE* 1000:android +1s0ms running, {js_wakes + 5} wakeups:\n"
+        f"    *ACTIVE* 0 {js_wakes} wakes {js_wakes} alarms, last 0:\n"
+        "      *walarm*:JS idleness\n"
+        f"    0 0 wakes {js_nonwakes} alarms, last -5s1ms:\n"
+        "      *alarm*:JS idleness\n"
+        "    0 2 wakes 2 alarms, last -1d1h0m0s0ms:\n"
+        "      *walarm*:GnssLocationProvider\n"
+        f"    +20ms 0 wakes {gnss_nonwakes} alarms, last -5ms:\n"
+        "      *alarm*:GnssLocationProvider\n"
+        "    0 1 wakes 2 alarms, last -10ms:\n"
+        "      null\n"
+        "    0 2 wakes 2 alarms, last -10ms:\n"
+        "      *walarm*:com.example/.Receiver\n"
+        "    0 0 wakes 1 alarms, last -5ms:\n"
+        "      *alarm*:?\n"
+        "  u0a123:com.example.private 0 running, 10 wakeups:\n"
+        "    0 10 wakes 10 alarms, last --:\n"
+        "      *walarm*:JS idleness\n"
+        "  1000:com.example.other 0 running, 10 wakeups:\n"
+        "    0 10 wakes 10 alarms, last -5ms:\n"
+        "      *walarm*:GnssLocationProvider\n"
+        "  1001:android 0 running, 10 wakeups:\n"
+        "    0 10 wakes 10 alarms, last -5ms:\n"
+        "      *walarm*:GnssLocationProvider\n"
+        "  u10s1000:android 0 running, 11 wakeups:\n"
+        "    0 11 wakes 11 alarms, last -5ms:\n"
+        "      *walarm*:JS idleness\n"
+        "  u10ai0:com.example.isolated 0 running, 1 wakeups:\n"
+        "    0 1 wakes 1 alarms, last -5ms:\n"
+        "      *walarm*:GnssLocationProvider\n\n"
+        "  Alarm manager stats:\n"
+        "    log: count=0, total=0.0ms, avg=0.000ms, max calls/s=0 max dur/s=0.0ms max time=0.0ms"
+    )
+
+
+def capture_fixture(phase, offset=0, rails=True, details=False):
     after = phase == "after"
     initial = 2000000 + offset
     awake_step = 20000 if after else 0
@@ -54,6 +110,9 @@ def capture_fixture(phase, offset=0, rails=True):
     brackets = {"battery": (0, 20), "timers": (20, 60), "rails": (60, 80), "wakeups": (80, 90)}
     if after:
         brackets = {"wakeups": (0, 30), "battery": (30, 50), "timers": (50, 70), "rails": (70, 90)}
+    detail_edge = 30 if after else 80
+    brackets.update(kernel_suspends=(detail_edge, detail_edge),
+                    alarm_deliveries=(detail_edge, detail_edge))
     events = [(initial - 1000, "Alarm []")]
     if after:
         events[0:0] = [
@@ -83,24 +142,165 @@ def capture_fixture(phase, offset=0, rails=True):
             f"[S1]:MODEM            {16000 if after else 100.10:.2f} mWs\n"
             f"{rail_window.METER_END}\nPrivate UID breakdown"
         ),
+        "kernel_suspends": kernel_dump(after),
+        "alarm_deliveries": alarm_dump(after),
     }
     parts = [IDENTITY]
-    for name in idle.CAPTURE_ORDER[phase]:
-        if name != "rails" or rails:
-            start, end = brackets[name]
-            parts.extend((
-                f"=== {name} ===", uptime(initial + elapsed_step + start), dumps[name],
-                "=== status=0 ===", uptime(initial + elapsed_step + end),
-            ))
+    for name in idle.capture_names(phase, rails, details):
+        start, end = brackets[name]
+        parts.extend((
+            f"=== {name} ===", uptime(initial + elapsed_step + start), dumps[name],
+            "=== status=0 ===", uptime(initial + elapsed_step + end),
+        ))
     parts.extend(("=== end ===", IDENTITY))
     return "\n".join(parts)
 
 
-def snapshot(phase, offset=0, rails=True):
-    return idle.parse_capture(capture_fixture(phase, offset, rails), phase, rails)
+def snapshot(phase, offset=0, rails=True, details=False):
+    return idle.parse_capture(capture_fixture(phase, offset, rails, details), phase, rails, details)
 
 
 class IdleWindowTest(unittest.TestCase):
+    def test_kernel_failure_indentation_and_empty_failure_fields(self):
+        raw = kernel_dump(False).replace("private-kernel-device", "").replace("step: freeze", "step: ")
+        for indent in ("    ", " ", "\t"):
+            with self.subTest(indent=indent):
+                dump = raw.replace("    last_failed_", f"{indent}last_failed_")
+                self.assertEqual(
+                    wake_details.parse_kernel_suspends(dump),
+                    {"successes": 1000, "failures": 12},
+                )
+
+    def test_wake_details_capture_report_and_privacy(self):
+        legacy = idle.read_command("before", False)
+        self.assertNotIn("suspend_control_internal", legacy)
+        self.assertNotIn("dumpsys -t 10 alarm", legacy)
+        response = subprocess.CompletedProcess([], 0, capture_fixture("before", rails=False,
+                                                                     details=True), "")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "details.json"
+            with patch("idle_window.subprocess.run", return_value=response) as run, patch(
+                "sys.argv", ["idle_window.py", "snapshot", "before", str(path),
+                             "--no-rails", "--wake-details"],
+            ), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(idle.main(), 0)
+            command = run.call_args.args[0][-1]
+            self.assertIn("dumpsys -t 10 suspend_control_internal --kernel_suspends", command)
+            self.assertIn("dumpsys -t 10 alarm", command)
+            for value in ("1000:android", "u0a123", "com.example.private",
+                          "private-kernel-device", "Alarm Stats:"):
+                self.assertNotIn(value, path.read_text(encoding="utf-8"))
+            before = idle.load_snapshot(path)
+        result = idle.compare(before, snapshot("after", rails=False, details=True))
+        kernel = result["wake_details"]["kernel_suspends"]
+        alarms = result["wake_details"]["alarm_deliveries"]
+        self.assertEqual(kernel["counts"], {"successes": 400, "failures": 2})
+        self.assertEqual(alarms["counts"], {
+            "js_idleness_deliveries": 4,
+            "js_idleness_wakeup_deliveries": 3,
+            "gnss_location_provider_deliveries": 3,
+            "gnss_location_provider_wakeup_deliveries": 0,
+        })
+        self.assertEqual(alarms["seconds"], 1799.95)
+        self.assertEqual(alarms["timing_plus_minus_s"], 0.009)
+        self.assertAlmostEqual(kernel["per_hour"]["successes"], 800.0222, places=4)
+        self.assertEqual(result["wakeups"]["supported_events"], 2)
+        self.assertNotIn("wake_details", idle.compare(snapshot("before"), snapshot("after")))
+
+    def test_wake_details_reject_partial_or_unknown_source_data(self):
+        raw = capture_fixture("before", details=True)
+        for old, new in (
+            ("----- Suspend Stats -----", "unsupported"),
+            ("\nsuccess: 1000", "\nsuccess: -1"),
+            ("\nfailed_resume: 0", ""),
+            ("\n    last_failed_errno: -1", ""),
+            ("\n----------", ""),
+            ("  Alarm Stats:", "  Top Alarms:"),
+            ("  Alarm manager stats:", "  Stats:"),
+            ("    +20ms 0 wakes 2 alarms, last -5ms:\n", ""),
+            ("      *alarm*:JS idleness", "      *walarm*:JS idleness"),
+            ("    0 1 wakes 2 alarms, last -10ms:", "    0 3 wakes 2 alarms, last -10ms:"),
+            ("  *ACTIVE* 1000:android +1s0ms running, 8 wakeups:",
+             "  *ACTIVE* 1000:android +1s0ms running, 9 wakeups:"),
+        ):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                idle.parse_capture(raw.replace(old, new, 1), "before", True, True)
+        self.assertEqual(
+            wake_details.parse_alarm_deliveries(
+                "Current Alarm Manager state:\n  Alarm Stats:\n\n  Alarm manager stats:"
+            ),
+            dict.fromkeys(wake_details.COUNTERS["alarm_deliveries"], 0),
+        )
+        with self.assertRaisesRegex(ValueError, "incomplete capture"):
+            idle.parse_capture(capture_fixture("before"), "before", True, True)
+
+    def test_wake_details_reject_reset_and_mixed_snapshots(self):
+        before, after = snapshot("before", details=True), snapshot("after", details=True)
+        with self.assertRaisesRegex(ValueError, "sources changed"):
+            idle.compare(before, snapshot("after"))
+        for source, key, value in (
+            ("kernel_suspends", "successes", 500),
+            ("kernel_suspends", "failures", 1),
+            ("alarm_deliveries", "js_idleness_wakeup_deliveries", 2),
+            ("alarm_deliveries", "js_idleness_deliveries", 6),
+        ):
+            altered = copy.deepcopy(after)
+            altered["readings"][source]["data"][key] = value
+            with self.subTest(source=source, key=key), self.assertRaisesRegex(ValueError, "decreased"):
+                idle.compare(before, altered)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "invalid.json"
+            for source, key, value in (
+                ("kernel_suspends", "failures", True),
+                ("alarm_deliveries", "js_idleness_wakeup_deliveries", 99),
+                ("alarm_deliveries", "unrecognized", 0),
+            ):
+                altered = copy.deepcopy(after)
+                altered["readings"][source]["data"][key] = value
+                path.write_text(json.dumps(altered), encoding="utf-8")
+                with self.subTest(source=source, key=key), self.assertRaisesRegex(
+                    ValueError, "Invalid idle snapshot"
+                ):
+                    idle.load_snapshot(path)
+            del after["readings"]["kernel_suspends"]
+            path.write_text(json.dumps(after), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Invalid idle snapshot"):
+                idle.load_snapshot(path)
+
+    def test_wake_details_paired_study_and_mixed_sources(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            block = {arm: {"completed_jobs": 0} for arm in idle.BUILDS}
+            for arm in idle.BUILDS:
+                for phase in ("before", "after"):
+                    sample = snapshot(phase, details=True)
+                    sample["identity"]["boot"] = idle.digest(arm)
+                    sample["identity"]["build"] = idle.digest("build-" + arm)
+                    if arm == "candidate" and phase == "after":
+                        sample["readings"]["kernel_suspends"]["data"]["successes"] -= 100
+                    if arm == "candidate":
+                        legacy = copy.deepcopy(sample)
+                        for source in wake_details.COUNTERS:
+                            del legacy["readings"][source]
+                        (folder / f"legacy-{phase}.json").write_text(json.dumps(legacy))
+                    filename = f"{arm}-{phase}.json"
+                    (folder / filename).write_text(json.dumps(sample), encoding="utf-8")
+                    block[arm][phase] = filename
+            manifest = folder / "manifest.json"
+            plan = {"offered_jobs": 0, "target_seconds": 1800, "blocks": [block]}
+            manifest.write_text(json.dumps(plan), encoding="utf-8")
+            report = idle.study(manifest)
+            key = "wake_details/kernel_suspends/successes"
+            self.assertEqual(report["per_build"]["candidate"][key]["median"], 300)
+            for control in ("upstream", "prior_fork"):
+                paired = report["candidate_minus_control_paired"][control]
+                self.assertEqual(paired[key]["median"], -100)
+                self.assertAlmostEqual(paired[f"{key}_per_hour"]["median"], -200.0056, places=4)
+            block["candidate"].update(before="legacy-before.json", after="legacy-after.json")
+            manifest.write_text(json.dumps(plan), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Measurement sources"):
+                idle.study(manifest)
+
     def test_timer_epoch_accepts_a_zero_start_count_after_a_reset(self):
         old = snapshot("before")["readings"]["timers"]["data"]["epoch"]
         raw = capture_fixture("before").replace("9,0,l,bt,1,", "9,0,l,bt,0,")
