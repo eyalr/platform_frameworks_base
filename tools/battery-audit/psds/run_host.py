@@ -26,6 +26,9 @@ def body(source, signature, optional=False):
 
 
 def extract(source, name):
+    complete = body(source,
+                    r"private void completePsdsDownload\(int psdsType, @Nullable Object pendingAtStart\)",
+                    True)
     parts = [
         body(source, r"public void onRequestPsdsDownload\(int psdsType\)"),
         body(source, r"private (?:void|boolean) postWithWakeLockHeld\(Runnable runnable\)"),
@@ -33,9 +36,12 @@ def extract(source, name):
         body(source, r"private void handleDownloadPsdsData\(int psdsType\)"),
         body(source, r"private void handleDownloadPsdsData\(int psdsType, @Nullable Object retryToken\)", True),
         body(source, r"private void handleDownloadPsdsData\(int psdsType, @Nullable Object retryToken,\n"
-                     r"            boolean fromReconnect\)", True),
+                     r"            boolean fromReconnect(?:, @Nullable Object periodicToken)?\)", True),
         body(source, r"private void schedulePsdsRetry\(int psdsType\)", True),
         body(source, r"private void cancelPsdsRetries\(int psdsType\)", True),
+        body(source, r"private void scheduleNextPeriodicPsdsDownload\(int psdsType\)", True),
+        complete,
+        body(source, r"static final class PsdsPendingDownloads extends SparseArray<Object>", True),
     ]
     constants = re.findall(r"^    private static final long (?:RETRY_INTERVAL|MAX_RETRY_INTERVAL|"
                            r"DOWNLOAD_PSDS_DATA_TIMEOUT_MS|WAKELOCK_TIMEOUT_MILLIS) = [^;]+;",
@@ -43,15 +49,17 @@ def extract(source, name):
     backoff = re.search(r"^    private final ExponentialBackOff mPsdsBackOff = [^;]+;", source, re.M)
     if len(constants) != 4 or backoff is None:
         raise ValueError("Pinned PSDS retry configuration not found.")
-    pending_field = re.search(r"^    private final SparseArray<Object> "
+    pending_field = re.search(r"^    private final (?:SparseArray<Object>|PsdsPendingDownloads) "
                               r"mPendingPsdsDownloads = [^;]+;", source, re.M)
+    periodic_field = re.search(r"^    private (?:final )?Object mPsdsPeriodicDownloadToken[^;]*;",
+                               source, re.M)
     posted_field = re.search(r"^    private final SparseBooleanArray mPostedPsdsReconnects = [^;]+;",
                              source, re.M)
     retry_field = re.search(r"^    private SparseArray<Object> mPsdsRetryTokens;", source, re.M)
     seed = re.search(r"^        mPending(?:DownloadPsdsTypes|PsdsDownloads)\."
-                     r"(?:add|put)\(GnssPsdsDownloader\.LONG_TERM_PSDS_SERVER_INDEX[^;]*;",
+                     r"(?:add|put|defer)\(GnssPsdsDownloader\.LONG_TERM_PSDS_SERVER_INDEX[^;]*;",
                      source, re.M)
-    if seed is None or bool(pending_field) != bool(posted_field):
+    if seed is None or periodic_field is None or bool(pending_field) != bool(posted_field):
         raise ValueError("PSDS pending initialization not found.")
     pending = ("mPendingPsdsDownloads.get(type) != null" if pending_field
                else "mPendingDownloadPsdsTypes.contains(type)")
@@ -59,10 +67,12 @@ def extract(source, name):
         f"class {name} extends Fixture {{",
         *constants,
         backoff[0],
+        periodic_field[0],
         retry_field[0] if retry_field else "",
         pending_field[0] if pending_field else "",
         posted_field[0] if posted_field else "",
         "    void reconnect() { onNetworkAvailable(); }",
+        f"    boolean retiresDeferredRetry() {{ return {str(bool(complete)).lower()}; }}",
         f"    boolean isPendingDownload(int type) {{ return {pending}; }}",
         f"    void seedBootDownload() {{\n{seed[0]}\n    }}",
         *parts, "}",
@@ -94,14 +104,17 @@ def main():
         subprocess.run(["git", "apply", "--check", patch], cwd=root, check=True)
         subprocess.run(["git", "apply", patch], cwd=root, check=True)
         (root / "Stock.java").write_text(extract(files[0].decode(), "Stock"), encoding="utf-8")
-        candidate = args.candidate_provider or provider
-        (root / "Candidate.java").write_text(extract(candidate.read_text(), "Candidate"),
-                                               encoding="utf-8")
         (root / "ExponentialBackOff.java").write_text(files[1].decode().replace(
             "package com.android.server.location.gnss;", ""), encoding="utf-8")
-        subprocess.run([*compiler, "-d", str(root), str(HERE / "PsdsHost.java"),
-                        "Stock.java", "Candidate.java", "ExponentialBackOff.java"], cwd=root, check=True)
-        subprocess.run([java, "-cp", str(root), "PsdsHost"], check=True)
+        for candidate in [provider, args.candidate_provider]:
+            if candidate is None:
+                continue
+            (root / "Candidate.java").write_text(extract(candidate.read_text(), "Candidate"),
+                                                 encoding="utf-8")
+            subprocess.run([*compiler, "-d", str(root), str(HERE / "PsdsHost.java"),
+                            "Stock.java", "Candidate.java", "ExponentialBackOff.java"],
+                           cwd=root, check=True)
+            subprocess.run([java, "-cp", str(root), "PsdsHost"], check=True)
 
 
 if __name__ == "__main__":

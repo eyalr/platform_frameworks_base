@@ -112,6 +112,7 @@ import android.util.SparseBooleanArray;
 import android.util.TimeUtils;
 
 import com.android.internal.annotations.GuardedBy;
+import com.android.internal.annotations.VisibleForTesting;
 import com.android.internal.app.IBatteryStats;
 import com.android.internal.location.GpsNetInitiatedHandler;
 import com.android.internal.util.FrameworkStatsLog;
@@ -297,12 +298,14 @@ public class GnssLocationProvider extends AbstractLocationProvider implements
 
     // true if PSDS is supported
     private boolean mSupportsPsds;
-    private final Object mPsdsPeriodicDownloadToken = new Object();
+    @GuardedBy("mLock")
+    @Nullable
+    private Object mPsdsPeriodicDownloadToken;
     @GuardedBy("mLock")
     private final PowerManager.WakeLock mDownloadPsdsWakeLock;
     // The value identifies the latest demand deferred until a network is available.
     @GuardedBy("mLock")
-    private final SparseArray<Object> mPendingPsdsDownloads = new SparseArray<>();
+    private final PsdsPendingDownloads mPendingPsdsDownloads = new PsdsPendingDownloads();
     // A queued callback can service newer demand that arrives before it runs.
     @GuardedBy("mLock")
     private final SparseBooleanArray mPostedPsdsReconnects = new SparseBooleanArray();
@@ -487,7 +490,8 @@ public class GnssLocationProvider extends AbstractLocationProvider implements
                 emergencyCallCallback,
                 mSuplEsEnabled);
         // Trigger PSDS data download when the network comes up after booting.
-        mPendingPsdsDownloads.put(GnssPsdsDownloader.LONG_TERM_PSDS_SERVER_INDEX, new Object());
+        mPendingPsdsDownloads.defer(GnssPsdsDownloader.LONG_TERM_PSDS_SERVER_INDEX,
+                null /* retryToken */);
         mNetworkConnectivityHandler = new GnssNetworkConnectivityHandler(context,
                 GnssLocationProvider.this::onNetworkAvailable,
                 mHandler.getLooper(), mNIHandler);
@@ -687,7 +691,8 @@ public class GnssLocationProvider extends AbstractLocationProvider implements
                     final int psdsType = mPendingPsdsDownloads.keyAt(i);
                     if (!mPostedPsdsReconnects.get(psdsType)
                             && postWithWakeLockHeld(() -> handleDownloadPsdsData(psdsType,
-                                    null /* retryToken */, true /* fromReconnect */))) {
+                                    null /* retryToken */, true /* fromReconnect */,
+                                    null /* periodicToken */))) {
                         mPostedPsdsReconnects.put(psdsType, true);
                     }
                 }
@@ -775,15 +780,20 @@ public class GnssLocationProvider extends AbstractLocationProvider implements
     }
 
     private void handleDownloadPsdsData(int psdsType) {
-        handleDownloadPsdsData(psdsType, null /* retryToken */, false /* fromReconnect */);
+        handleDownloadPsdsData(psdsType, null /* retryToken */, false /* fromReconnect */,
+                null /* periodicToken */);
     }
 
     private void handleDownloadPsdsData(int psdsType, @Nullable Object retryToken,
-            boolean fromReconnect) {
+            boolean fromReconnect, @Nullable Object periodicToken) {
         final boolean connected = mSupportsPsds
                 && mNetworkConnectivityHandler.isDataNetworkConnected();
         final Object pendingAtStart;
         synchronized (mLock) {
+            // A periodic download replaced by a newer success may already have been dequeued.
+            if (periodicToken != null && mPsdsPeriodicDownloadToken != periodicToken) {
+                return;
+            }
             if (fromReconnect) {
                 mPostedPsdsReconnects.delete(psdsType);
                 if (mPendingPsdsDownloads.get(psdsType) == null) {
@@ -805,7 +815,7 @@ public class GnssLocationProvider extends AbstractLocationProvider implements
             if (!connected) {
                 // A reconnect callback can arrive before the default network is usable.
                 if (!fromReconnect) {
-                    mPendingPsdsDownloads.put(psdsType, new Object());
+                    mPendingPsdsDownloads.defer(psdsType, retryToken);
                 }
                 return;
             }
@@ -827,17 +837,9 @@ public class GnssLocationProvider extends AbstractLocationProvider implements
                     mGnssConfiguration.getProperties());
             byte[] data = psdsDownloader.downloadPsdsData(psdsType);
             if (data != null) {
-                if (pendingAtStart != null) {
-                    synchronized (mLock) {
-                        // A request deferred after this attempt began still needs service.
-                        if (mPendingPsdsDownloads.get(psdsType) == pendingAtStart) {
-                            mPendingPsdsDownloads.remove(psdsType);
-                        }
-                    }
-                }
                 // Retire retries before clearing the in-progress state for this type.
                 // The asynchronous injection callback can run after a newer failure.
-                cancelPsdsRetries(psdsType);
+                completePsdsDownload(psdsType, pendingAtStart);
                 mHandler.post(() -> {
                     FrameworkStatsLog.write(FrameworkStatsLog.GNSS_PSDS_DOWNLOAD_REPORTED,
                             psdsType);
@@ -852,10 +854,7 @@ public class GnssLocationProvider extends AbstractLocationProvider implements
                         && psdsType == GnssPsdsDownloader.LONG_TERM_PSDS_SERVER_INDEX
                         && mGnssConfiguration.isPsdsPeriodicDownloadEnabled()) {
                     if (DEBUG) Log.d(TAG, "scheduling next long term Psds download");
-                    mHandler.removeCallbacksAndMessages(mPsdsPeriodicDownloadToken);
-                    mHandler.postDelayed(() -> handleDownloadPsdsData(psdsType),
-                            mPsdsPeriodicDownloadToken,
-                            GnssPsdsDownloader.PSDS_INTERVAL);
+                    scheduleNextPeriodicPsdsDownload(psdsType);
                 }
             } else {
                 // Try download PSDS data again later according to backoff time.
@@ -897,23 +896,60 @@ public class GnssLocationProvider extends AbstractLocationProvider implements
             retryToken = token;
         }
         mHandler.postDelayed(() -> handleDownloadPsdsData(psdsType, retryToken,
-                        false /* fromReconnect */),
+                        false /* fromReconnect */, null /* periodicToken */),
                 retryToken, backoffMillis);
     }
 
-    private void cancelPsdsRetries(int psdsType) {
+    private void scheduleNextPeriodicPsdsDownload(int psdsType) {
+        final Object previousToken;
+        final Object periodicToken = new Object();
+        synchronized (mLock) {
+            previousToken = mPsdsPeriodicDownloadToken;
+            mPsdsPeriodicDownloadToken = periodicToken;
+        }
+        // Only the in-progress long-term download worker can schedule the next refresh.
+        if (previousToken != null) {
+            mHandler.removeCallbacksAndMessages(previousToken);
+        }
+        mHandler.postDelayed(() -> handleDownloadPsdsData(psdsType, null /* retryToken */,
+                        false /* fromReconnect */, periodicToken),
+                periodicToken, GnssPsdsDownloader.PSDS_INTERVAL);
+    }
+
+    private void completePsdsDownload(int psdsType, @Nullable Object pendingAtStart) {
         final Object retryToken;
         synchronized (mLock) {
-            if (mPsdsRetryTokens == null) {
-                return;
+            retryToken = mPsdsRetryTokens == null ? null : mPsdsRetryTokens.get(psdsType);
+            mPendingPsdsDownloads.complete(psdsType, pendingAtStart, retryToken);
+            if (retryToken != null) {
+                mPsdsRetryTokens.remove(psdsType);
             }
-            retryToken = mPsdsRetryTokens.get(psdsType);
-            if (retryToken == null) {
-                return;
-            }
-            mPsdsRetryTokens.remove(psdsType);
         }
-        mHandler.removeCallbacksAndMessages(retryToken);
+        if (retryToken != null) {
+            mHandler.removeCallbacksAndMessages(retryToken);
+        }
+    }
+
+    /** Pending reconnect work. All access is guarded by the provider's lock. */
+    @VisibleForTesting
+    static final class PsdsPendingDownloads extends SparseArray<Object> {
+        void defer(int psdsType, @Nullable Object retryToken) {
+            if (retryToken == null) {
+                put(psdsType, new Object());
+            } else if (get(psdsType) == null) {
+                // Keep any pending explicit request, even if the retry missed connectivity later.
+                put(psdsType, retryToken);
+            }
+        }
+
+        void complete(int psdsType, @Nullable Object pendingAtStart, @Nullable Object retryToken) {
+            Object pending = get(psdsType);
+            if (pending != null && (pending == pendingAtStart || pending == retryToken)) {
+                // A same-generation retry is obsolete even if it went offline after the download
+                // began. A newer explicit request still needs service.
+                remove(psdsType);
+            }
+        }
     }
 
     private void injectLocation(Location location) {

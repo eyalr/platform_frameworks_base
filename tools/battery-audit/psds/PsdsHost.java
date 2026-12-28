@@ -6,12 +6,16 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.function.BiFunction;
 import java.util.function.Supplier;
 
 @interface Nullable {}
 
 class Log {
+    static final int DEBUG = 3;
+    static boolean isLoggable(String tag, int level) { return false; }
     static void d(String tag, String message) {}
+    static void d(String tag, String message, Throwable error) {}
     static void i(String tag, String message) {}
     static void e(String tag, String message) {}
 }
@@ -49,10 +53,16 @@ final class GnssPsdsDownloader {
         fixture.downloads.add(type);
         ArrayDeque<Integer> plan = fixture.outcomes.get(type);
         int bytes = plan == null || plan.isEmpty() ? 65_536 : plan.removeFirst();
-        if (bytes < 0) return null;
-        fixture.payloadBytes += bytes;
-        fixture.transfers.add(new Fixture.Transfer(fixture.now, fixture.transport, bytes));
-        return new byte[bytes];
+        byte[] data = fixture.fetchPayload.apply(type, bytes);
+        fixture.attempts.add(new Fixture.Transfer(fixture.now, fixture.transport,
+                data == null ? 0 : data.length));
+        Runnable beforeReturning = fixture.beforeReturningDownload;
+        fixture.beforeReturningDownload = null;
+        if (beforeReturning != null) beforeReturning.run();
+        if (data == null) return null;
+        fixture.payloadBytes += data.length;
+        fixture.transfers.add(new Fixture.Transfer(fixture.now, fixture.transport, data.length));
+        return data;
     }
 }
 class Executors {
@@ -69,13 +79,25 @@ class Context {
     PackageManager getPackageManager() { return pm; }
 }
 class GnssConfiguration {
+    static final String CONFIG_LONGTERM_PSDS_SERVER_1 = "LONGTERM_PSDS_SERVER_1";
+    static final String CONFIG_LONGTERM_PSDS_SERVER_2 = "LONGTERM_PSDS_SERVER_2";
+    static final String CONFIG_LONGTERM_PSDS_SERVER_3 = "LONGTERM_PSDS_SERVER_3";
+    static final String CONFIG_NORMAL_PSDS_SERVER = "NORMAL_PSDS_SERVER";
+    static final String CONFIG_REALTIME_PSDS_SERVER = "REALTIME_PSDS_SERVER";
     boolean periodic;
     Object getProperties() { return this; }
     boolean isPsdsPeriodicDownloadEnabled() { return periodic; }
 }
 class Connection {
     boolean connected = true;
-    boolean isDataNetworkConnected() { return connected; }
+    Runnable afterConnectivityCheck;
+    boolean isDataNetworkConnected() {
+        boolean result = connected;
+        Runnable afterCheck = afterConnectivityCheck;
+        afterConnectivityCheck = null;
+        if (afterCheck != null) afterCheck.run();
+        return result;
+    }
 }
 class WakeLock {
     final long expectedTimeout;
@@ -99,6 +121,7 @@ class GnssNative {
     void injectPsdsData(byte[] data, int size, int type) {
         if (data.length != size) throw new AssertionError("injection length mismatch");
         Fixture.current.injected.add(type);
+        Fixture.current.injectedData.add(data.clone());
     }
 }
 class NetworkTimeHelper {
@@ -117,7 +140,6 @@ abstract class Fixture {
     final Set<Integer> mDownloadInProgressPsdsTypes = new HashSet<>();
     final WakeLock mDownloadPsdsWakeLock = new WakeLock(60_000);
     final WakeLock mWakeLock = new WakeLock(30_000);
-    final Object mPsdsPeriodicDownloadToken = new Object();
     final GnssNative mGnssNative = new GnssNative();
     final Context mContext = new Context();
     final GnssConfiguration mGnssConfiguration = new GnssConfiguration();
@@ -126,17 +148,23 @@ abstract class Fixture {
     final Handler mHandler = new Handler();
     final List<Integer> downloads = new ArrayList<>();
     final List<Transfer> transfers = new ArrayList<>();
+    final List<Transfer> attempts = new ArrayList<>();
     final List<Integer> injected = new ArrayList<>();
+    final List<byte[]> injectedData = new ArrayList<>();
     final List<Integer> logged = new ArrayList<>();
     final Map<Integer, ArrayDeque<Integer>> outcomes = new HashMap<>();
     final ArrayDeque<Runnable> workers = new ArrayDeque<>();
     long now, payloadBytes;
     String transport = "wifi";
     boolean mSupportsPsds = true;
+    Runnable beforeReturningDownload;
+    BiFunction<Integer, Integer, byte[]> fetchPayload = (type, bytes) ->
+            bytes < 0 ? null : new byte[bytes];
 
     abstract void reconnect();
     abstract void onRequestPsdsDownload(int type);
     abstract boolean isPendingDownload(int type);
+    abstract boolean retiresDeferredRetry();
     abstract void seedBootDownload();
 
     void plan(int type, int... choices) {
@@ -337,10 +365,13 @@ public class PsdsHost {
         if (explicitOfflineRequest) psds.begin(REALTIME);
         require(psds.isPendingDownload(REALTIME), "lost live offline pending work");
         psds.worker();
-        require(psds.isPendingDownload(REALTIME), "cleared undifferentiated offline work");
+        boolean reconnectNeeded = explicitOfflineRequest || !psds.retiresDeferredRetry();
+        require(psds.isPendingDownload(REALTIME) == reconnectNeeded,
+                "wrong deferred work after success");
         psds.connected(true);
         psds.advance(FIRST_RETRY);
-        require(psds.downloads.equals(List.of(REALTIME, REALTIME, REALTIME)), "converted reconnect handling");
+        require(psds.downloads.size() == (reconnectNeeded ? 3 : 2),
+                "converted reconnect handling");
         lockAccounting(psds);
     }
 
