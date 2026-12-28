@@ -105,8 +105,10 @@ public class AnyMotionDetector {
     @GuardedBy("mLock")
     private boolean mMeasurementTimeoutIsActive;
 
-    /** True if sendMessageDelayed() for the mWakelockTimeout callback has been scheduled */
-    private volatile boolean mWakelockTimeoutIsActive;
+    /** The watchdog for the current check, if one is pending. */
+    @Nullable
+    @GuardedBy("mLock")
+    private WakeLockTimeout mWakeLockTimeout;
 
     /** True if sendMessageDelayed() for the mSensorRestart callback has been scheduled */
     @GuardedBy("mLock")
@@ -139,7 +141,6 @@ public class AnyMotionDetector {
             mAccelSensor = mSensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
             mMeasurementInProgress = false;
             mMeasurementTimeoutIsActive = false;
-            mWakelockTimeoutIsActive = false;
             mSensorRestartIsActive = false;
             mState = STATE_INACTIVE;
             mCallback = callback;
@@ -174,9 +175,9 @@ public class AnyMotionDetector {
                 mCurrentGravityVector = null;
                 mPreviousGravityVector = null;
                 mWakeLock.acquire();
-                Message wakelockTimeoutMsg = Message.obtain(mHandler, mWakelockTimeout);
-                mHandler.sendMessageDelayed(wakelockTimeoutMsg, WAKELOCK_TIMEOUT_MILLIS);
-                mWakelockTimeoutIsActive = true;
+                mWakeLockTimeout = new WakeLockTimeout();
+                Message timeout = Message.obtain(mHandler, mWakeLockTimeout);
+                mHandler.sendMessageDelayed(timeout, WAKELOCK_TIMEOUT_MILLIS);
                 startOrientationMeasurementLocked();
             }
         }
@@ -198,11 +199,18 @@ public class AnyMotionDetector {
             }
             mCurrentGravityVector = null;
             mPreviousGravityVector = null;
-            if (mWakeLock.isHeld()) {
-                mHandler.removeCallbacks(mWakelockTimeout);
-                mWakelockTimeoutIsActive = false;
-                mWakeLock.release();
-            }
+            releaseWakeLockLocked();
+        }
+    }
+
+    @GuardedBy("mLock")
+    private void releaseWakeLockLocked() {
+        if (mWakeLockTimeout != null) {
+            mHandler.removeCallbacks(mWakeLockTimeout);
+            mWakeLockTimeout = null;
+        }
+        if (mWakeLock.isHeld()) {
+            mWakeLock.release();
         }
     }
 
@@ -253,11 +261,7 @@ public class AnyMotionDetector {
             mRunningStats.reset();
             if (DEBUG) Slog.d(TAG, "getStationaryStatus() returned " + status);
             if (status != RESULT_UNKNOWN) {
-                if (mWakeLock.isHeld()) {
-                    mHandler.removeCallbacks(mWakelockTimeout);
-                    mWakelockTimeoutIsActive = false;
-                    mWakeLock.release();
-                }
+                releaseWakeLockLocked();
                 if (DEBUG) {
                     Slog.d(TAG, "Moved from STATE_ACTIVE to STATE_INACTIVE. status = " + status);
                 }
@@ -326,8 +330,6 @@ public class AnyMotionDetector {
                 }
             }
             if (status != RESULT_UNKNOWN) {
-                mHandler.removeCallbacks(mWakelockTimeout);
-                mWakelockTimeoutIsActive = false;
                 mCallback.onAnyMotionResult(status);
             }
         }
@@ -363,24 +365,23 @@ public class AnyMotionDetector {
                 }
             }
             if (status != RESULT_UNKNOWN) {
-                mHandler.removeCallbacks(mWakelockTimeout);
-                mWakelockTimeoutIsActive = false;
                 mCallback.onAnyMotionResult(status);
             }
         }
     };
 
-    private final Runnable mWakelockTimeout = new Runnable() {
+    private final class WakeLockTimeout implements Runnable {
         @Override
         public void run() {
             synchronized (mLock) {
-                if (mWakelockTimeoutIsActive == true) {
-                    mWakelockTimeoutIsActive = false;
-                    stop();
+                if (mWakeLockTimeout != this) {
+                    return;
                 }
+                mWakeLockTimeout = null;
+                stop();
             }
         }
-    };
+    }
 
     /**
      * A timestamped three dimensional vector and some vector operations.

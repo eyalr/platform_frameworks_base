@@ -19,15 +19,18 @@ package com.android.server;
 import static com.android.dx.mockito.inline.extended.ExtendedMockito.mock;
 import static com.android.dx.mockito.inline.extended.ExtendedMockito.when;
 
+import static org.junit.Assert.assertNotSame;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 import android.hardware.Sensor;
+import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
 import android.os.Handler;
 import android.os.Message;
@@ -44,6 +47,7 @@ import org.mockito.ArgumentCaptor;
 public class AnyMotionDetectorTest {
     private static final long DATA_TIMEOUT_MILLIS = 3_000;
     private static final long MEASUREMENT_INTERVAL_MILLIS = 5_000;
+    private static final long WAKE_LOCK_TIMEOUT_MILLIS = 30_000;
 
     private final SensorManager mSensors = mock(SensorManager.class);
     private final Sensor mAccelerometer = mock(Sensor.class);
@@ -119,9 +123,54 @@ public class AnyMotionDetectorTest {
         verify(mCallback, never()).onAnyMotionResult(anyInt());
     }
 
+    @Test
+    public void stopRetiresWatchdogAfterWakeLockAlreadyReleased() {
+        when(mSensors.registerListener(any(), eq(mAccelerometer), anyInt())).thenReturn(true);
+        mDetector.checkForAnyMotion();
+        final Runnable watchdog = captureMessage(WAKE_LOCK_TIMEOUT_MILLIS).getCallback();
+        when(mWakeLock.isHeld()).thenReturn(false);
+
+        mDetector.stop();
+
+        verify(mHandler).removeCallbacks(watchdog);
+        verify(mWakeLock, never()).release();
+
+        clearInvocations(mHandler);
+        // Model a watchdog already dequeued when stop() canceled it.
+        watchdog.run();
+        verify(mHandler, never()).removeCallbacks(any());
+    }
+
+    @Test
+    public void staleWatchdogDoesNotStopCheckStartedAfterStop() {
+        when(mSensors.registerListener(any(), eq(mAccelerometer), anyInt())).thenReturn(true);
+        mDetector.checkForAnyMotion();
+        mDetector.stop();
+        mDetector.checkForAnyMotion();
+        final ArgumentCaptor<Message> captor = ArgumentCaptor.forClass(Message.class);
+        verify(mHandler, times(2)).sendMessageDelayed(captor.capture(),
+                eq(WAKE_LOCK_TIMEOUT_MILLIS));
+        final Runnable oldWatchdog = captor.getAllValues().get(0).getCallback();
+        final Runnable newWatchdog = captor.getAllValues().get(1).getCallback();
+        assertNotSame(oldWatchdog, newWatchdog);
+
+        // The old watchdog had already left the handler queue when the first check stopped.
+        oldWatchdog.run();
+        verify(mSensors).unregisterListener(any(SensorEventListener.class));
+        verify(mWakeLock).release();
+
+        newWatchdog.run();
+        verify(mSensors, times(2)).unregisterListener(any(SensorEventListener.class));
+        verify(mWakeLock, times(2)).release();
+    }
+
     private void runMessage(long delay) {
+        captureMessage(delay).getCallback().run();
+    }
+
+    private Message captureMessage(long delay) {
         final ArgumentCaptor<Message> captor = ArgumentCaptor.forClass(Message.class);
         verify(mHandler).sendMessageDelayed(captor.capture(), eq(delay));
-        captor.getValue().getCallback().run();
+        return captor.getValue();
     }
 }
