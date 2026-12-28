@@ -339,11 +339,12 @@ public class SyncManagerTest extends TestCase {
         verify(mJobScheduler).scheduleAsPackage(any(), anyString(), anyInt(), anyString());
     }
 
-    public void testReconnectRetainsBoundSyncAndRepostsOtherJobs() {
+    public void testReconnectRetainsConnectedSyncsAndRepostsOtherJobs() {
         final SyncOperation bound = makeReconnectOperation(101, "bound", false);
         // The host prefilter comparison also exercises these colliding IDs.
         final SyncOperation queued = makeReconnectOperation(165, "queued", false);
         final SyncOperation unbound = makeReconnectOperation(229, "unbound", false);
+        final SyncOperation connecting = makeReconnectOperation(293, "connecting", false);
         final SyncOperation old = makeReconnectOperation(102, "replacement", false);
         final SyncOperation replacement = makeReconnectOperation(102, "replacement", false);
         replacement.expectedRuntime = old.expectedRuntime + 1;
@@ -355,25 +356,32 @@ public class SyncManagerTest extends TestCase {
         when(defaultScheduler.getAllPendingJobs()).thenReturn(Collections.emptyList());
         when(mJobScheduler.getAllPendingJobs()).thenReturn(List.of(
                 makeReconnectJob(bound), makeReconnectJob(queued), makeReconnectJob(unbound),
-                makeReconnectJob(replacement), makeReconnectJob(periodic)));
+                makeReconnectJob(replacement), makeReconnectJob(periodic),
+                makeReconnectJob(connecting)));
         doNothing().when(mSyncManager).postScheduleSyncMessage(any(), anyLong());
 
         final List<SyncManager.ActiveSyncContext> contexts = new ArrayList<>();
         try {
-            for (SyncOperation op : List.of(bound, unbound, old)) {
+            for (SyncOperation op : List.of(bound, unbound, connecting, old)) {
                 final SyncManager.ActiveSyncContext context =
                         mSyncManager.new ActiveSyncContext(op, 0, op.owningUid);
                 contexts.add(context);
-                if (op != unbound) {
+                if (op == bound || op == old) {
                     context.mSyncAdapter = mock(ISyncAdapter.class);
+                }
+                if (op == connecting) {
+                    // The service has connected and its handler message is queued.
+                    context.mAdapterConnectionReceived = true;
                 }
                 mSyncManager.mActiveSyncContexts.add(context);
             }
             mSyncManager.clearAllBackoffs("network reconnect");
             verify(mJobScheduler, never()).cancel(bound.jobId);
+            verify(mJobScheduler, never()).cancel(connecting.jobId);
             verify(mJobScheduler, never()).cancel(periodic.jobId);
             verify(mSyncManager, never()).postScheduleSyncMessage(
-                    argThat(op -> op.jobId == bound.jobId || op.jobId == periodic.jobId), anyLong());
+                    argThat(op -> op.jobId == bound.jobId || op.jobId == connecting.jobId
+                            || op.jobId == periodic.jobId), anyLong());
             for (SyncOperation op : List.of(queued, unbound, replacement)) {
                 verify(mJobScheduler).cancel(op.jobId);
                 verify(mSyncManager).postScheduleSyncMessage(

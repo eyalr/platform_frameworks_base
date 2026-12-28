@@ -1667,10 +1667,12 @@ public class SyncManager {
 
     private boolean hasRunningSyncAdapterH(SyncOperation op) {
         // The JobScheduler namespace query includes jobs already running. A reconnect
-        // relaxes the delay for future attempts and need not stop an adapter already
-        // executing this job. Real JobScheduler stops still reach the normal handler.
+        // relaxes the delay for future attempts. Once the adapter's connection callback
+        // has arrived it can start work before the cancellation reaches this handler.
+        // Keep that execution going. Real JobScheduler stops still reach the handler.
         final ActiveSyncContext context = mSyncHandler.findActiveSyncContextH(op.jobId);
-        if (context == null || context.mSyncAdapter == null) {
+        if (context == null
+                || (context.mSyncAdapter == null && !context.mAdapterConnectionReceived)) {
             return false;
         }
         final SyncOperation active = context.mSyncOperation;
@@ -2146,6 +2148,8 @@ public class SyncManager {
         final SyncOperation mSyncOperation;
         final long mHistoryRowId;
         ISyncAdapter mSyncAdapter;
+        // Published by the service connection before notifying the SyncHandler.
+        volatile boolean mAdapterConnectionReceived;
         final long mStartTime;
         long mTimeoutStartTime;
         boolean mBound;
@@ -2213,6 +2217,7 @@ public class SyncManager {
             Message msg = mSyncHandler.obtainMessage();
             msg.what = SyncHandler.MESSAGE_SERVICE_CONNECTED;
             msg.obj = new ServiceConnectionData(this, service);
+            mAdapterConnectionReceived = true;
             mSyncHandler.sendMessage(msg);
         }
 

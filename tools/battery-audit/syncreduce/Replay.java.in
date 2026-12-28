@@ -1,0 +1,355 @@
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Objects;
+import java.util.Random;
+
+class Replay {
+    static final String TAG = "SyncManager";
+    static final int MESSAGE_STOP_SYNC = 11;
+    static final boolean isLoggable = false;
+    static final int PREFIX_BYTES = 32768;
+    static final int TRANSFER_BYTES = 131072;
+    static final byte[] PAYLOAD = new byte[TRANSFER_BYTES];
+
+    static {
+        new Random(42).nextBytes(PAYLOAD);
+    }
+
+    final List<ActiveSyncContext> mActiveSyncContexts = new ArrayList<>();
+    final SyncHandler mSyncHandler = new SyncHandler();
+    final SyncStorageEngine mSyncStorageEngine = new SyncStorageEngine();
+    final SyncLogger mLogger = new SyncLogger();
+    final ArrayDeque<SyncOperation> stops = new ArrayDeque<>();
+    final ArrayDeque<SyncOperation> retries = new ArrayDeque<>();
+    final List<Integer> cancels = new ArrayList<>();
+    List<SyncOperation> pending = List.of();
+    int time;
+    int started;
+    int stopped;
+    int backoffs;
+    int bytes;
+    final String scenario;
+    final String arm;
+
+    Replay(String scenario, String arm) {
+        this.scenario = scenario;
+        this.arm = arm;
+    }
+
+@METHODS@
+
+    List<SyncOperation> getAllPendingSyncs() {
+        return pending;
+    }
+
+    List<SyncOperation> getAllPendingSyncs(boolean skipPeriodic, SyncOperation match) {
+        return pending;
+    }
+
+    Scheduler getJobScheduler() {
+        return new Scheduler();
+    }
+
+    class Scheduler {
+        void cancel(int jobId) {
+            cancels.add(jobId);
+            ActiveSyncContext context = mSyncHandler.findActiveSyncContextH(jobId);
+            if (context != null) {
+                stops.add(context.mSyncOperation);
+            }
+        }
+    }
+
+    class SyncHandler {
+        static final int MESSAGE_SERVICE_CONNECTED = 4;
+        static final int MESSAGE_SCHEDULE_SYNC = 12;
+        final ArrayDeque<Message> messages = new ArrayDeque<>();
+
+@LOOKUP@
+
+        Message obtainMessage() {
+            return new Message();
+        }
+
+        Message obtainMessage(int what, Object obj) {
+            Message msg = obtainMessage();
+            msg.what = what;
+            msg.obj = obj;
+            return msg;
+        }
+
+        void sendMessage(Message msg) {
+            messages.add(msg);
+        }
+
+        void dispatch(Message msg) {
+            SyncOperation op = (msg.what == MESSAGE_STOP_SYNC) ? (SyncOperation) msg.obj : null;
+            switch (msg.what) {
+@STOP@
+@CONNECTED@
+                    case MESSAGE_SCHEDULE_SYNC:
+                        ScheduleSyncMessagePayload payload = (ScheduleSyncMessagePayload) msg.obj;
+                        check(payload.minDelayMillis() == 0, "reconnect changed repost delay");
+                        retries.add(payload.syncOperation());
+                        break;
+                    default:
+                        throw new AssertionError("Unexpected message " + msg.what);
+            }
+        }
+    }
+
+    class Message {
+        int what;
+        Object obj;
+        int arg1;
+        int arg2;
+
+        void sendToTarget() {
+            mSyncHandler.sendMessage(this);
+        }
+    }
+
+    class ActiveSyncContext {
+        final SyncOperation mSyncOperation;
+        final byte[] received = new byte[TRANSFER_BYTES];
+        Object mSyncAdapter;
+        volatile boolean mAdapterConnectionReceived;
+
+        ActiveSyncContext(SyncOperation op) {
+            mSyncOperation = op;
+        }
+
+@CALLBACK@
+    }
+
+    static class SyncOperation {
+        final EndPoint target = new EndPoint();
+        final int owningUid = 1000;
+        final String owningPackage = "adapter.fixture";
+        final int sourcePeriodicId = -1;
+        final int jobId;
+        final boolean isPeriodic;
+        final String key;
+        final long expectedRuntime;
+
+        SyncOperation(int id, boolean periodic, long runtime) {
+            jobId = id;
+            isPeriodic = periodic;
+            expectedRuntime = runtime;
+            key = "sync-job-" + id;
+        }
+    }
+
+    static class EndPoint {
+        static final EndPoint USER_ALL_PROVIDER_ALL_ACCOUNTS_ALL = new EndPoint();
+
+        boolean matchesSpec(EndPoint spec) {
+            return this == spec || spec == USER_ALL_PROVIDER_ALL_ACCOUNTS_ALL;
+        }
+    }
+
+    static class SyncStorageEngine {
+        void clearAllBackoffsLocked() {}
+    }
+
+    static class SyncLogger {
+        void log(Object... values) {}
+    }
+
+    static class Log {
+        static final int VERBOSE = 2;
+
+        static boolean isLoggable(String tag, int priority) {
+            return isLoggable;
+        }
+
+        static void d(String tag, String text) {}
+    }
+
+    static class Slog {
+        static void v(String tag, String text) {}
+
+        static void wtf(String tag, String text) {
+            throw new AssertionError(text);
+        }
+    }
+
+    record ScheduleSyncMessagePayload(SyncOperation syncOperation, long minDelayMillis) {}
+    record ServiceConnectionData(ActiveSyncContext activeSyncContext, IBinder adapter) {}
+    static class ComponentName {}
+    static class IBinder {}
+
+    void runBoundToAdapterH(ActiveSyncContext context, IBinder adapter) {
+        check(context.mSyncAdapter == null, "duplicate start on one binding");
+        context.mSyncAdapter = adapter;
+        ++started;
+        System.arraycopy(PAYLOAD, 0, context.received, 0, PREFIX_BYTES);
+        network(PREFIX_BYTES, 100);
+    }
+
+    void runSyncFinishedOrCanceledH(Object result, ActiveSyncContext context) {
+        check(mActiveSyncContexts.remove(context), "stop applied twice");
+        ++stopped;
+    }
+
+    void increaseBackoffSetting(EndPoint target) {
+        ++backoffs;
+    }
+
+    void deferStoppedSyncH(SyncOperation op, long delay) {
+        check(delay == 0, "stop retry minimum delay changed");
+        retries.add(op);
+    }
+
+    void network(int size, int duration) {
+        bytes += size;
+        System.out.printf("%s,%s,%d,%d,%d,network%n", scenario, arm, time, duration, size);
+    }
+
+    ActiveSyncContext placeActive(SyncOperation op) {
+        ActiveSyncContext context = new ActiveSyncContext(op);
+        mActiveSyncContexts.add(context);
+        return context;
+    }
+
+    void connect(ActiveSyncContext context) {
+        context.onServiceConnected(null, new IBinder());
+    }
+
+    void finish() {
+        check(mActiveSyncContexts.size() == 1, "expected one live transfer");
+        ActiveSyncContext context = mActiveSyncContexts.get(0);
+        check(context.mSyncAdapter != null, "finished without adapter start");
+        check(retries.isEmpty(), "unexpected queued retry after completion");
+        System.arraycopy(PAYLOAD, PREFIX_BYTES, context.received, PREFIX_BYTES,
+                TRANSFER_BYTES - PREFIX_BYTES);
+        check(Arrays.equals(context.received, PAYLOAD), "completed payload differs");
+        mActiveSyncContexts.clear();
+        network(TRANSFER_BYTES - PREFIX_BYTES, 300);
+    }
+
+    void stop(SyncOperation op, boolean reschedule, boolean timeout) {
+        Message msg = mSyncHandler.obtainMessage(MESSAGE_STOP_SYNC, op);
+        msg.arg1 = reschedule ? 1 : 0;
+        msg.arg2 = timeout ? 1 : 0;
+        mSyncHandler.dispatch(msg);
+    }
+
+    void drain() {
+        while (!mSyncHandler.messages.isEmpty()) {
+            mSyncHandler.dispatch(mSyncHandler.messages.remove());
+        }
+    }
+
+    void check(boolean success, String message) {
+        if (!success) {
+            throw new AssertionError(arm + "/" + scenario + " " + message);
+        }
+    }
+
+    void rescheduleDuringHandoff(boolean reconnect, boolean ready, int retryAt,
+            boolean repeatExpected) {
+        SyncOperation work = new SyncOperation(1, false, 0);
+        pending = List.of(work);
+        ActiveSyncContext active = placeActive(work);
+        time = 1000;
+        connect(active);
+        if (ready) {
+            drain();
+        }
+        if (reconnect) {
+            clearAllBackoffs("network reconnect");
+        } else {
+            rescheduleSyncs(work.target, "ordinary reschedule");
+        }
+        // The connection was queued ahead of STOP; a repost may be delivered
+        // after STOP, when the old execution no longer suppresses the repost.
+        if (!ready) {
+            mSyncHandler.dispatch(mSyncHandler.messages.remove());
+        }
+        if (!stops.isEmpty()) {
+            time = 1150;
+            stop(stops.remove(), false, false);
+            check(stops.isEmpty(), "multiple scheduler stops");
+        }
+        if (!cancels.isEmpty()) {
+            check(mActiveSyncContexts.isEmpty(), "repost arrived before the original STOP");
+        }
+        drain();
+        if (!retries.isEmpty()) {
+            time = retryAt;
+            connect(placeActive(retries.remove()));
+            drain();
+        }
+        time += 300;
+        finish();
+        check(started == (repeatExpected ? 2 : 1), "unexpected number of starts");
+        check(stopped == (repeatExpected ? 1 : 0), "unexpected number of stops");
+        check(bytes == TRANSFER_BYTES + (repeatExpected ? PREFIX_BYTES : 0), "wrong bytes");
+    }
+
+    void actualStop(boolean timeout) {
+        SyncOperation work = new SyncOperation(1, false, 0);
+        time = 1000;
+        connect(placeActive(work));
+        drain();
+        time = 1150;
+        stop(work, true, timeout);
+        check(stopped == 1 && retries.size() == 1, "lost real stop or retry");
+        check(backoffs == (timeout ? 1 : 0), "wrong backoff handling");
+        time = 20000;
+        connect(placeActive(retries.remove()));
+        drain();
+        time += 300;
+        finish();
+        check(started == 2 && bytes == TRANSFER_BYTES + PREFIX_BYTES,
+                "real stop retry failed to complete");
+    }
+
+    void queuedJobs() {
+        SyncOperation queued = new SyncOperation(1, false, 0);
+        SyncOperation noCallback = new SyncOperation(2, false, 0);
+        SyncOperation replaced = new SyncOperation(3, false, 10);
+        SyncOperation prior = new SyncOperation(3, false, 0);
+        SyncOperation periodic = new SyncOperation(4, true, 0);
+        pending = List.of(queued, noCallback, replaced, periodic);
+        placeActive(noCallback);
+        connect(placeActive(prior));
+        clearAllBackoffs("network reconnect");
+        check(cancels.equals(List.of(1, 2, 3)), "queued/replaced/periodic behavior changed");
+        Message connection = mSyncHandler.messages.remove();
+        check(connection.what == SyncHandler.MESSAGE_SERVICE_CONNECTED, "expected queued callback");
+        drain();
+        check(new ArrayList<>(retries).equals(List.of(queued, noCallback, replaced)),
+                "queued/replaced/periodic reposts changed");
+    }
+
+    void explicitCancellation() {
+        SyncOperation work = new SyncOperation(1, false, 0);
+        connect(placeActive(work));
+        stop(work, false, false);
+        drain();
+        check(started == 0 && stopped == 1 && retries.isEmpty() && backoffs == 0,
+                "explicit cancellation must drop a late callback");
+    }
+
+    public static void main(String[] args) {
+        String arm = args[0];
+        boolean stock = arm.equals("upstream");
+        boolean candidate = arm.equals("candidate");
+        new Replay("sync_handoff_retry_fast", arm)
+                .rescheduleDuringHandoff(true, false, 2000, !candidate);
+        new Replay("sync_handoff_retry_delayed", arm)
+                .rescheduleDuringHandoff(true, false, 20000, !candidate);
+        new Replay("sync_running_reconnect_control", arm)
+                .rescheduleDuringHandoff(true, true, 20000, stock);
+        new Replay("sync_ordinary_reschedule_control", arm)
+                .rescheduleDuringHandoff(false, false, 20000, true);
+        new Replay("sync_constraint_stop_control", arm).actualStop(false);
+        new Replay("sync_timeout_stop_control", arm).actualStop(true);
+        new Replay("sync_queue_control", arm).queuedJobs();
+        new Replay("sync_cancel_control", arm).explicitCancellation();
+    }
+}

@@ -201,6 +201,7 @@ class ActiveSyncContext {
     final long mHistoryRowId;
     final long mStartTime = SystemClock.now;
     final Adapter mSyncAdapter = new Adapter();
+    volatile boolean mAdapterConnectionReceived;
     boolean mIsLinkedToDeath = true;
     final Object mSyncInfo = new Object();
     final byte[] remote;
