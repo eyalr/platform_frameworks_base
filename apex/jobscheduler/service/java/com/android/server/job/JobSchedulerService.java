@@ -185,6 +185,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
@@ -3625,6 +3626,47 @@ public class JobSchedulerService extends com.android.server.SystemService
         }
     }
 
+    /**
+     * Checks an opportunistic job offer while the controller's activity signal still applies.
+     * The validator is called on the scheduler handler under the scheduler lock.
+     */
+    public void onNetworkActiveJob(@NonNull JobStatus job,
+            @NonNull BooleanSupplier isActivationValidLocked) {
+        mHandler.post(() -> {
+            synchronized (mLock) {
+                if (!mReadyToRock || !mJobs.containsJob(job)
+                        || job.isConstraintSatisfied(JobStatus.CONSTRAINT_TIMING_DELAY)
+                        || job.isReady()
+                        || !isActivationValidLocked.getAsBoolean()
+                        || mActivityManagerInternal.isAppStartModeDisabled(job.getUid(),
+                                job.getJob().getService().getPackageName())) {
+                    return;
+                }
+                if (!isReadyToBeExecutedLocked(job) || !isActivationValidLocked.getAsBoolean()) {
+                    if (job.isConstraintSatisfied(JobStatus.CONSTRAINT_TIMING_DELAY)) {
+                        // TimeController can drop a job from its queue once its delay elapses.
+                        // Report that change to the normal batching policy if the job couldn't
+                        // be queued here.
+                        final ArraySet<JobStatus> changed = new ArraySet<>(1);
+                        changed.add(job);
+                        onControllerStateChanged(changed);
+                    }
+                    return;
+                }
+                queueJobForExecutionLocked(job);
+                resetPendingJobReasonsCache(job);
+                mChangedJobList.remove(job);
+                maybeRunPendingJobsLocked();
+            }
+        });
+    }
+
+    @GuardedBy("mLock")
+    private void queueJobForExecutionLocked(JobStatus job) {
+        mJobPackageTracker.notePending(job);
+        mPendingJobQueue.add(job);
+    }
+
     final private class JobHandler extends Handler {
 
         public JobHandler(Looper looper) {
@@ -3642,8 +3684,7 @@ public class JobSchedulerService extends com.android.server.SystemService
                         JobStatus js = (JobStatus) message.obj;
                         if (js != null) {
                             if (isReadyToBeExecutedLocked(js)) {
-                                mJobPackageTracker.notePending(js);
-                                mPendingJobQueue.add(js);
+                                queueJobForExecutionLocked(js);
                             }
                             mChangedJobList.remove(js);
                         } else {

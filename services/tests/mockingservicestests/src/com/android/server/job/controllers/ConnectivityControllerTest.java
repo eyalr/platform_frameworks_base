@@ -42,10 +42,12 @@ import static com.android.server.job.JobSchedulerService.FREQUENT_INDEX;
 import static com.android.server.job.JobSchedulerService.RARE_INDEX;
 import static com.android.server.job.JobSchedulerService.RESTRICTED_INDEX;
 import static com.android.server.job.controllers.ConnectivityController.CcConfig.KEY_AVOID_UNDEFINED_TRANSPORT_AFFINITY;
+import static com.android.server.job.controllers.ConnectivityController.CcConfig.KEY_OPPORTUNISTIC_NETWORK_JOB_REEVALUATION;
 import static com.android.server.job.controllers.ConnectivityController.TRANSPORT_AFFINITY_AVOID;
 import static com.android.server.job.controllers.ConnectivityController.TRANSPORT_AFFINITY_PREFER;
 import static com.android.server.job.controllers.ConnectivityController.TRANSPORT_AFFINITY_UNDEFINED;
 import static com.android.server.job.controllers.JobStatus.CONSTRAINT_CONNECTIVITY;
+import static com.android.server.job.controllers.JobStatus.CONSTRAINT_TIMING_DELAY;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -111,7 +113,9 @@ import org.mockito.stubbing.Answer;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 
 @RunWith(MockitoJUnitRunner.class)
 @SuppressWarnings("GuardedBy")
@@ -1956,6 +1960,168 @@ public class ConnectivityControllerTest {
         }
         waitForNonDelayedMessagesProcessed();
         verify(mService, times(1)).onRunJobNow(job);
+    }
+
+    @Test
+    public void testFreshNetworkActivityOffersElapsedUnblockedTimingDelay() {
+        mSetFlagsRule.enableFlags(FLAG_BATCH_CONNECTIVITY_JOBS_PER_NETWORK);
+        final ActivationFixture fixture = new ActivationFixture();
+        final long now = JobSchedulerService.sElapsedRealtimeClock.millis();
+        final JobStatus elapsed = fixture.track(createJob(1), fixture.cellular, now);
+        final JobStatus tooEarly = fixture.track(createJob(2), fixture.cellular, now + 1);
+        final JobStatus flexBlocked = fixture.track(createJob(3), fixture.cellular, now);
+        flexBlocked.setFlexibilityConstraintSatisfied(now, false);
+        final JobStatus idleBlocked = fixture.track(
+                createJob(4).setRequiresDeviceIdle(true), fixture.cellular, now);
+        final JobStatus quotaBlocked = fixture.track(createJob(5), fixture.cellular, now);
+        quotaBlocked.setQuotaConstraintSatisfied(now, false);
+        final JobStatus viaVpn = fixture.track(createJob(6), fixture.vpn, now);
+        final JobStatus ready = fixture.track(createJob(7), fixture.cellular, now);
+        ready.setTimingDelayConstraintSatisfied(now, true);
+        final JobStatus periodic = fixture.track(
+                createJob(8).setPeriodic(15 * 60 * 1000), fixture.cellular, now);
+        final JobStatus prefetch = fixture.track(
+                createJob(9).setPrefetch(true), fixture.cellular, now);
+        final JobStatus restricted = fixture.track(createJob(10), fixture.cellular, now);
+        restricted.setStandbyBucket(RESTRICTED_INDEX, UsageStatsManager.REASON_MAIN_TIMEOUT);
+
+        fixture.defaultNetwork.getValue().onAvailable(fixture.cellular);
+        fixture.activity.getValue().onNetworkActive();
+        waitForNonDelayedMessagesProcessed();
+        verify(mService, never()).onNetworkActiveJob(any(), any());
+        verify(mService).onRunJobNow(ready);
+
+        fixture.setOpportunisticChecks(true);
+        fixture.activity.getValue().onNetworkActive();
+        waitForNonDelayedMessagesProcessed();
+
+        final ArgumentCaptor<BooleanSupplier> validation =
+                ArgumentCaptor.forClass(BooleanSupplier.class);
+        verify(mService).onNetworkActiveJob(eq(elapsed), validation.capture());
+        verify(mService, times(2)).onRunJobNow(ready);
+        verify(mService, never()).onRunJobNow(elapsed);
+        for (JobStatus blocked : List.of(tooEarly, flexBlocked, idleBlocked, quotaBlocked, viaVpn,
+                periodic, prefetch, restricted)) {
+            verify(mService, never()).onNetworkActiveJob(eq(blocked), any());
+        }
+        assertFalse(elapsed.isConstraintSatisfied(CONSTRAINT_TIMING_DELAY));
+        synchronized (fixture.controller.mLock) {
+            assertTrue(validation.getValue().getAsBoolean());
+            mSetFlagsRule.disableFlags(FLAG_BATCH_CONNECTIVITY_JOBS_PER_NETWORK);
+            assertFalse(validation.getValue().getAsBoolean());
+            mSetFlagsRule.enableFlags(FLAG_BATCH_CONNECTIVITY_JOBS_PER_NETWORK);
+            elapsed.network = fixture.wifi;
+            assertFalse(validation.getValue().getAsBoolean());
+            elapsed.network = fixture.cellular;
+            fixture.defaultNetwork.getValue().onAvailable(fixture.wifi);
+            fixture.defaultNetwork.getValue().onAvailable(fixture.cellular);
+            assertFalse(validation.getValue().getAsBoolean());
+        }
+    }
+
+    @Test
+    public void testElapsedTimingDelayNeedsFreshSignalOnUnchangedDefault() {
+        mSetFlagsRule.enableFlags(FLAG_BATCH_CONNECTIVITY_JOBS_PER_NETWORK);
+        final ActivationFixture fixture = new ActivationFixture();
+        fixture.setOpportunisticChecks(true);
+        final long now = JobSchedulerService.sElapsedRealtimeClock.millis();
+        final JobStatus elapsed = fixture.track(createJob(), fixture.cellular, now);
+        doReturn(true).when(mConnManager).isDefaultNetworkActive();
+        synchronized (fixture.controller.mLock) {
+            fixture.defaultNetwork.getValue().onAvailable(fixture.wifi);
+            fixture.activity.getValue().onNetworkActive();
+            fixture.defaultNetwork.getValue().onAvailable(fixture.cellular);
+        }
+        waitForNonDelayedMessagesProcessed();
+        verify(mService, never()).onNetworkActiveJob(eq(elapsed), any());
+
+        synchronized (fixture.controller.mLock) {
+            fixture.activity.getValue().onNetworkActive();
+            advanceElapsedClock(fixture.controller.getCcConfig().NETWORK_ACTIVATION_EXPIRATION_MS
+                    + 1);
+        }
+        waitForNonDelayedMessagesProcessed();
+        verify(mService, never()).onNetworkActiveJob(eq(elapsed), any());
+
+        fixture.activity.getValue().onNetworkActive();
+        waitForNonDelayedMessagesProcessed();
+        final ArgumentCaptor<BooleanSupplier> validation =
+                ArgumentCaptor.forClass(BooleanSupplier.class);
+        verify(mService).onNetworkActiveJob(eq(elapsed), validation.capture());
+
+        fixture.setOpportunisticChecks(false);
+        synchronized (fixture.controller.mLock) {
+            assertFalse(validation.getValue().getAsBoolean());
+        }
+        fixture.setOpportunisticChecks(true);
+        synchronized (fixture.controller.mLock) {
+            assertFalse(validation.getValue().getAsBoolean());
+        }
+        fixture.activity.getValue().onNetworkActive();
+        waitForNonDelayedMessagesProcessed();
+        final ArgumentCaptor<BooleanSupplier> bothValidations =
+                ArgumentCaptor.forClass(BooleanSupplier.class);
+        verify(mService, times(2)).onNetworkActiveJob(eq(elapsed), bothValidations.capture());
+        // The opportunistic check uses a shorter window than ordinary active-network batching.
+        advanceElapsedClock(SECOND_IN_MILLIS);
+        synchronized (fixture.controller.mLock) {
+            assertFalse(bothValidations.getAllValues().get(1).getAsBoolean());
+        }
+    }
+
+    private final class ActivationFixture {
+        final ArgumentCaptor<NetworkCallback> defaultNetwork =
+                ArgumentCaptor.forClass(NetworkCallback.class);
+        final ArgumentCaptor<OnNetworkActiveListener> activity =
+                ArgumentCaptor.forClass(OnNetworkActiveListener.class);
+        final Network cellular = mock(Network.class);
+        final Network wifi = mock(Network.class);
+        final Network vpn = mock(Network.class);
+        final ConnectivityController controller;
+
+        ActivationFixture() {
+            final ArgumentCaptor<NetworkCallback> allNetworks =
+                    ArgumentCaptor.forClass(NetworkCallback.class);
+            doNothing().when(mConnManager).registerNetworkCallback(any(), allNetworks.capture());
+            doNothing().when(mConnManager).registerSystemDefaultNetworkCallback(
+                    defaultNetwork.capture(), any());
+            doNothing().when(mConnManager).addDefaultNetworkActiveListener(activity.capture());
+            controller = new ConnectivityController(mService, mFlexibilityController);
+            controller.startTrackingLocked();
+            allNetworks.getValue().onCapabilitiesChanged(cellular,
+                    createCapabilitiesBuilder().addTransportType(TRANSPORT_CELLULAR).build());
+            allNetworks.getValue().onCapabilitiesChanged(wifi,
+                    createCapabilitiesBuilder().addTransportType(TRANSPORT_WIFI).build());
+            allNetworks.getValue().onCapabilitiesChanged(vpn, createCapabilitiesBuilder()
+                    .addTransportType(TRANSPORT_VPN).setUnderlyingNetworks(List.of(cellular))
+                    .build());
+        }
+
+        void setOpportunisticChecks(boolean enabled) {
+            setDeviceConfigBoolean(controller, KEY_OPPORTUNISTIC_NETWORK_JOB_REEVALUATION,
+                    enabled);
+        }
+
+        JobStatus track(JobInfo.Builder builder, Network network, long earliest) {
+            final JobStatus job = createJobStatus(
+                    builder.setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY),
+                    earliest, Long.MAX_VALUE);
+            synchronized (controller.mLock) {
+                controller.maybeStartTrackingJobLocked(job, null);
+            }
+            waitForNonDelayedMessagesProcessed();
+            synchronized (controller.mLock) {
+                final long now = JobSchedulerService.sElapsedRealtimeClock.millis();
+                job.serviceProcessName = "foo";
+                job.network = network;
+                job.setConnectivityConstraintSatisfied(now, true);
+                job.setDeviceNotDozingConstraintSatisfied(now, true, false);
+                job.setBackgroundNotRestrictedConstraintSatisfied(now, true, false);
+                job.setQuotaConstraintSatisfied(now, true);
+                job.setFlexibilityConstraintSatisfied(now, true);
+            }
+            return job;
+        }
     }
 
     @Test

@@ -24,9 +24,13 @@ import static android.net.NetworkCapabilities.TRANSPORT_ETHERNET;
 import static android.net.NetworkCapabilities.TRANSPORT_SATELLITE;
 import static android.net.NetworkCapabilities.TRANSPORT_WIFI;
 import static android.text.format.DateUtils.MINUTE_IN_MILLIS;
+import static android.text.format.DateUtils.SECOND_IN_MILLIS;
 
 import static com.android.server.job.JobSchedulerService.RESTRICTED_INDEX;
 import static com.android.server.job.JobSchedulerService.sElapsedRealtimeClock;
+import static com.android.server.job.controllers.JobStatus.CONSTRAINT_CONNECTIVITY;
+import static com.android.server.job.controllers.JobStatus.CONSTRAINT_FLEXIBLE;
+import static com.android.server.job.controllers.JobStatus.CONSTRAINT_TIMING_DELAY;
 
 import android.annotation.NonNull;
 import android.annotation.Nullable;
@@ -100,6 +104,10 @@ public final class ConnectivityController extends RestrictingController implemen
             || Log.isLoggable(TAG, Log.DEBUG);
 
     public static final long UNKNOWN_TIME = -1L;
+
+    // Cached activity can outlive the radio's high-power state. Use a shorter window for
+    // these extra checks than the general network batching policy allows.
+    private static final long MAX_NETWORK_ACTIVITY_JOB_CHECK_DELAY_MS = SECOND_IN_MILLIS;
 
     // The networking stack has a hard limit so we can't make this configurable.
     private static final int MAX_NETWORK_CALLBACKS = 125;
@@ -185,6 +193,12 @@ public final class ConnectivityController extends RestrictingController implemen
     @GuardedBy("mLock")
     @Nullable
     private CachedNetworkMetadata mPendingActiveNetwork;
+    @GuardedBy("mLock")
+    private long mPendingActiveNetworkElapsed;
+    @GuardedBy("mLock")
+    private long mPendingActiveNetworkGeneration;
+    @GuardedBy("mLock")
+    private long mDefaultNetworkGeneration;
 
     private final SparseArray<UidDefaultNetworkCallback> mCurrentDefaultNetworkCallbacks =
             new SparseArray<>();
@@ -1771,12 +1785,86 @@ public final class ConnectivityController extends RestrictingController implemen
             // This method gets called on the system's main thread (not the
             // AppSchedulingModuleThread), so shift the processing work to a handler to avoid
             // blocking important operations on the main thread.
+            final long nowElapsed = sElapsedRealtimeClock.millis();
             cachedNetworkMetadata.defaultNetworkActivationLastConfirmedTimeElapsed =
-                    cachedNetworkMetadata.defaultNetworkActivationLastCheckTimeElapsed =
-                            sElapsedRealtimeClock.millis();
+                    cachedNetworkMetadata.defaultNetworkActivationLastCheckTimeElapsed = nowElapsed;
             if (mPendingActiveNetwork != null
                     || mHandler.sendEmptyMessage(MSG_PROCESS_ACTIVE_NETWORK)) {
                 mPendingActiveNetwork = cachedNetworkMetadata;
+                if (mCcConfig.mOpportunisticNetworkJobReevaluation) {
+                    mPendingActiveNetworkElapsed = nowElapsed;
+                    mPendingActiveNetworkGeneration = mDefaultNetworkGeneration;
+                }
+            }
+        }
+    }
+
+    @GuardedBy("mLock")
+    private boolean isFreshNetworkActivationLocked(Network network, CachedNetworkMetadata metadata,
+            long signalElapsed, long generation, long nowElapsed) {
+        return generation == mDefaultNetworkGeneration
+                && network.equals(mSystemDefaultNetwork)
+                && metadata == mAvailableNetworks.get(network)
+                && nowElapsed - signalElapsed < Math.min(MAX_NETWORK_ACTIVITY_JOB_CHECK_DELAY_MS,
+                        mCcConfig.NETWORK_ACTIVATION_EXPIRATION_MS)
+                && metadata.networkCapabilities != null
+                && !metadata.networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN);
+    }
+
+    private static boolean isWaitingForElapsedTimingDelay(JobStatus job, long nowElapsed) {
+        // Keep the normal cadence for periodic jobs, retries and jobs with an elapsed deadline.
+        return job.hasTimingDelayConstraint()
+                && !job.isConstraintSatisfied(CONSTRAINT_TIMING_DELAY)
+                && job.getEarliestRunTime() <= nowElapsed
+                // The hypothetical readiness check assumes flexibility is satisfied.
+                && (!job.hasFlexibilityConstraint()
+                        || job.isConstraintSatisfied(CONSTRAINT_FLEXIBLE))
+                && job.getLatestRunTimeElapsed() > nowElapsed
+                && !job.getJob().isPeriodic()
+                && !job.getJob().isPrefetch()
+                && job.getNumPreviousAttempts() == 0
+                && job.isConstraintSatisfied(CONSTRAINT_CONNECTIVITY)
+                && job.wouldBeReadyWithConstraint(CONSTRAINT_TIMING_DELAY)
+                && job.getEffectiveStandbyBucket() != RESTRICTED_INDEX;
+    }
+
+    private boolean canDispatchJobOnActiveNetwork(JobStatus job, Network network,
+            CachedNetworkMetadata metadata, long signalElapsed, long generation) {
+        synchronized (mLock) {
+            if (!mCcConfig.mOpportunisticNetworkJobReevaluation) {
+                return false;
+            }
+            final long nowElapsed = sElapsedRealtimeClock.millis();
+            return Flags.batchConnectivityJobsPerNetwork()
+                    && network.equals(job.network)
+                    && job.isConstraintSatisfied(CONSTRAINT_CONNECTIVITY)
+                    && job.getLatestRunTimeElapsed() > nowElapsed
+                    && isFreshNetworkActivationLocked(network, metadata, signalElapsed, generation,
+                            nowElapsed)
+                    && job.getEffectiveStandbyBucket() != RESTRICTED_INDEX;
+        }
+    }
+
+    @GuardedBy("mLock")
+    private void maybeReevaluateElapsedNetworkJobsLocked(Network network,
+            CachedNetworkMetadata metadata, long signalElapsed, long generation) {
+        final long nowElapsed = sElapsedRealtimeClock.millis();
+        if (!isFreshNetworkActivationLocked(network, metadata, signalElapsed, generation,
+                nowElapsed)) {
+            return;
+        }
+        for (int u = mTrackedJobs.size() - 1; u >= 0; --u) {
+            final ArraySet<JobStatus> jobs = mTrackedJobs.valueAt(u);
+            for (int j = jobs.size() - 1; j >= 0; --j) {
+                final JobStatus job = jobs.valueAt(j);
+                if (network.equals(job.network) && isWaitingForElapsedTimingDelay(job, nowElapsed)
+                        && !job.isReady()) {
+                    // The ordinary dispatch check evaluates TimeController and all other
+                    // eligibility before queueing the job.
+                    mService.onNetworkActiveJob(job,
+                            () -> canDispatchJobOnActiveNetwork(job, network, metadata,
+                                    signalElapsed, generation));
+                }
             }
         }
     }
@@ -1942,6 +2030,10 @@ public final class ConnectivityController extends RestrictingController implemen
         public void onAvailable(Network network) {
             if (DEBUG) Slog.v(TAG, "systemDefault-onAvailable: " + network);
             synchronized (mLock) {
+                if (mCcConfig.mOpportunisticNetworkJobReevaluation
+                        && !network.equals(mSystemDefaultNetwork)) {
+                    mDefaultNetworkGeneration++;
+                }
                 mSystemDefaultNetwork = network;
             }
         }
@@ -1954,6 +2046,9 @@ public final class ConnectivityController extends RestrictingController implemen
             synchronized (mLock) {
                 if (network.equals(mSystemDefaultNetwork)) {
                     mSystemDefaultNetwork = null;
+                    if (mCcConfig.mOpportunisticNetworkJobReevaluation) {
+                        mDefaultNetworkGeneration++;
+                    }
                 }
             }
         }
@@ -2025,6 +2120,8 @@ public final class ConnectivityController extends RestrictingController implemen
                     case MSG_PROCESS_ACTIVE_NETWORK:
                         synchronized (mLock) {
                             final CachedNetworkMetadata activeMetadata = mPendingActiveNetwork;
+                            final long signalElapsed = mPendingActiveNetworkElapsed;
+                            final long generation = mPendingActiveNetworkGeneration;
                             mPendingActiveNetwork = null;
                             final Network activeNetwork = mSystemDefaultNetwork;
                             if (activeMetadata == null || activeNetwork == null
@@ -2034,7 +2131,6 @@ public final class ConnectivityController extends RestrictingController implemen
                             if (!isNetworkInStateForJobRunLocked(activeNetwork, activeMetadata)) {
                                 break;
                             }
-
                             final ArrayMap<Network, Boolean> includeInProcessing = new ArrayMap<>();
                             // Try to get the jobs to piggyback on the active network.
                             for (int u = mTrackedJobs.size() - 1; u >= 0; --u) {
@@ -2079,6 +2175,10 @@ public final class ConnectivityController extends RestrictingController implemen
                                     }
                                 }
                             }
+                            if (mCcConfig.mOpportunisticNetworkJobReevaluation) {
+                                maybeReevaluateElapsedNetworkJobsLocked(activeNetwork,
+                                        activeMetadata, signalElapsed, generation);
+                            }
                         }
                         break;
                 }
@@ -2091,6 +2191,8 @@ public final class ConnectivityController extends RestrictingController implemen
         private boolean mFlexIsEnabled =
                 FlexibilityController.FcConfig.DEFAULT_APPLIED_CONSTRAINTS != 0;
         private boolean mShouldReprocessNetworkCapabilities = false;
+        @GuardedBy("mLock")
+        private boolean mOpportunisticNetworkJobReevaluation;
 
         /**
          * Prefix to use with all constant keys in order to "sub-namespace" the keys.
@@ -2105,6 +2207,9 @@ public final class ConnectivityController extends RestrictingController implemen
                 CC_CONFIG_PREFIX + "network_activation_expiration_ms";
         private static final String KEY_NETWORK_ACTIVATION_MAX_WAIT_TIME_MS =
                 CC_CONFIG_PREFIX + "network_activation_max_wait_time_ms";
+        @VisibleForTesting
+        static final String KEY_OPPORTUNISTIC_NETWORK_JOB_REEVALUATION =
+                CC_CONFIG_PREFIX + "opportunistic_network_job_reevaluation";
 
         private static final boolean DEFAULT_AVOID_UNDEFINED_TRANSPORT_AFFINITY = false;
         private static final long DEFAULT_NETWORK_ACTIVATION_EXPIRATION_MS = 10000L;
@@ -2158,10 +2263,19 @@ public final class ConnectivityController extends RestrictingController implemen
                         mShouldReprocessNetworkCapabilities = true;
                     }
                     break;
+                case KEY_OPPORTUNISTIC_NETWORK_JOB_REEVALUATION:
+                    final boolean enabled = properties.getBoolean(key, false);
+                    if (mOpportunisticNetworkJobReevaluation != enabled) {
+                        mOpportunisticNetworkJobReevaluation = enabled;
+                        // A signal received before a config toggle can't authorize a job.
+                        mDefaultNetworkGeneration++;
+                    }
+                    break;
             }
         }
 
-        private void dump(IndentingPrintWriter pw) {
+        @GuardedBy("mLock")
+        private void dumpLocked(IndentingPrintWriter pw) {
             pw.println();
             pw.print(ConnectivityController.class.getSimpleName());
             pw.println(":");
@@ -2171,6 +2285,8 @@ public final class ConnectivityController extends RestrictingController implemen
                     AVOID_UNDEFINED_TRANSPORT_AFFINITY).println();
             pw.print(KEY_NETWORK_ACTIVATION_EXPIRATION_MS,
                     NETWORK_ACTIVATION_EXPIRATION_MS).println();
+            pw.print(KEY_OPPORTUNISTIC_NETWORK_JOB_REEVALUATION,
+                    mOpportunisticNetworkJobReevaluation).println();
             pw.print(KEY_NETWORK_ACTIVATION_MAX_WAIT_TIME_MS,
                     NETWORK_ACTIVATION_MAX_WAIT_TIME_MS).println();
 
@@ -2377,7 +2493,9 @@ public final class ConnectivityController extends RestrictingController implemen
 
     @Override
     public void dumpConstants(IndentingPrintWriter pw) {
-        mCcConfig.dump(pw);
+        synchronized (mLock) {
+            mCcConfig.dumpLocked(pw);
+        }
     }
 
     @GuardedBy("mLock")

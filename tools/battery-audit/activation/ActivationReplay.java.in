@@ -1,0 +1,524 @@
+import java.lang.management.ManagementFactory;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.BooleanSupplier;
+
+class ActivationReplay {
+    @interface NonNull {}
+    @interface Nullable {}
+    static final int MSG_PROCESS_ACTIVE_NETWORK = 4;
+    static final boolean DEBUG = false;
+    static final String TAG = "ActivationReplay";
+    static final long SIGNAL = 4_000_000, TTL = 10_000, MAX_WAIT = 31 * 60_000, LATE = 40_000;
+    static final long SECOND_IN_MILLIS = 1_000;
+    static final int CONSTRAINT_TIMING_DELAY = 1, CONSTRAINT_CONNECTIVITY = 2,
+            CONSTRAINT_FLEXIBLE = 4;
+    static final int RESTRICTED_INDEX = 5;
+    static final Tick sElapsedRealtimeClock = new Tick();
+    static class Tick {
+        long now;
+        long millis() { return now; }
+    }
+    static class Flags {
+        static boolean enabled = true;
+        static boolean batchConnectivityJobsPerNetwork() { return enabled; }
+    }
+    static class Slog {
+        static void wtf(String tag, String text) {}
+        static void v(String tag, String text) {}
+        static void d(String tag, String text) {}
+        static void i(String tag, String text) {}
+    }
+    static class Counter {
+        static void logIncrement(String name) {}
+    }
+    record Network(int id) {}
+    static final Network CELL = new Network(1), WIFI = new Network(2), VPN = new Network(3);
+    static class NetworkCallback {
+        public void onAvailable(Network network) {}
+        public void onLost(Network network) {}
+    }
+    static class NetworkCapabilities {
+        static final int TRANSPORT_VPN = 4;
+        final boolean vpn;
+        NetworkCapabilities(boolean vpn) { this.vpn = vpn; }
+        boolean hasTransport(int transport) { return transport == TRANSPORT_VPN && vpn; }
+        List<Network> getUnderlyingNetworks() { return List.of(CELL); }
+    }
+    static class CachedNetworkMetadata {
+        long defaultNetworkActivationLastConfirmedTimeElapsed;
+        long defaultNetworkActivationLastCheckTimeElapsed;
+        long capabilitiesFirstAcquiredTimeElapsed;
+        NetworkCapabilities networkCapabilities;
+    }
+    static class CcConfig {
+        long NETWORK_ACTIVATION_EXPIRATION_MS = TTL;
+        long NETWORK_ACTIVATION_MAX_WAIT_TIME_MS = MAX_WAIT;
+        boolean mOpportunisticNetworkJobReevaluation;
+    }
+    static class ArrayMap<K, V> extends LinkedHashMap<K, V> {}
+    static class ArraySet<T> extends ArrayList<T> {
+        ArraySet() {}
+        ArraySet(int size) { super(size); }
+        T valueAt(int index) { return get(index); }
+    }
+    static class Schedules {
+        int queued, sends;
+        boolean sendEmptyMessage(int what) { queued++; sends++; return true; }
+        void post(Runnable runner) { throw new AssertionError(); }
+    }
+    static class Connections {
+        final Controller controller;
+        int probes;
+        Set<Network> warmNow = new HashSet<>();
+        Connections(Controller controller) { this.controller = controller; }
+        boolean isDefaultNetworkActive() {
+            probes++;
+            return warmNow.contains(controller.mSystemDefaultNetwork);
+        }
+    }
+    static class JobStatus {
+        static final int CONSTRAINT_DEADLINE = 8,
+                CONSTRAINT_TIMING_DELAY = ActivationReplay.CONSTRAINT_TIMING_DELAY;
+        Network network = CELL;
+        long earliest = SIGNAL - 1, latest = Long.MAX_VALUE;
+        long startedAt = -1, duration = 1_000;
+        boolean delay, flexible = true, idle = true, quota = true, doze = true,
+                allowed = true, connected = true, userStarted = true, component = true,
+                periodic, prefetch, restrictedBucket, startDisabled, deadline, removedFromTimer;
+        int attempts;
+
+        boolean isReady() { return delay && flexible && otherConstraintsMet(); }
+        boolean wouldBeReadyWithConstraint(int constraint) {
+            // Android's hypothetical readiness check explicitly grants flexibility here.
+            return constraint == CONSTRAINT_TIMING_DELAY && otherConstraintsMet();
+        }
+        private boolean otherConstraintsMet() { return idle && quota && doze && allowed && connected; }
+        boolean isConstraintSatisfied(int constraint) {
+            return switch (constraint) {
+                case CONSTRAINT_TIMING_DELAY -> delay;
+                case CONSTRAINT_FLEXIBLE -> flexible;
+                case CONSTRAINT_CONNECTIVITY -> connected;
+                case CONSTRAINT_DEADLINE -> deadline;
+                default -> throw new AssertionError(constraint);
+            };
+        }
+        boolean isPeriodic() { return periodic; }
+        boolean isPrefetch() { return prefetch; }
+        int getEffectiveStandbyBucket() { return restrictedBucket ? RESTRICTED_INDEX : 0; }
+        JobStatus getService() { return this; }
+        String getPackageName() { return "test.app"; }
+        JobStatus getJob() { return this; }
+        long getEarliestRunTime() { return earliest; }
+        long getLatestRunTimeElapsed() { return latest; }
+        boolean hasTimingDelayConstraint() { return earliest != 0; }
+        boolean hasDeadlineConstraint() { return latest != Long.MAX_VALUE; }
+        boolean hasFlexibilityConstraint() { return true; }
+        int getNumPreviousAttempts() { return attempts; }
+        int getSourceUid() { return 10001; }
+        int getUid() { return startDisabled ? 10002 : 10001; }
+        String getSourcePackageName() { return "test.app"; }
+        String toShortString() { return "test"; }
+        void setTimingDelayConstraintSatisfied(long now, boolean state) {
+            require(now >= earliest || now >= latest, "marked timing delay early");
+            delay = state;
+        }
+        void setDeadlineConstraintSatisfied(long now, boolean state) { deadline = state; }
+    }
+    record Window(long start, long end) {}
+    static class Radio {
+        final long tail;
+        final List<Window> external = new ArrayList<>();
+        final List<Window> job = new ArrayList<>();
+        int coldDispatches;
+        Radio(long tail) { this.tail = tail; }
+        void start(JobStatus status) {
+            require(status.startedAt == -1, "ran a job twice");
+            long now = sElapsedRealtimeClock.now;
+            require(now >= status.earliest, "ran a job early");
+            status.startedAt = now;
+            boolean warm = external.stream().anyMatch(w -> w.start <= now && now < w.end + tail)
+                    || job.stream().anyMatch(w -> w.start <= now && now < w.end + tail);
+            if (!warm) coldDispatches++;
+            job.add(new Window(now, now + status.duration));
+        }
+        long additionalActiveMillis() {
+            var all = new ArrayList<>(external);
+            all.addAll(job);
+            return unionWithTail(all) - unionWithTail(external);
+        }
+        private long unionWithTail(List<Window> transfers) {
+            var windows = new ArrayList<>(transfers);
+            windows.sort(Comparator.comparingLong(Window::start));
+            long last = Long.MIN_VALUE, duration = 0;
+            for (Window w : windows) {
+                long end = w.end + tail;
+                duration += Math.max(0, end - Math.max(w.start, last));
+                last = Math.max(end, last);
+            }
+            return duration;
+        }
+    }
+    static class Controller {
+        final Object mLock = new Object();
+        final Map<Network, CachedNetworkMetadata> mAvailableNetworks = new HashMap<>();
+        final ArraySet<ArraySet<JobStatus>> mTrackedJobs = new ArraySet<>();
+        final Connections mConnManager = new Connections(this);
+        final Schedules mHandler = new Schedules();
+        final CcConfig mCcConfig = new CcConfig();
+        final Service mService = new Service(this);
+        final Service mStateChangedListener = mService;
+        Network mSystemDefaultNetwork;
+
+        void setDefault(Network network) { throw new AssertionError(); }
+        void onNetworkActive() { throw new AssertionError(); }
+        void handleWindow() { throw new AssertionError(); }
+        void removeMessages(int what) { mHandler.queued = 0; }
+        NetworkCapabilities getNetworkCapabilities(Network network) {
+            CachedNetworkMetadata metadata = mAvailableNetworks.get(network);
+            return metadata == null ? null : metadata.networkCapabilities;
+        }
+        void available(Network network) {
+            var metadata = new CachedNetworkMetadata();
+            metadata.networkCapabilities = new NetworkCapabilities(network.equals(VPN));
+            mAvailableNetworks.put(network, metadata);
+        }
+        void track(JobStatus job) {
+            if (mTrackedJobs.isEmpty()) mTrackedJobs.add(new ArraySet<>());
+            mTrackedJobs.get(0).add(job);
+            mService.mJobs.add(job);
+        }
+        void signal(Network network) {
+            setDefault(network);
+            mConnManager.warmNow.add(network);
+            onNetworkActive();
+        }
+        void drainController() {
+            while (mHandler.queued > 0) {
+                mHandler.queued--;
+                handleWindow();
+            }
+        }
+    }
+
+    static class TimeController {
+        final Service mService, mStateChangedListener;
+        final Set<JobStatus> mTrackedJobs = new HashSet<>();
+        long mNextDelayExpiredElapsedMillis = SIGNAL - 1;
+        long mNextJobExpiredElapsedMillis = Long.MAX_VALUE;
+        JobStatus mNextDeadlineJob, mSecondDeadlineJob, mDeadlineAlarmWindowHead;
+
+        TimeController(Service service) { mService = mStateChangedListener = service; }
+        boolean wouldBeReadyWithConstraintLocked(JobStatus job, int constraint) {
+            return job.wouldBeReadyWithConstraint(constraint);
+        }
+        boolean wouldBeReadyWithDeadlineLocked(JobStatus job) { return false; }
+        void setDeadlineExpiredAlarmLocked(JobStatus job) { throw new AssertionError(); }
+        void checkExpiredDeadlinesAndResetAlarm() { throw new AssertionError(); }
+        void invalidateEarliestDeadlineJobsLocked() {
+            // This fixture does not model the deadline alarm candidate cache.
+        }
+        void setDelayExpiredAlarmLocked(long when, Object source) {
+            mNextDelayExpiredElapsedMillis = when;
+        }
+
+        /* TIME METHODS */
+    }
+
+    static class Service {
+        final Controller controller;
+        final Object mLock;
+        final TimeController time = new TimeController(this);
+        final Service mJobPackageTracker = this, mConcurrencyManager = this;
+        final Map<Integer, Boolean> mBackingUpUids = new HashMap<>() {
+            @Override
+            public Boolean get(Object key) { return super.getOrDefault(key, false); }
+        };
+        final Set<JobStatus> mPendingJobQueue = new HashSet<>(), mChangedJobList = new HashSet<>();
+        final Jobs mJobs = new Jobs();
+        final ActivityManagerInternal mActivityManagerInternal = new ActivityManagerInternal();
+        final ArrayDeque<Runnable> scheduler = new ArrayDeque<>();
+        final HostHandler mHandler = new HostHandler();
+        Radio radio = new Radio(16_000);
+        Runnable postEvaluate;
+        boolean mReadyToRock = true;
+        int offers, changedEvents, timeEvaluations, delayCallbacks, delayWakeups;
+
+        class HostHandler {
+            void post(Runnable runner) { offers++; scheduler.add(runner); }
+        }
+        static class Jobs extends HashSet<JobStatus> {
+            boolean containsJob(JobStatus job) { return contains(job); }
+        }
+        static class ActivityManagerInternal {
+            boolean isAppStartModeDisabled(int uid, String pkg) { return uid == 10002; }
+        }
+        Service(Controller controller) { this.controller = controller; mLock = controller.mLock; }
+        void onRunJobNow(JobStatus job) {
+            mHandler.post(() -> {
+                if (isReadyToBeExecutedLocked(job, true)) {
+                    queueJobForExecutionLocked(job);
+                    maybeRunPendingJobsLocked();
+                }
+            });
+        }
+        void onControllerStateChanged(ArraySet<JobStatus> changed) {
+            changedEvents++;
+            mChangedJobList.addAll(changed);
+        }
+        void maybeRunPendingJobsLocked() {
+            for (JobStatus job : mPendingJobQueue) radio.start(job);
+            mPendingJobQueue.clear();
+        }
+        boolean evaluateControllerStatesLocked(JobStatus job) {
+            timeEvaluations++;
+            time.evaluateStateLocked(job);
+            job.removedFromTimer = !time.mTrackedJobs.contains(job);
+            if (postEvaluate != null) postEvaluate.run();
+            return job.isReady();
+        }
+        boolean isReadyToBeExecutedLocked(JobStatus job) {
+            return isReadyToBeExecutedLocked(job, true);
+        }
+        boolean areUsersStartedLocked(JobStatus job) { return job.userStarted; }
+        Object checkIfRestricted(JobStatus job) { return job.allowed ? null : job; }
+        boolean isJobRunningLocked(JobStatus job) { return job.startedAt >= 0; }
+        boolean isComponentUsable(JobStatus job) { return job.component; }
+        void notePending(JobStatus job) {}
+        void resetPendingJobReasonsCache(JobStatus job) {}
+        Object deriveWorkSource(int uid) { return null; }
+        void drain() { while (!scheduler.isEmpty()) scheduler.remove().run(); }
+        void deliverOrdinaryDelayAndRelease(JobStatus job) {
+            // A delayed ELAPSED_REALTIME callback piggybacks on an independently awake AP.
+            delayCallbacks++;
+            if (time.mTrackedJobs.contains(job)) evaluateControllerStatesLocked(job);
+            if (isReadyToBeExecutedLocked(job, true)) {
+                queueJobForExecutionLocked(job);
+                maybeRunPendingJobsLocked();
+            }
+        }
+
+        /* SERVICE METHODS */
+    }
+
+    /* CONTROLLERS */
+
+    static void require(boolean test, String message) {
+        if (!test) throw new AssertionError(message);
+    }
+
+    static Controller controller(int variant) {
+        sElapsedRealtimeClock.now = SIGNAL;
+        Flags.enabled = true;
+        Controller controller = switch (variant) {
+            case 0 -> new Upstream();
+            case 1 -> new Prior();
+            case 2, 3 -> new Updated();
+            default -> throw new AssertionError(variant);
+        };
+        controller.available(CELL);
+        controller.available(WIFI);
+        controller.available(VPN);
+        controller.mCcConfig.mOpportunisticNetworkJobReevaluation = variant == 3;
+        return controller;
+    }
+
+    record Result(long firstStartMs, int offers, int timeChecks, int coldDispatches,
+                  int delayCallbacks, int wakeups, int transfers, long extraActiveMs) {}
+
+    static Result run(int variant, String fixture, long tail) {
+        Controller c = controller(variant);
+        Service service = c.mService;
+        service.radio = new Radio(tail);
+        JobStatus job = new JobStatus();
+        if (!fixture.equals("cold_handoff_ready")) {
+            service.radio.external.add(new Window(SIGNAL, SIGNAL + 1_000));
+        }
+        if (fixture.startsWith("later_warm")) {
+            service.radio.external.add(new Window(SIGNAL + LATE, SIGNAL + LATE + 3_000));
+        }
+        if (fixture.equals("delayed_callback") || fixture.startsWith("later_warm")) {
+            // Within half the default network batching delay at the ordinary reevaluation.
+            job.latest = SIGNAL + LATE + 60_000;
+        }
+        switch (fixture) {
+            case "early" -> job.earliest = SIGNAL + 1_000;
+            case "deadline_before_dispatch" -> job.latest = SIGNAL + 50;
+            case "flex" -> job.flexible = false;
+            case "idle" -> job.idle = false;
+            case "quota" -> job.quota = false;
+            case "doze" -> job.doze = false;
+            case "restricted" -> job.restrictedBucket = true;
+            case "caller_start_disabled" -> job.startDisabled = true;
+            case "retry" -> job.attempts = 1;
+            case "prefetch" -> job.prefetch = true;
+            case "periodic" -> job.periodic = true;
+            case "vpn" -> job.network = VPN;
+            case "flag_disabled" -> Flags.enabled = false;
+            case "cold_handoff_ready", "already_ready" -> job.delay = true;
+            default -> { }
+        }
+        c.track(job);
+        if (!job.delay) service.time.mTrackedJobs.add(job);
+        if (fixture.equals("cold_handoff_ready") || fixture.equals("warm_handoff")) {
+            c.signal(WIFI);
+            c.setDefault(CELL);
+            if (fixture.equals("warm_handoff")) c.mConnManager.warmNow.add(CELL);
+        } else {
+            c.signal(CELL);
+        }
+        if (fixture.equals("returned_default")) {
+            c.setDefault(WIFI);
+            c.setDefault(CELL);
+        }
+        if (fixture.equals("expired_signal")) {
+            // The existing suitability check can re-confirm activity. That does not renew
+            // the timestamp of the notification used by the new opportunistic path.
+            sElapsedRealtimeClock.now += TTL + 1;
+        }
+        if (fixture.equals("controller_past_cap")) sElapsedRealtimeClock.now += SECOND_IN_MILLIS;
+        if (fixture.equals("configured_window_expires")) {
+            c.mCcConfig.NETWORK_ACTIVATION_EXPIRATION_MS = 50;
+        }
+        if (fixture.equals("reused_metadata")) c.available(CELL);
+        c.drainController();
+
+        if (fixture.equals("switch_before_dispatch")) c.setDefault(WIFI);
+        if (fixture.equals("reassign_before_dispatch")) job.network = WIFI;
+        if (fixture.equals("restrict_before_dispatch")) job.restrictedBucket = true;
+        if (fixture.equals("normal_path_won")) job.delay = true;
+        if (fixture.equals("cancel_before_dispatch")) service.mJobs.remove(job);
+        if (fixture.equals("user_not_started")) job.userStarted = false;
+        if (fixture.equals("expiration_during_evaluation")) {
+            service.postEvaluate = () -> sElapsedRealtimeClock.now = SIGNAL + SECOND_IN_MILLIS;
+        } else if (fixture.equals("later_warm")) {
+            sElapsedRealtimeClock.now = SIGNAL + 4_000;
+        } else if (fixture.equals("later_warm_inside_window")) {
+            sElapsedRealtimeClock.now = SIGNAL + 750;
+        } else if (sElapsedRealtimeClock.now == SIGNAL && !fixture.equals("cold_handoff_ready")) {
+            sElapsedRealtimeClock.now = SIGNAL + 100;
+        }
+        service.drain();
+        service.postEvaluate = null;
+        boolean expectedEarly = fixture.equals("already_ready")
+                || (variant == 0 && fixture.equals("cold_handoff_ready"))
+                || (variant == 3 && (fixture.equals("delayed_callback")
+                        || fixture.equals("later_warm_inside_window")));
+        require((job.startedAt >= 0) == expectedEarly, fixture + " unexpected early dispatch "
+                + variant + " " + job.startedAt);
+        if (fixture.equals("expiration_during_evaluation") && variant == 3) {
+            require(job.removedFromTimer && service.changedEvents == 1,
+                    "must give the ordinary policy a chance after timing evaluation");
+        }
+        if (variant == 3 && List.of("switch_before_dispatch", "reassign_before_dispatch",
+                "restrict_before_dispatch", "cancel_before_dispatch", "normal_path_won",
+                "later_warm", "configured_window_expires", "deadline_before_dispatch")
+                .contains(fixture)) {
+            require(service.offers == 1 && service.timeEvaluations == 0,
+                    "stale asynchronous offer must be rejected before timing evaluation");
+        }
+        if (fixture.equals("cancel_before_dispatch")) {
+            require(!service.mJobs.contains(job), "cancelled job cannot reappear");
+        } else {
+            // Independent ordinary eligibility is available at this event. For example, a
+            // deadline is approaching, the job has aged out of network batching, or another
+            // unavoidable transfer has made the network eligible.
+            sElapsedRealtimeClock.now = SIGNAL + LATE;
+            job.userStarted = job.flexible = job.idle = job.quota = job.doze = true;
+            job.network = CELL;
+            job.startDisabled = job.restrictedBucket = false;
+            if (job.startedAt < 0) {
+                service.deliverOrdinaryDelayAndRelease(job);
+            }
+            require(service.radio.job.size() == 1, fixture + " dropped or duplicated work");
+        }
+        require(service.delayWakeups == 0, "job.delay is an elapsed non-wakeup alarm");
+        long firstStart = job.startedAt < 0 ? -1 : job.startedAt - SIGNAL;
+        return new Result(firstStart, service.offers, service.timeEvaluations,
+                service.radio.coldDispatches, service.delayCallbacks, service.delayWakeups,
+                service.radio.job.size(), service.radio.additionalActiveMillis());
+    }
+
+    static double threadCpu(int variant, int jobs, int cycles, boolean flexBlocked) {
+        Controller c = controller(variant);
+        for (int i = 0; i < jobs; i++) {
+            JobStatus blocked = new JobStatus();
+            blocked.earliest = flexBlocked ? SIGNAL - 1 : SIGNAL + 1_000;
+            blocked.flexible = !flexBlocked;
+            c.track(blocked);
+        }
+        c.setDefault(CELL);
+        var timer = ManagementFactory.getThreadMXBean();
+        long start = timer.getCurrentThreadCpuTime();
+        for (int i = 0; i < cycles; i++) {
+            c.onNetworkActive();
+            c.drainController();
+        }
+        require(c.mService.offers == 0, "CPU fixture must not enqueue dispatch");
+        return (timer.getCurrentThreadCpuTime() - start) / (double) cycles;
+    }
+
+    public static void main(String[] args) {
+        System.out.println("scenario,tail_ms,version,first_start_ms,offers,timing_checks,"
+                + "cold_dispatches,nonwake_callbacks,job_delay_wakeups,transfers,bytes,"
+                + "extra_radio_active_ms,"
+                + "modeled_extra_radio_mJ");
+        String[] names = {"upstream", "prior", "updated_default", "updated_opt_in"};
+        for (String scenario : List.of("delayed_callback", "later_warm", "later_warm_inside_window",
+                "already_ready",
+                "cold_handoff_ready", "warm_handoff", "returned_default", "reused_metadata",
+                "expired_signal", "controller_past_cap", "configured_window_expires",
+                "deadline_before_dispatch", "switch_before_dispatch", "reassign_before_dispatch",
+                "restrict_before_dispatch", "expiration_during_evaluation", "normal_path_won",
+                "cancel_before_dispatch", "early", "flex", "idle", "quota", "doze", "restricted",
+                "caller_start_disabled", "user_not_started", "retry", "prefetch", "periodic",
+                "vpn", "flag_disabled")) {
+            long[] tails = scenario.equals("delayed_callback")
+                    ? new long[]{16_000, 2_000} : new long[]{16_000};
+            for (long tail : tails) {
+                Result prior = run(1, scenario, tail);
+                require(prior.equals(run(2, scenario, tail)),
+                        scenario + " changed with the default-off configuration");
+                for (int variant = 0; variant < names.length; variant++) {
+                    Result result = run(variant, scenario, tail);
+                    System.out.printf(java.util.Locale.ROOT,
+                            "%s,%d,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%.2f%n", scenario, tail,
+                            names[variant], result.firstStartMs, result.offers, result.timeChecks,
+                            result.coldDispatches, result.delayCallbacks, result.wakeups,
+                            result.transfers, result.transfers * 131072, result.extraActiveMs,
+                            result.extraActiveMs * 0.180);
+                }
+            }
+        }
+        if (args.length == 0) return;
+        System.out.println("blocked_on,tracked_jobs,version,median_thread_cpu_ns_per_signal");
+        for (boolean flexBlocked : new boolean[]{false, true}) {
+            for (int jobs : new int[]{1, 64, 256}) {
+                int cycles = 120_000;
+                double[][] samples = new double[names.length][7];
+                for (int variant = 0; variant < names.length; variant++) {
+                    threadCpu(variant, jobs, cycles, flexBlocked);
+                }
+                for (int sample = 0; sample < 7; sample++) {
+                    for (int i = 0; i < names.length; i++) {
+                        int variant = (i + sample) % names.length;
+                        samples[variant][sample] = threadCpu(variant, jobs, cycles, flexBlocked);
+                    }
+                }
+                for (int variant = 0; variant < names.length; variant++) {
+                    java.util.Arrays.sort(samples[variant]);
+                    System.out.printf(java.util.Locale.ROOT, "%s,%d,%s,%.1f%n",
+                            flexBlocked ? "flexibility" : "minimum_latency", jobs, names[variant],
+                            samples[variant][3]);
+                }
+            }
+        }
+    }
+}
