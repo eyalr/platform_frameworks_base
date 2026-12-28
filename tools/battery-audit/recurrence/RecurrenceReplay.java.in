@@ -1,0 +1,677 @@
+import java.lang.management.ManagementFactory;
+import java.lang.management.ThreadMXBean;
+import java.util.*;
+import java.util.function.Predicate;
+
+public final class RecurrenceReplay {
+    static final int ELAPSED_REALTIME_WAKEUP = 2;
+    static final int ELAPSED_REALTIME = 3;
+    static final int FLAG_WAKE_FROM_IDLE = 2, FLAG_IDLE_UNTIL = 16;
+    static final int REMOVE_REASON_UNDEFINED = 0, REMOVE_REASON_ALARM_CANCELLED = 1;
+    static final int PRIORITY_SYSTEM = 0, PRIORITY_WAKEUP = 1, PRIORITY_NORMAL = 2;
+    static final long MIN_FUZZABLE_INTERVAL = 10_000, INTERVAL_HOUR = 3_600_000;
+    static final boolean RECORD_ALARMS_IN_HISTORY = false;
+    static final boolean TRACK = !Boolean.getBoolean("timing");
+    static final int EXACT_ALLOW_REASON_NOT_APPLICABLE = 0, REMOVAL_HISTORY_SIZE_PER_UID = 10;
+    static final long NOW = 1_000_000;
+    static final boolean localLOGV = false, DEBUG_BG_LIMIT = false;
+    static final boolean RECORD_DEVICE_IDLE_ALARMS = false;
+    static final String TAG = "AlarmManagerReplay";
+
+    static final class AlarmManager {
+        static final int FLAG_IDLE_UNTIL = 16, FLAG_WAKE_FROM_IDLE = 2, FLAG_STANDALONE = 1;
+        static final class AlarmClockInfo { }
+    }
+    final class PendingIntent {
+        final int id, uid;
+        final String pkg;
+        boolean blocked, disabled, canceled;
+        PendingIntent(int id) {
+            this.id = id;
+            uid = id + 10_000;
+            pkg = "fixture." + id;
+            operations.put(uid, this);
+        }
+
+        void send(Object context, int code, Object intent, Object callback, Object handler,
+                Object permission, Bundle bundle) throws CanceledException {
+            if (canceled) throw new CanceledException();
+            recordSend(this, -1);  // ALARM_EVENT sends with no count extra.
+        }
+
+        static final class CanceledException extends Exception { }
+    }
+    static final class Bundle { }
+    static final class WorkSource { }
+    static final class IAlarmListener {
+        IAlarmListener asBinder() { return this; }
+        void unlinkToDeath(Object recipient, int flags) { }
+    }
+    final class Alarm {
+        final int uid, creatorUid, type, flags;
+        final long earliest, latest, origWhen, repeatInterval;
+        final boolean wakeup;
+        final String sourcePackage, packageName, statsTag;
+        final IAlarmListener listener;
+        final WorkSource workSource;
+        final AlarmManager.AlarmClockInfo alarmClock;
+        final PendingIntent operation;
+        int count, priorityClass;
+
+        Alarm(int type, long when, long whenElapsed, long windowLength, long interval,
+                PendingIntent operation, IAlarmListener listener, String listenerTag, String statsTag,
+                WorkSource workSource, int flags, AlarmManager.AlarmClockInfo alarmClock,
+                int uid, String packageName, Bundle idleOptions, int exactAllowReason) {
+            this.uid = this.creatorUid = uid;
+            this.origWhen = when;
+            this.earliest = whenElapsed;
+            this.latest = whenElapsed + windowLength;
+            this.repeatInterval = interval;
+            this.flags = flags;
+            this.wakeup = type == ELAPSED_REALTIME_WAKEUP;
+            this.operation = operation;
+            this.type = type;
+            this.listener = listener;
+            this.workSource = workSource;
+            this.alarmClock = alarmClock;
+            this.sourcePackage = this.packageName = packageName;
+            this.statsTag = statsTag;
+        }
+
+        long getWhenElapsed() { return earliest; }
+        long getMaxWhenElapsed() { return latest; }
+        long getRequestedElapsed() { return earliest; }
+        boolean matches(PendingIntent other, IAlarmListener receiver) {
+            if (TRACK) matchVisits++;
+            return operation.equals(other);
+        }
+        boolean matches(String pkg) { return sourcePackage.equals(pkg); }
+    }
+
+    @FunctionalInterface
+    interface AlarmDeliveryCalculator { boolean updateAlarmDelivery(Alarm alarm); }
+
+    final class Store {
+        final ArrayList<Alarm> mAlarms = new ArrayList<>();
+        final Runnable mOnAlarmClockRemoved = null;
+        final StatLogger mStatLogger = new StatLogger();
+        interface Stats {
+            int GET_NEXT_DELIVERY_TIME = 0, GET_NEXT_WAKEUP_DELIVERY_TIME = 1;
+        }
+
+        @STORE_METHODS@
+    }
+
+    final class Injector {
+        boolean driverPresent = true, failSet;
+        final long mNativeData = 1;
+        long getElapsedRealtimeMillis() { return now; }
+        long getCurrentTimeMillis() { return now; }
+        long getRemovalElapsedRealtimeMillis() {
+            if (TRACK) removalElapsedReads++;
+            return getElapsedRealtimeMillis();
+        }
+        long getRemovalCurrentTimeMillis() {
+            if (TRACK) removalWallReads++;
+            return getCurrentTimeMillis();
+        }
+        boolean isAlarmDriverPresent() { return driverPresent; }
+        @INJECTOR_METHODS@
+    }
+
+    final Injector mInjector = new Injector();
+    final Store mAlarmStore = new Store();
+    final ArrayList<Alarm> mPendingNonWakeupAlarms = new ArrayList<>();
+    final SparseArray<ArrayList<Alarm>> mPendingBackgroundAlarms = new SparseArray<>();
+    final SparseArray<RingBuffer<RemovedAlarm>> mRemovalHistory = new SparseArray<>();
+    final Handler mHandler = new Handler();
+    final Constants mConstants = new Constants();
+    final ArrayList<IdleDispatchEntry> mAllowWhileIdleDispatches = new ArrayList<>();
+    final Object mTimeTickIntent = null, mTimeTickOptions = null, mListenerDeathRecipient = null;
+    final ActivityManager mActivityManagerInternal = new ActivityManager();
+    final DeliveryTracker mDeliveryTracker = new DeliveryTracker();
+    final IAlarmListener mTimeTickTrigger = new IAlarmListener();
+    final Object mLock = new Object();
+    BatteryStats mBatteryStatsInternal;
+    UserStore mUserWakeupStore;
+    boolean mStartUserBeforeScheduledAlarms, mNextAlarmClockMayChange, mInteractive = true;
+    Alarm mPendingIdleUntil, mNextWakeFromIdle;
+    long mNextWakeup, mNextWakeUpSetAt, mNextNonWakeup, mNextNonWakeUpSetAt;
+    boolean mNextNonWakeupForDeferredAlarms;
+    long mNextNonWakeupDeliveryTime, mLastAlarmDeliveryTime = NOW, mStartCurrentDelayTime;
+    long mNonInteractiveStartTime, mNonInteractiveTime, mTotalDelayTime, mMaxDelayTime;
+    long mNumDelayedAlarms, mLastTimeChangeRealtime, mFalseWakeups, mWtfThreshold = 100;
+
+    long mLastTrigger;
+
+    @SERVICE_METHODS@
+
+    static final class SystemClock {
+        static long elapsedRealtime() { return NOW; }
+    }
+    static final class Os {
+        static String strerror(int value) { return Integer.toString(value); }
+    }
+    static final class Slog {
+        static void w(String tag, String message, Object... error) { }
+        static void d(String tag, String message) { }
+        static void v(String tag, String message) { }
+        static void wtf(String tag, String message) { }
+        static void wtfStack(String tag, String message) { throw new AssertionError(message); }
+    }
+    static final class StatLogger {
+        long getTime() { return 0; }
+        void logDurationStat(int stat, long start) { }
+    }
+    static final class UserStore {
+        long getNextWakeupTime() { return -1; }
+    }
+    static final class SparseArray<T> extends java.util.TreeMap<Integer, T> {
+        T valueAt(int index) { return new ArrayList<>(values()).get(index); }
+        void removeAt(int index) { remove(new ArrayList<>(keySet()).get(index)); }
+    }
+    static final class RingBuffer<T> {
+        RingBuffer(Class<T> type, int size) { }
+        void append(T item) { }
+    }
+    static final class RemovedAlarm {
+        static boolean isLoggable(int reason) { return reason != REMOVE_REASON_UNDEFINED; }
+        RemovedAlarm(Alarm alarm, int reason, long rtc, long elapsed) { }
+    }
+    static final class EventLogTags {
+        static void writeDeviceIdleWakeFromIdle(int idle, String tag) { }
+    }
+    static final class IdleDispatchEntry {
+        int uid;
+        String pkg, tag, op;
+        long elapsedRealtime, argRealtime;
+    }
+    static final class BatteryStats {
+        void noteWakingAlarmBatch(long now, int[] uids) { }
+    }
+    record UserPackage(int user, String pkg) {
+        static UserPackage of(int user, String sourcePackage) {
+            return new UserPackage(user, sourcePackage);
+        }
+    }
+    static final class Process { static final int SYSTEM_UID = 1000; }
+    static final class UserHandle {
+        static final Object ALL = null;
+        static int getUserId(int uid) { return 0; }
+    }
+    static final class ArraySet<T> extends HashSet<T> {
+        ArraySet() { }
+        ArraySet(int capacity) { super(capacity); }
+    }
+    static final class SparseIntArray extends HashMap<Integer, Integer> { }
+    static final class IntArray {
+        final ArrayList<Integer> list = new ArrayList<>();
+        void add(int uid) { list.add(uid); }
+        int size() { return list.size(); }
+        int[] toArray() { return list.stream().mapToInt(Integer::intValue).toArray(); }
+    }
+    static final class Message {
+        int what;
+        static Message obtain() { return new Message(); }
+    }
+    static final class AlarmHandler {
+        static final int ALARM_EVENT = 1;
+    }
+    final class Handler {
+        long deadline;
+        void post(Runnable runnable) { runnable.run(); }
+        void removeMessages(int what) { deadline = 0; }
+        boolean sendMessageAtTime(Message msg, long when) {
+            deadline = when;
+            if (TRACK) handlerPosts++;
+            return true;
+        }
+    }
+    static final class Constants {
+        boolean DELAY_NONWAKEUP_ALARMS_WHILE_SCREEN_OFF = true;
+    }
+    static final class Context {
+        void sendBroadcastAsUser(Object intent, Object user, Object permission, Object options) { }
+    }
+
+    Context getContext() { return new Context(); }
+    void updateNextAlarmClockLocked() { }
+    void reorderAlarmsBasedOnStandbyBuckets(ArraySet<UserPackage> packages) { }
+    void logAlarmBatchDelivered(int count, int wakeUps, SparseIntArray uids,
+            SparseIntArray wakeupUids) { }
+    static void increment(SparseIntArray counts, int uid) { counts.merge(uid, 1, Integer::sum); }
+    static boolean isExemptFromAppStandby(Alarm alarm) { return true; }
+    static boolean isTimeTickAlarm(Alarm alarm) { return false; }
+    static boolean isBackgroundRestricted(Alarm alarm) { return alarm.operation.blocked; }
+    void incrementAlarmCount(int uid) { alarmCounts[uid - 10_000]++; }
+    void decrementAlarmCount(int uid, int amount) {
+        alarmCounts[uid - 10_000] -= amount;
+        check(alarmCounts[uid - 10_000] >= 0, "Alarm count underflow");
+    }
+    boolean adjustIdleUntilTime(Alarm alarm) { return false; }
+    boolean adjustDeliveryTimeBasedOnDeviceIdle(Alarm alarm) { return false; }
+    void adjustDeliveryTimeBasedOnBatterySaver(Alarm alarm) { }
+    void adjustDeliveryTimeBasedOnBucketLocked(Alarm alarm) { }
+
+    final class ActivityManager {
+        boolean isAppStartModeDisabled(int uid, String pkg) { return operations.get(uid).disabled; }
+        int getUidProcessState(int uid) { return 0; }
+        void noteAlarmStart(PendingIntent operation, WorkSource workSource, int uid, String tag) { }
+    }
+    static final class MetricsHelper {
+        static void pushAlarmScheduled(Alarm alarm, int procState) { }
+    }
+    static final class Trace {
+        static final long TRACE_TAG_POWER = 0;
+        static void traceBegin(long tag, String name) { }
+        static void traceEnd(long tag) { }
+    }
+    final class DeliveryTracker {
+        void deliverLocked(Alarm alarm, long when) {
+            if (!alarm.operation.canceled) {
+                recordSend(alarm.operation, alarm.count);
+            } else if (alarm.repeatInterval > 0) {
+                removeImpl(alarm.operation, null);
+            }
+        }
+    }
+
+    Bundle getAlarmOperationBundle(Alarm alarm) { return null; }
+    void removeImpl(PendingIntent operation, IAlarmListener listener) {
+        removeLocked(operation, listener, REMOVE_REASON_ALARM_CANCELLED);
+    }
+
+    final Map<Integer, PendingIntent> operations = new HashMap<>();
+    final int[] alarmCounts = new int[256];
+    final long[] timers = new long[4];
+    final ArrayList<Alarm> triggerList = new ArrayList<>();
+    final ArrayList<String> deliveries = new ArrayList<>();
+    long now = NOW, checksum;
+    int sends, reschedules, queries, insertions, removals, matchVisits, dueScans, dispatchCalls;
+    int wakeupSets, nonwakeupSets, disarms, failedSets, handlerPosts;
+    int removalWallReads, removalElapsedReads;
+
+    int nativeSet(long data, int type, long seconds, long nanoseconds) {
+        if (TRACK) {
+            if (type == ELAPSED_REALTIME_WAKEUP) wakeupSets++;
+            else nonwakeupSets++;
+        }
+        if (mInjector.failSet) {
+            mInjector.failSet = false;
+            if (TRACK) failedSets++;
+            return 5;
+        }
+        timers[type] = seconds * 1000 + nanoseconds / 1_000_000;
+        return 0;
+    }
+    int nativeDisarm(long data, int type) {
+        if (TRACK) disarms++;
+        timers[type] = 0;
+        return 0;
+    }
+
+    void recordSend(PendingIntent op, int count) {
+        if (TRACK) deliveries.add(op.id + "@" + (now - NOW) + ":" + count);
+        sends++;
+        checksum += op.id + now + count;
+    }
+    void add(PendingIntent op, long offset, long window, long interval, boolean wakeup) {
+        int type = wakeup ? ELAPSED_REALTIME_WAKEUP : ELAPSED_REALTIME;
+        @ADD_ALARM@
+    }
+
+    boolean advance(long offset) {
+        now = NOW + offset;
+        if (!mInjector.driverPresent) {
+            if (mHandler.deadline == 0 || mHandler.deadline > now) return false;
+            mHandler.deadline = 0;
+            evaluateHandlerAlarm();
+            return true;
+        }
+        boolean expired = false;
+        for (int type = ELAPSED_REALTIME_WAKEUP; type <= ELAPSED_REALTIME; type++) {
+            if (timers[type] != 0 && timers[type] <= now) {
+                timers[type] = 0;
+                expired = true;
+            }
+        }
+        if (expired) {
+            triggerList.clear();
+            evaluateKernelAlarm(triggerList, now);
+        }
+        return expired;
+    }
+
+    static void check(boolean condition, String message) {
+        if (!condition) throw new AssertionError(message);
+    }
+
+    void due(long offset) {
+        check(advance(offset), "No event at " + offset);
+    }
+    void deferred(int count) {
+        check(mPendingNonWakeupAlarms.size() == count, "Expected " + count + " deferred at " + now);
+    }
+    void expectNext(PendingIntent operation, long requested, long latest) {
+        for (Alarm alarm : mAlarmStore.mAlarms) {
+            if (alarm.operation == operation && alarm.earliest == NOW + requested
+                    && alarm.latest == NOW + latest) return;
+        }
+        throw new AssertionError("Missing next occurrence for " + operation.id + " at " + requested);
+    }
+    void report(String version, String scenario, String... expected) {
+        check(deliveries.equals(List.of(expected)), scenario + " expected " + List.of(expected)
+                + ", got " + deliveries);
+        System.out.printf("%s,%s,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%s%n",
+                version, scenario, reschedules, queries, insertions, removals, matchVisits,
+                removalWallReads, removalElapsedReads, dueScans, wakeupSets, nonwakeupSets,
+                disarms, failedSets, handlerPosts, dispatchCalls, sends, String.join(";", deliveries));
+    }
+
+    static void checkDeferred(String version) {
+        RecurrenceReplay r = new RecurrenceReplay();
+        PendingIntent repeat = r.new PendingIntent(1);
+        r.interactiveStateChangedLocked(false);
+        r.add(repeat, 1_000, 1_000, 60_000, false);
+        r.due(2_000);
+        r.deferred(1);
+        r.expectNext(repeat, 61_000, 106_000);
+        r.due(106_000);
+        r.deferred(1);
+        check(r.mPendingNonWakeupAlarms.get(0).earliest == NOW + 61_000,
+                "Rearm must preserve existing replacement semantics for the same PendingIntent");
+        r.expectNext(repeat, 121_000, 166_000);
+        r.advance(107_000);
+        r.interactiveStateChangedLocked(true);
+        r.due(166_000);
+        r.report(version, "repeat-screen-on", "1@107000:1", "1@166000:1");
+
+        r = new RecurrenceReplay();
+        repeat = r.new PendingIntent(1);
+        PendingIntent wakeup = r.new PendingIntent(2);
+        r.interactiveStateChangedLocked(false);
+        r.add(repeat, 1_000, 1_000, 60_000, false);
+        r.add(wakeup, 106_000, 0, 0, true);
+        r.due(2_000);
+        r.deferred(1);
+        r.due(106_000);
+        r.deferred(0);
+        r.expectNext(repeat, 121_000, 166_000);
+        r.report(version, "repeat-and-wakeup-flush", "2@106000:1", "1@106000:1");
+
+        r = new RecurrenceReplay();
+        repeat = r.new PendingIntent(1);
+        PendingIntent independent = r.new PendingIntent(2);
+        r.interactiveStateChangedLocked(false);
+        r.add(repeat, 1_000, 1_000, 60_000, false);
+        r.add(independent, 5_000, 0, 0, false);
+        r.due(2_000);
+        r.due(5_000);
+        r.deferred(2);
+        r.due(106_000);
+        r.deferred(2);
+        r.advance(107_000);
+        r.interactiveStateChangedLocked(true);
+        r.report(version, "repeat-and-unrelated-deferred", "2@107000:1", "1@107000:1");
+    }
+
+    static void checkCancellation(String version, boolean replace) {
+        RecurrenceReplay r = new RecurrenceReplay();
+        PendingIntent repeat = r.new PendingIntent(1);
+        r.interactiveStateChangedLocked(false);
+        r.add(repeat, 1_000, 1_000, 60_000, false);
+        r.due(2_000);
+        r.due(106_000);
+        if (replace) r.add(repeat, 180_000, 0, 0, false);
+        else r.removeLocked(repeat, null, REMOVE_REASON_ALARM_CANCELLED);
+        r.deferred(0);
+        r.interactiveStateChangedLocked(true);
+        r.advance(166_000);
+        if (replace) {
+            r.due(180_000);
+            r.report(version, "replace-repeat", "1@180000:1");
+        } else {
+            r.report(version, "cancel-repeat");
+        }
+        check(r.alarmCounts[1] == 0, "Cancel/replace left extra alarm count");
+    }
+
+    static void checkBackground(String version, boolean wakeup) {
+        RecurrenceReplay r = new RecurrenceReplay();
+        PendingIntent repeat = r.new PendingIntent(1);
+        r.interactiveStateChangedLocked(false);
+        repeat.blocked = true;
+        r.add(repeat, 1_000, 1_000, 60_000, wakeup);
+        r.due(2_000);
+        r.deferred(0);
+        check(r.mPendingBackgroundAlarms.size() == 1, "Repeat never reached blocked queue");
+        r.advance(75_000);
+        repeat.blocked = false;
+        r.sendPendingBackgroundAlarmsLocked(repeat.uid, repeat.pkg);
+        r.expectNext(repeat, 121_000, 166_000);
+        if (!wakeup) {
+            r.deferred(1);
+            r.advance(76_000);
+            r.interactiveStateChangedLocked(true);
+        }
+        r.interactiveStateChangedLocked(true);
+        r.due(166_000);
+        r.report(version, wakeup ? "blocked-repeat-wakeup" : "blocked-repeat-deferred",
+                wakeup ? "1@75000:2" : "1@76000:2", "1@166000:1");
+    }
+
+    static void checkDeferredThenBlocked(String version) {
+        RecurrenceReplay r = new RecurrenceReplay();
+        PendingIntent repeat = r.new PendingIntent(1);
+        r.interactiveStateChangedLocked(false);
+        r.add(repeat, 1_000, 1_000, 60_000, false);
+        r.due(2_000);
+        r.deferred(1);
+        repeat.blocked = true;
+        r.due(106_000);
+        r.deferred(1);
+        check(r.mPendingBackgroundAlarms.size() == 1, "Later occurrence was not blocked");
+        repeat.blocked = false;
+        r.advance(107_000);
+        r.sendPendingBackgroundAlarmsLocked(repeat.uid, repeat.pkg);
+        r.deferred(1);
+        check(r.mPendingNonWakeupAlarms.get(0).earliest == NOW + 61_000,
+                "Blocked release did not replace the earlier deferred occurrence");
+        r.expectNext(repeat, 121_000, 166_000);
+        r.advance(108_000);
+        r.interactiveStateChangedLocked(true);
+        r.due(166_000);
+        r.report(version, "deferred-before-blocked-release", "1@108000:1", "1@166000:1");
+    }
+
+    static void checkFailures(String version) {
+        RecurrenceReplay r = new RecurrenceReplay();
+        PendingIntent repeat = r.new PendingIntent(1);
+        r.interactiveStateChangedLocked(false);
+        r.add(repeat, 1_000, 1_000, 60_000, false);
+        r.due(2_000);
+        r.mInjector.failSet = true;
+        r.due(106_000);
+        r.deferred(1);
+        r.expectNext(repeat, 121_000, 166_000);
+        check(r.failedSets == 1, "Failed programming was not exercised");
+        check(r.timers[ELAPSED_REALTIME] == NOW + 166_000, "Missing immediate timer retry");
+        r.advance(107_000);
+        r.interactiveStateChangedLocked(true);
+        r.due(166_000);
+        r.report(version, "failed-next-set-and-retry", "1@107000:1", "1@166000:1");
+
+        r = new RecurrenceReplay();
+        repeat = r.new PendingIntent(1);
+        r.add(repeat, 1_000, 1_000, 60_000, false);
+        repeat.disabled = true;
+        r.due(2_000);
+        check(r.mAlarmStore.size() == 0, "Disabled start mode rearmed its repeat");
+        r.report(version, "disabled-repeat-rearm", "1@2000:1");
+    }
+
+    static void checkBursts(String version, int count, boolean wakeup, boolean fallback) {
+        RecurrenceReplay r = new RecurrenceReplay();
+        r.mInjector.driverPresent = !fallback;
+        for (int i = 1; i <= count; i++) {
+            r.add(r.new PendingIntent(i), 1_000, 1_000, 60_000, wakeup);
+        }
+        r.due(125_000);
+        check(r.mAlarmStore.size() == count, "Burst lost recurrences");
+        r.due(226_000);
+        check(r.mAlarmStore.size() == count, "Second burst lost recurrences");
+        // Equal-priority alarms with equal requested times are tied. Compare recipient sets.
+        String[] expected = new String[count * 2];
+        for (int i = 1; i <= count; i++) {
+            expected[2 * (i - 1)] = i + "@125000:" + (fallback ? -1 : 3);
+            expected[2 * (i - 1) + 1] = i + "@226000:" + (fallback ? -1 : 1);
+        }
+        Arrays.sort(expected);
+        Collections.sort(r.deliveries);
+        r.report(version, "burst-" + count + (wakeup ? "-wakeup" : fallback ? "-fallback" : ""),
+                expected);
+    }
+
+    static void checkTimerBoundaries(String version) {
+        RecurrenceReplay r = new RecurrenceReplay();
+        PendingIntent wake = r.new PendingIntent(1);
+        PendingIntent ordinary = r.new PendingIntent(2);
+        r.add(wake, 1_000, 1_000, 60_000, true);
+        r.add(ordinary, 2_000, 0, 90_000, false);
+        r.due(2_000);
+        check(r.timers[ELAPSED_REALTIME_WAKEUP] == NOW + 106_000, "Lost wakeup repeat");
+        check(r.timers[ELAPSED_REALTIME] == NOW + 159_500, "Lost intermediate ordinary timer");
+        r.report(version, "ordinary-before-wakeup-repeat", "1@2000:1", "2@2000:1");
+
+        r = new RecurrenceReplay();
+        r.interactiveStateChangedLocked(false);
+        PendingIntent deferred = r.new PendingIntent(1);
+        r.add(deferred, 1_000, 0, 90_000, false);
+        r.add(r.new PendingIntent(2), 120_000, 38_500, 60_000, false);
+        r.add(r.new PendingIntent(3), 175_000, 0, 0, true);
+        r.due(1_000);
+        r.deferred(1);
+        r.due(158_500);
+        r.deferred(0);
+        check(r.timers[ELAPSED_REALTIME] == NOW + 181_000, "Lost earlier deferred timer");
+        r.report(version, "last-deferred-before-wakeup", "1@158500:1", "2@158500:1");
+    }
+
+    static void checkStaggered(String version) {
+        RecurrenceReplay r = new RecurrenceReplay();
+        PendingIntent first = r.new PendingIntent(1);
+        PendingIntent second = r.new PendingIntent(2);
+        PendingIntent third = r.new PendingIntent(3);
+        r.interactiveStateChangedLocked(false);
+        r.add(first, 1_000, 1_000, 60_000, false);
+        r.add(second, 1_100, 900, 90_000, false);
+        r.add(third, 1_200, 800, 120_000, false);
+        r.due(2_000);
+        r.deferred(3);
+        r.expectNext(first, 61_000, 106_000);
+        r.expectNext(second, 91_100, 158_600);
+        r.expectNext(third, 121_200, 211_200);
+        check(!r.advance(105_999), "Staggered burst received an early timer");
+        r.due(106_000);
+        // Both eligible non-wakeup alarms are due within their inexact windows.
+        r.deferred(3);
+        check(r.mPendingNonWakeupAlarms.get(0).operation == third,
+                "Repeat replacement dropped an unrelated operation");
+        r.advance(107_000);
+        r.interactiveStateChangedLocked(true);
+        r.report(version, "staggered-screen-off", "3@107000:1", "1@107000:1", "2@107000:1");
+    }
+
+    static void checkOneShot(String version) {
+        RecurrenceReplay r = new RecurrenceReplay();
+        r.interactiveStateChangedLocked(false);
+        r.add(r.new PendingIntent(1), 1_000, 0, 0, false);
+        r.due(1_000);
+        r.deferred(1);
+        r.due(181_001);
+        r.deferred(0);
+        r.report(version, "one-shot-deferred-timer", "1@181001:1");
+    }
+
+    static volatile long sink;
+    static final int EVENTS = 128, ROUNDS = 64;
+
+    static long timedRound(int repeatCount, int fillerCount, boolean deferred, ThreadMXBean clock) {
+        RecurrenceReplay r = new RecurrenceReplay();
+        for (int i = 1; i <= fillerCount; i++) {
+            r.add(r.new PendingIntent(EVENTS + i), 20_000_000 + i, 0, 0, false);
+        }
+        if (repeatCount == 0) {
+            for (int i = 1; i <= EVENTS; i++) {
+                r.add(r.new PendingIntent(i), 2_000 + 60_000L * (i - 1), 0, 0, false);
+            }
+        } else {
+            for (int i = 1; i <= repeatCount; i++) {
+                r.add(r.new PendingIntent(i), 1_000, 1_000, 60_000, false);
+            }
+        }
+
+        if (deferred) r.interactiveStateChangedLocked(false);
+        long start = clock.getCurrentThreadCpuTime();
+        for (int i = 0; i < EVENTS; i++) {
+            long offset = 60_000L * i + (repeatCount == 0 || i == 0 ? 2_000 : 46_000);
+            r.due(offset);
+            if (deferred && (i & 1) != 0) {
+                // The second due event replaces its earlier deferred occurrence.
+                r.advance(offset + 1);
+                r.interactiveStateChangedLocked(true);
+                r.interactiveStateChangedLocked(false);
+            }
+        }
+        long duration = clock.getCurrentThreadCpuTime() - start;
+        int expected = EVENTS * Math.max(1, repeatCount) / (deferred ? 2 : 1);
+        check(r.sends == expected && r.mPendingNonWakeupAlarms.isEmpty(),
+                "Timing run changed deliveries");
+        sink = r.checksum;
+        return duration;
+    }
+
+    static void bench(String version, String sample) {
+        ThreadMXBean clock = ManagementFactory.getThreadMXBean();
+        check(clock.isCurrentThreadCpuTimeSupported(), "Host has no thread CPU clock");
+        if (!clock.isThreadCpuTimeEnabled()) clock.setThreadCpuTimeEnabled(true);
+        String[] names = {"one-shot", "repeat-1", "repeat-16", "repeat-16-plus-48-pending",
+                "deferred-1", "deferred-16", "deferred-16-plus-48-pending"};
+        int[] repeatCounts = {0, 1, 16, 16, 1, 16, 16};
+        int[] fillerCounts = {0, 0, 0, 48, 0, 0, 48};
+        for (int i = 0; i < names.length; i++) {
+            boolean deferred = names[i].startsWith("deferred-");
+            for (int j = 0; j < ROUNDS * 2; j++) {
+                timedRound(repeatCounts[i], fillerCounts[i], deferred, clock);
+            }
+            long duration = 0;
+            for (int j = 0; j < ROUNDS; j++) {
+                duration += timedRound(repeatCounts[i], fillerCounts[i], deferred, clock);
+            }
+            System.out.printf("%s,%s,%s,%d,%d%n", version, names[i], sample, EVENTS * ROUNDS,
+                    duration);
+        }
+    }
+
+    public static void main(String[] args) {
+        String version = args[0];
+        if (args.length > 1) {
+            bench(version, args[1]);
+            return;
+        }
+        checkDeferred(version);
+        checkCancellation(version, false);
+        checkCancellation(version, true);
+        checkBackground(version, false);
+        checkBackground(version, true);
+        checkDeferredThenBlocked(version);
+        checkFailures(version);
+        checkBursts(version, 1, false, false);
+        checkBursts(version, 16, false, false);
+        checkBursts(version, 16, true, false);
+        checkBursts(version, 16, false, true);
+        checkOneShot(version);
+        checkStaggered(version);
+        checkTimerBoundaries(version);
+    }
+}
