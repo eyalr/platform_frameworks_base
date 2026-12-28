@@ -1,0 +1,117 @@
+7772cd4ae5883a288cd89bc59f76c286dfd719ecb852eeeaa82e6dee236f786f  Upstream src/android/net/dhcp6/Dhcp6AddrRegTracker.java
+7772cd4ae5883a288cd89bc59f76c286dfd719ecb852eeeaa82e6dee236f786f  Previous src/android/net/dhcp6/Dhcp6AddrRegTracker.java
+baa192d1114d09d18165c1c9825c89999522fd8cb3b0f0d790809f5bad0fcd94  Timeout src/android/net/dhcp6/Dhcp6AddrRegTracker.java
+4e8b4d25dd04d23ddf3368da8e947520a6f262ed6c6b70d8a47b7e0280e6146e  Candidate src/android/net/dhcp6/Dhcp6AddrRegTracker.java
+PASS, 512 seeds x 2 warm/cold no-reply traces identical
+upstream: PASS, support cleanup wakes during quiet suspend=1
+upstream: ACK RTT=10 ms, TX gap=2500 ms, radio tail=600 ms
+upstream: ACK RTT=50 ms, TX gap=2500 ms, radio tail=600 ms
+upstream: ACK RTT=51 ms, TX gap=2500 ms, radio tail=600 ms
+upstream: ACK RTT=300 ms, TX gap=2500 ms, radio tail=600 ms
+upstream: gap=1200 ms, loss=NONE, second alarm delay=0 ms, mean alarms=2.000, packets=2.000, radio windows=2.000, radio tail=600.0 ms, completion min/mean/max=1200/1200.0/1200 ms, after original deadline=0/512
+upstream: gap=1200 ms, loss=ONE_REPLY_PER_BURST, second alarm delay=0 ms, mean alarms=2.000, packets=2.000, radio windows=2.000, radio tail=600.0 ms, completion min/mean/max=1200/1200.0/1200 ms, after original deadline=0/512
+upstream: gap=1200 ms, loss=FIRST_BURST, second alarm delay=0 ms, mean alarms=3.000, packets=3.000, radio windows=2.164, radio tail=795.7 ms, completion min/mean/max=1200/1200.0/1200 ms, after original deadline=0/512
+upstream: gap=1200 ms, loss=FIRST_TWO_BURSTS, second alarm delay=0 ms, mean alarms=4.000, packets=4.000, radio windows=3.164, radio tail=1095.7 ms, completion min/mean/max=2587/3003.0/3445 ms, after original deadline=512/512
+upstream: gap=1200 ms, loss=FIRST_1150_MS, second alarm delay=0 ms, mean alarms=4.000, packets=4.000, radio windows=3.164, radio tail=1095.7 ms, completion min/mean/max=2587/3003.0/3445 ms, after original deadline=512/512
+upstream: gap=1200 ms, loss=OUTAGE_AFTER_FIRST_ACK, second alarm delay=0 ms, mean alarms=2.000, packets=2.000, radio windows=2.000, radio tail=600.0 ms, completion min/mean/max=1200/1200.0/1200 ms, after original deadline=0/512
+upstream: gap=1200 ms, loss=ONE_REPLY_PER_BURST, second alarm delay=500 ms, mean alarms=2.000, packets=2.000, radio windows=2.000, radio tail=600.0 ms, completion min/mean/max=1700/1700.0/1700 ms, after original deadline=512/512
+upstream: gap=2000 ms, loss=NONE, second alarm delay=0 ms, mean alarms=2.000, packets=2.000, radio windows=2.000, radio tail=600.0 ms, completion min/mean/max=2000/2000.0/2000 ms, after original deadline=0/512
+upstream: gap=2000 ms, loss=ONE_REPLY_PER_BURST, second alarm delay=0 ms, mean alarms=2.000, packets=2.000, radio windows=2.000, radio tail=600.0 ms, completion min/mean/max=2000/2000.0/2000 ms, after original deadline=0/512
+upstream: gap=2000 ms, loss=FIRST_BURST, second alarm delay=0 ms, mean alarms=3.000, packets=3.000, radio windows=3.000, radio tail=900.0 ms, completion min/mean/max=2000/2000.0/2000 ms, after original deadline=0/512
+upstream: gap=2000 ms, loss=FIRST_TWO_BURSTS, second alarm delay=0 ms, mean alarms=4.000, packets=4.000, radio windows=4.000, radio tail=1200.0 ms, completion min/mean/max=2587/3003.0/3445 ms, after original deadline=512/512
+upstream: gap=2000 ms, loss=FIRST_1150_MS, second alarm delay=0 ms, mean alarms=4.000, packets=4.000, radio windows=4.000, radio tail=1200.0 ms, completion min/mean/max=2587/3003.0/3445 ms, after original deadline=512/512
+upstream: gap=2000 ms, loss=OUTAGE_AFTER_FIRST_ACK, second alarm delay=0 ms, mean alarms=2.000, packets=2.000, radio windows=2.000, radio tail=600.0 ms, completion min/mean/max=2000/2000.0/2000 ms, after original deadline=0/512
+upstream: gap=2000 ms, loss=ONE_REPLY_PER_BURST, second alarm delay=500 ms, mean alarms=2.000, packets=2.000, radio windows=2.000, radio tail=600.0 ms, completion min/mean/max=2500/2500.0/2500 ms, after original deadline=512/512
+upstream: gap=3000 ms, loss=NONE, second alarm delay=0 ms, mean alarms=2.000, packets=2.000, radio windows=2.000, radio tail=600.0 ms, completion min/mean/max=3000/3000.0/3000 ms, after original deadline=0/512
+upstream: gap=3000 ms, loss=ONE_REPLY_PER_BURST, second alarm delay=0 ms, mean alarms=2.000, packets=2.000, radio windows=2.000, radio tail=600.0 ms, completion min/mean/max=3000/3000.0/3000 ms, after original deadline=0/512
+upstream: gap=3000 ms, loss=FIRST_BURST, second alarm delay=0 ms, mean alarms=3.000, packets=3.000, radio windows=3.000, radio tail=900.0 ms, completion min/mean/max=3000/3000.0/3000 ms, after original deadline=0/512
+upstream: gap=3000 ms, loss=FIRST_TWO_BURSTS, second alarm delay=0 ms, mean alarms=3.998, packets=4.000, radio windows=3.121, radio tail=1055.8 ms, completion min/mean/max=3000/3082.5/3445 ms, after original deadline=256/512
+upstream: gap=3000 ms, loss=FIRST_1150_MS, second alarm delay=0 ms, mean alarms=3.998, packets=4.000, radio windows=3.121, radio tail=1055.8 ms, completion min/mean/max=3000/3082.5/3445 ms, after original deadline=256/512
+upstream: gap=3000 ms, loss=OUTAGE_AFTER_FIRST_ACK, second alarm delay=0 ms, mean alarms=2.000, packets=2.000, radio windows=2.000, radio tail=600.0 ms, completion min/mean/max=3000/3000.0/3000 ms, after original deadline=0/512
+upstream: gap=3000 ms, loss=ONE_REPLY_PER_BURST, second alarm delay=500 ms, mean alarms=2.000, packets=2.000, radio windows=2.000, radio tail=600.0 ms, completion min/mean/max=3500/3500.0/3500 ms, after original deadline=512/512
+upstream: gap=2000 ms, loss=ONE_REPLY_PER_BURST, second alarm delay=1000 ms, mean alarms=2.000, packets=2.000, radio windows=2.000, radio tail=600.0 ms, completion min/mean/max=3000/3000.0/3000 ms, after original deadline=512/512
+upstream: PASS, companion packets before disconnect=0
+previous: PASS, support cleanup wakes during quiet suspend=1
+previous: ACK RTT=10 ms, TX gap=2500 ms, radio tail=600 ms
+previous: ACK RTT=50 ms, TX gap=2500 ms, radio tail=600 ms
+previous: ACK RTT=51 ms, TX gap=2500 ms, radio tail=600 ms
+previous: ACK RTT=300 ms, TX gap=2500 ms, radio tail=600 ms
+previous: gap=1200 ms, loss=NONE, second alarm delay=0 ms, mean alarms=2.000, packets=2.000, radio windows=2.000, radio tail=600.0 ms, completion min/mean/max=1200/1200.0/1200 ms, after original deadline=0/512
+previous: gap=1200 ms, loss=ONE_REPLY_PER_BURST, second alarm delay=0 ms, mean alarms=2.000, packets=2.000, radio windows=2.000, radio tail=600.0 ms, completion min/mean/max=1200/1200.0/1200 ms, after original deadline=0/512
+previous: gap=1200 ms, loss=FIRST_BURST, second alarm delay=0 ms, mean alarms=3.000, packets=3.000, radio windows=2.164, radio tail=795.7 ms, completion min/mean/max=1200/1200.0/1200 ms, after original deadline=0/512
+previous: gap=1200 ms, loss=FIRST_TWO_BURSTS, second alarm delay=0 ms, mean alarms=4.000, packets=4.000, radio windows=3.164, radio tail=1095.7 ms, completion min/mean/max=2587/3003.0/3445 ms, after original deadline=512/512
+previous: gap=1200 ms, loss=FIRST_1150_MS, second alarm delay=0 ms, mean alarms=4.000, packets=4.000, radio windows=3.164, radio tail=1095.7 ms, completion min/mean/max=2587/3003.0/3445 ms, after original deadline=512/512
+previous: gap=1200 ms, loss=OUTAGE_AFTER_FIRST_ACK, second alarm delay=0 ms, mean alarms=2.000, packets=2.000, radio windows=2.000, radio tail=600.0 ms, completion min/mean/max=1200/1200.0/1200 ms, after original deadline=0/512
+previous: gap=1200 ms, loss=ONE_REPLY_PER_BURST, second alarm delay=500 ms, mean alarms=2.000, packets=2.000, radio windows=2.000, radio tail=600.0 ms, completion min/mean/max=1700/1700.0/1700 ms, after original deadline=512/512
+previous: gap=2000 ms, loss=NONE, second alarm delay=0 ms, mean alarms=2.000, packets=2.000, radio windows=2.000, radio tail=600.0 ms, completion min/mean/max=2000/2000.0/2000 ms, after original deadline=0/512
+previous: gap=2000 ms, loss=ONE_REPLY_PER_BURST, second alarm delay=0 ms, mean alarms=2.000, packets=2.000, radio windows=2.000, radio tail=600.0 ms, completion min/mean/max=2000/2000.0/2000 ms, after original deadline=0/512
+previous: gap=2000 ms, loss=FIRST_BURST, second alarm delay=0 ms, mean alarms=3.000, packets=3.000, radio windows=3.000, radio tail=900.0 ms, completion min/mean/max=2000/2000.0/2000 ms, after original deadline=0/512
+previous: gap=2000 ms, loss=FIRST_TWO_BURSTS, second alarm delay=0 ms, mean alarms=4.000, packets=4.000, radio windows=4.000, radio tail=1200.0 ms, completion min/mean/max=2587/3003.0/3445 ms, after original deadline=512/512
+previous: gap=2000 ms, loss=FIRST_1150_MS, second alarm delay=0 ms, mean alarms=4.000, packets=4.000, radio windows=4.000, radio tail=1200.0 ms, completion min/mean/max=2587/3003.0/3445 ms, after original deadline=512/512
+previous: gap=2000 ms, loss=OUTAGE_AFTER_FIRST_ACK, second alarm delay=0 ms, mean alarms=2.000, packets=2.000, radio windows=2.000, radio tail=600.0 ms, completion min/mean/max=2000/2000.0/2000 ms, after original deadline=0/512
+previous: gap=2000 ms, loss=ONE_REPLY_PER_BURST, second alarm delay=500 ms, mean alarms=2.000, packets=2.000, radio windows=2.000, radio tail=600.0 ms, completion min/mean/max=2500/2500.0/2500 ms, after original deadline=512/512
+previous: gap=3000 ms, loss=NONE, second alarm delay=0 ms, mean alarms=2.000, packets=2.000, radio windows=2.000, radio tail=600.0 ms, completion min/mean/max=3000/3000.0/3000 ms, after original deadline=0/512
+previous: gap=3000 ms, loss=ONE_REPLY_PER_BURST, second alarm delay=0 ms, mean alarms=2.000, packets=2.000, radio windows=2.000, radio tail=600.0 ms, completion min/mean/max=3000/3000.0/3000 ms, after original deadline=0/512
+previous: gap=3000 ms, loss=FIRST_BURST, second alarm delay=0 ms, mean alarms=3.000, packets=3.000, radio windows=3.000, radio tail=900.0 ms, completion min/mean/max=3000/3000.0/3000 ms, after original deadline=0/512
+previous: gap=3000 ms, loss=FIRST_TWO_BURSTS, second alarm delay=0 ms, mean alarms=3.998, packets=4.000, radio windows=3.121, radio tail=1055.8 ms, completion min/mean/max=3000/3082.5/3445 ms, after original deadline=256/512
+previous: gap=3000 ms, loss=FIRST_1150_MS, second alarm delay=0 ms, mean alarms=3.998, packets=4.000, radio windows=3.121, radio tail=1055.8 ms, completion min/mean/max=3000/3082.5/3445 ms, after original deadline=256/512
+previous: gap=3000 ms, loss=OUTAGE_AFTER_FIRST_ACK, second alarm delay=0 ms, mean alarms=2.000, packets=2.000, radio windows=2.000, radio tail=600.0 ms, completion min/mean/max=3000/3000.0/3000 ms, after original deadline=0/512
+previous: gap=3000 ms, loss=ONE_REPLY_PER_BURST, second alarm delay=500 ms, mean alarms=2.000, packets=2.000, radio windows=2.000, radio tail=600.0 ms, completion min/mean/max=3500/3500.0/3500 ms, after original deadline=512/512
+previous: gap=2000 ms, loss=ONE_REPLY_PER_BURST, second alarm delay=1000 ms, mean alarms=2.000, packets=2.000, radio windows=2.000, radio tail=600.0 ms, completion min/mean/max=3000/3000.0/3000 ms, after original deadline=512/512
+previous: PASS, companion packets before disconnect=0
+timeout-only: PASS, support cleanup wakes during quiet suspend=0
+timeout-only: ACK RTT=10 ms, TX gap=2500 ms, radio tail=600 ms
+timeout-only: ACK RTT=50 ms, TX gap=2500 ms, radio tail=600 ms
+timeout-only: ACK RTT=51 ms, TX gap=2500 ms, radio tail=600 ms
+timeout-only: ACK RTT=300 ms, TX gap=2500 ms, radio tail=600 ms
+timeout-only: gap=1200 ms, loss=NONE, second alarm delay=0 ms, mean alarms=2.000, packets=2.000, radio windows=2.000, radio tail=600.0 ms, completion min/mean/max=1200/1200.0/1200 ms, after original deadline=0/512
+timeout-only: gap=1200 ms, loss=ONE_REPLY_PER_BURST, second alarm delay=0 ms, mean alarms=2.000, packets=2.000, radio windows=2.000, radio tail=600.0 ms, completion min/mean/max=1200/1200.0/1200 ms, after original deadline=0/512
+timeout-only: gap=1200 ms, loss=FIRST_BURST, second alarm delay=0 ms, mean alarms=3.000, packets=3.000, radio windows=2.164, radio tail=795.7 ms, completion min/mean/max=1200/1200.0/1200 ms, after original deadline=0/512
+timeout-only: gap=1200 ms, loss=FIRST_TWO_BURSTS, second alarm delay=0 ms, mean alarms=4.000, packets=4.000, radio windows=3.164, radio tail=1095.7 ms, completion min/mean/max=2587/3003.0/3445 ms, after original deadline=512/512
+timeout-only: gap=1200 ms, loss=FIRST_1150_MS, second alarm delay=0 ms, mean alarms=4.000, packets=4.000, radio windows=3.164, radio tail=1095.7 ms, completion min/mean/max=2587/3003.0/3445 ms, after original deadline=512/512
+timeout-only: gap=1200 ms, loss=OUTAGE_AFTER_FIRST_ACK, second alarm delay=0 ms, mean alarms=2.000, packets=2.000, radio windows=2.000, radio tail=600.0 ms, completion min/mean/max=1200/1200.0/1200 ms, after original deadline=0/512
+timeout-only: gap=1200 ms, loss=ONE_REPLY_PER_BURST, second alarm delay=500 ms, mean alarms=2.000, packets=2.000, radio windows=2.000, radio tail=600.0 ms, completion min/mean/max=1700/1700.0/1700 ms, after original deadline=512/512
+timeout-only: gap=2000 ms, loss=NONE, second alarm delay=0 ms, mean alarms=2.000, packets=2.000, radio windows=2.000, radio tail=600.0 ms, completion min/mean/max=2000/2000.0/2000 ms, after original deadline=0/512
+timeout-only: gap=2000 ms, loss=ONE_REPLY_PER_BURST, second alarm delay=0 ms, mean alarms=2.000, packets=2.000, radio windows=2.000, radio tail=600.0 ms, completion min/mean/max=2000/2000.0/2000 ms, after original deadline=0/512
+timeout-only: gap=2000 ms, loss=FIRST_BURST, second alarm delay=0 ms, mean alarms=3.000, packets=3.000, radio windows=3.000, radio tail=900.0 ms, completion min/mean/max=2000/2000.0/2000 ms, after original deadline=0/512
+timeout-only: gap=2000 ms, loss=FIRST_TWO_BURSTS, second alarm delay=0 ms, mean alarms=4.000, packets=4.000, radio windows=4.000, radio tail=1200.0 ms, completion min/mean/max=2587/3003.0/3445 ms, after original deadline=512/512
+timeout-only: gap=2000 ms, loss=FIRST_1150_MS, second alarm delay=0 ms, mean alarms=4.000, packets=4.000, radio windows=4.000, radio tail=1200.0 ms, completion min/mean/max=2587/3003.0/3445 ms, after original deadline=512/512
+timeout-only: gap=2000 ms, loss=OUTAGE_AFTER_FIRST_ACK, second alarm delay=0 ms, mean alarms=2.000, packets=2.000, radio windows=2.000, radio tail=600.0 ms, completion min/mean/max=2000/2000.0/2000 ms, after original deadline=0/512
+timeout-only: gap=2000 ms, loss=ONE_REPLY_PER_BURST, second alarm delay=500 ms, mean alarms=2.000, packets=2.000, radio windows=2.000, radio tail=600.0 ms, completion min/mean/max=2500/2500.0/2500 ms, after original deadline=512/512
+timeout-only: gap=3000 ms, loss=NONE, second alarm delay=0 ms, mean alarms=2.000, packets=2.000, radio windows=2.000, radio tail=600.0 ms, completion min/mean/max=3000/3000.0/3000 ms, after original deadline=0/512
+timeout-only: gap=3000 ms, loss=ONE_REPLY_PER_BURST, second alarm delay=0 ms, mean alarms=2.000, packets=2.000, radio windows=2.000, radio tail=600.0 ms, completion min/mean/max=3000/3000.0/3000 ms, after original deadline=0/512
+timeout-only: gap=3000 ms, loss=FIRST_BURST, second alarm delay=0 ms, mean alarms=3.000, packets=3.000, radio windows=3.000, radio tail=900.0 ms, completion min/mean/max=3000/3000.0/3000 ms, after original deadline=0/512
+timeout-only: gap=3000 ms, loss=FIRST_TWO_BURSTS, second alarm delay=0 ms, mean alarms=3.998, packets=4.000, radio windows=3.121, radio tail=1055.8 ms, completion min/mean/max=3000/3082.5/3445 ms, after original deadline=256/512
+timeout-only: gap=3000 ms, loss=FIRST_1150_MS, second alarm delay=0 ms, mean alarms=3.998, packets=4.000, radio windows=3.121, radio tail=1055.8 ms, completion min/mean/max=3000/3082.5/3445 ms, after original deadline=256/512
+timeout-only: gap=3000 ms, loss=OUTAGE_AFTER_FIRST_ACK, second alarm delay=0 ms, mean alarms=2.000, packets=2.000, radio windows=2.000, radio tail=600.0 ms, completion min/mean/max=3000/3000.0/3000 ms, after original deadline=0/512
+timeout-only: gap=3000 ms, loss=ONE_REPLY_PER_BURST, second alarm delay=500 ms, mean alarms=2.000, packets=2.000, radio windows=2.000, radio tail=600.0 ms, completion min/mean/max=3500/3500.0/3500 ms, after original deadline=512/512
+timeout-only: gap=2000 ms, loss=ONE_REPLY_PER_BURST, second alarm delay=1000 ms, mean alarms=2.000, packets=2.000, radio windows=2.000, radio tail=600.0 ms, completion min/mean/max=3000/3000.0/3000 ms, after original deadline=512/512
+timeout-only: PASS, companion packets before disconnect=0
+refresh candidate: PASS, support cleanup wakes during quiet suspend=0
+refresh candidate: ACK RTT=10 ms, TX gap=10 ms, radio tail=310 ms
+refresh candidate: ACK RTT=50 ms, TX gap=50 ms, radio tail=350 ms
+refresh candidate: ACK RTT=51 ms, TX gap=2500 ms, radio tail=600 ms
+refresh candidate: ACK RTT=300 ms, TX gap=2500 ms, radio tail=600 ms
+refresh candidate: gap=1200 ms, loss=NONE, second alarm delay=0 ms, mean alarms=2.000, packets=2.000, radio windows=2.000, radio tail=600.0 ms, completion min/mean/max=1200/1200.0/1200 ms, after original deadline=0/512
+refresh candidate: gap=1200 ms, loss=ONE_REPLY_PER_BURST, second alarm delay=0 ms, mean alarms=2.000, packets=2.000, radio windows=2.000, radio tail=600.0 ms, completion min/mean/max=1200/1200.0/1200 ms, after original deadline=0/512
+refresh candidate: gap=1200 ms, loss=FIRST_BURST, second alarm delay=0 ms, mean alarms=3.000, packets=3.000, radio windows=2.164, radio tail=795.7 ms, completion min/mean/max=1200/1200.0/1200 ms, after original deadline=0/512
+refresh candidate: gap=1200 ms, loss=FIRST_TWO_BURSTS, second alarm delay=0 ms, mean alarms=4.000, packets=4.000, radio windows=3.164, radio tail=1095.7 ms, completion min/mean/max=2587/3003.0/3445 ms, after original deadline=512/512
+refresh candidate: gap=1200 ms, loss=FIRST_1150_MS, second alarm delay=0 ms, mean alarms=4.000, packets=4.000, radio windows=3.164, radio tail=1095.7 ms, completion min/mean/max=2587/3003.0/3445 ms, after original deadline=512/512
+refresh candidate: gap=1200 ms, loss=OUTAGE_AFTER_FIRST_ACK, second alarm delay=0 ms, mean alarms=2.000, packets=2.000, radio windows=2.000, radio tail=600.0 ms, completion min/mean/max=1200/1200.0/1200 ms, after original deadline=0/512
+refresh candidate: gap=1200 ms, loss=ONE_REPLY_PER_BURST, second alarm delay=500 ms, mean alarms=2.000, packets=2.000, radio windows=2.000, radio tail=600.0 ms, completion min/mean/max=1700/1700.0/1700 ms, after original deadline=512/512
+refresh candidate: gap=2000 ms, loss=NONE, second alarm delay=0 ms, mean alarms=1.000, packets=2.000, radio windows=1.000, radio tail=300.0 ms, completion min/mean/max=0/0.0/0 ms, after original deadline=0/512
+refresh candidate: gap=2000 ms, loss=ONE_REPLY_PER_BURST, second alarm delay=0 ms, mean alarms=2.000, packets=3.000, radio windows=2.000, radio tail=600.0 ms, completion min/mean/max=851/1001.2/1149 ms, after original deadline=0/512
+refresh candidate: gap=2000 ms, loss=FIRST_BURST, second alarm delay=0 ms, mean alarms=3.000, packets=3.000, radio windows=3.000, radio tail=900.0 ms, completion min/mean/max=2000/2000.0/2000 ms, after original deadline=0/512
+refresh candidate: gap=2000 ms, loss=FIRST_TWO_BURSTS, second alarm delay=0 ms, mean alarms=4.000, packets=4.000, radio windows=4.000, radio tail=1200.0 ms, completion min/mean/max=2587/3003.0/3445 ms, after original deadline=512/512
+refresh candidate: gap=2000 ms, loss=FIRST_1150_MS, second alarm delay=0 ms, mean alarms=4.000, packets=4.000, radio windows=4.000, radio tail=1200.0 ms, completion min/mean/max=2587/3003.0/3445 ms, after original deadline=512/512
+refresh candidate: gap=2000 ms, loss=OUTAGE_AFTER_FIRST_ACK, second alarm delay=0 ms, mean alarms=3.000, packets=4.000, radio windows=3.000, radio tail=900.0 ms, completion min/mean/max=2576/3001.7/3419 ms, after original deadline=512/512
+refresh candidate: gap=2000 ms, loss=ONE_REPLY_PER_BURST, second alarm delay=500 ms, mean alarms=2.000, packets=3.000, radio windows=2.000, radio tail=600.0 ms, completion min/mean/max=1351/1501.2/1649 ms, after original deadline=0/512
+refresh candidate: gap=3000 ms, loss=NONE, second alarm delay=0 ms, mean alarms=1.000, packets=2.000, radio windows=1.000, radio tail=300.0 ms, completion min/mean/max=0/0.0/0 ms, after original deadline=0/512
+refresh candidate: gap=3000 ms, loss=ONE_REPLY_PER_BURST, second alarm delay=0 ms, mean alarms=2.000, packets=3.000, radio windows=2.000, radio tail=600.0 ms, completion min/mean/max=851/1001.2/1149 ms, after original deadline=0/512
+refresh candidate: gap=3000 ms, loss=FIRST_BURST, second alarm delay=0 ms, mean alarms=3.000, packets=3.000, radio windows=3.000, radio tail=900.0 ms, completion min/mean/max=3000/3000.0/3000 ms, after original deadline=0/512
+refresh candidate: gap=3000 ms, loss=FIRST_TWO_BURSTS, second alarm delay=0 ms, mean alarms=3.998, packets=4.000, radio windows=3.121, radio tail=1055.8 ms, completion min/mean/max=3000/3082.5/3445 ms, after original deadline=256/512
+refresh candidate: gap=3000 ms, loss=FIRST_1150_MS, second alarm delay=0 ms, mean alarms=3.998, packets=4.000, radio windows=3.121, radio tail=1055.8 ms, completion min/mean/max=3000/3082.5/3445 ms, after original deadline=256/512
+refresh candidate: gap=3000 ms, loss=OUTAGE_AFTER_FIRST_ACK, second alarm delay=0 ms, mean alarms=3.000, packets=4.000, radio windows=3.000, radio tail=900.0 ms, completion min/mean/max=2576/3001.7/3419 ms, after original deadline=257/512
+refresh candidate: gap=3000 ms, loss=ONE_REPLY_PER_BURST, second alarm delay=500 ms, mean alarms=2.000, packets=3.000, radio windows=2.000, radio tail=600.0 ms, completion min/mean/max=1351/1501.2/1649 ms, after original deadline=0/512
+refresh candidate: gap=2000 ms, loss=ONE_REPLY_PER_BURST, second alarm delay=1000 ms, mean alarms=2.000, packets=3.000, radio windows=2.000, radio tail=600.0 ms, completion min/mean/max=1851/2001.2/2149 ms, after original deadline=258/512
+refresh candidate: PASS, companion packets before disconnect=1

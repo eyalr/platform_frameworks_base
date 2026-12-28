@@ -1,0 +1,7 @@
+PASS: production inform=52 B, reply=60 B, unsigned wire boundary, truncated option rejected
+7772cd4ae5883a288cd89bc59f76c286dfd719ecb852eeeaa82e6dee236f786f  Upstream src/android/net/dhcp6/Dhcp6AddrRegTracker.java
+7772cd4ae5883a288cd89bc59f76c286dfd719ecb852eeeaa82e6dee236f786f  Previous src/android/net/dhcp6/Dhcp6AddrRegTracker.java
+baa192d1114d09d18165c1c9825c89999522fd8cb3b0f0d790809f5bad0fcd94  Timeout src/android/net/dhcp6/Dhcp6AddrRegTracker.java
+4e8b4d25dd04d23ddf3368da8e947520a6f262ed6c6b70d8a47b7e0280e6146e  Candidate src/android/net/dhcp6/Dhcp6AddrRegTracker.java
+PASS, 512 seeds x 2 warm/cold no-reply traces identical
+Wire-checked tracker transmissions=250871, encoded/decoded replies=182600

@@ -6,6 +6,13 @@ This review uses public Android 17 QPR2 sources. No retail phone was connected, 
 
 The five original changes cover Launcher3, ranking transport, SystemUI, JobScheduler and alarm delivery. The framework branch also includes [compact notification ranking keys](https://github.com/eyalr/platform_frameworks_base/commit/e298ade4654dcc31dc8820d87a19bd4f016b57e4). Patch files in the test folders are inputs for the verifiers. Use the clean revisions specified in each folder. The separate experiment branches start at the pinned framework revision so each change can be evaluated on its own.
 
+## Wi-Fi and cellular activity
+
+The [radio study](radio-study.md) compares upstream, the previous fork and the new changes.
+It covers Wi-Fi listening after suspend, IPv6 registration traffic, and a duplicate GPS assistance
+download that can use cellular data. The [measurement harness](energy/README.md#wi-fi-and-modem-activity)
+now records controller activity and charge when the device reports them.
+
 ## Wi-Fi packet filtering
 
 In a [quiet one-hour replay](apf/quiet.md), the [NetworkStack branch](https://github.com/eyalr/platform_packages_modules_NetworkStack/tree/perf/android17-battery)

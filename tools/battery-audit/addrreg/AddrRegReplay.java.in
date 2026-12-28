@@ -1,0 +1,910 @@
+import java.lang.reflect.Field;
+import java.net.Inet6Address;
+import java.net.InetAddress;
+import java.nio.ByteBuffer;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.IdentityHashMap;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+
+@interface Hide {}
+@interface NonNull {}
+@interface Nullable {}
+@interface VisibleForTesting {}
+
+final class SystemClock {
+    static long now;
+    static long elapsedRealtime() { return now; }
+}
+
+final class Handler {
+    final ArrayDeque<Runnable> posted = new ArrayDeque<>();
+    void post(Runnable callback) { posted.add(callback); }
+    void drain() {
+        while (!posted.isEmpty()) posted.remove().run();
+    }
+}
+
+final class HandlerUtils {
+    static void ensureRunningOnHandlerThread(Handler handler) {}
+}
+
+final class Log {
+    static void d(String tag, String message) {}
+    static void e(String tag, String message) {}
+}
+
+final class ArrayMap<K, V> extends LinkedHashMap<K, V> {}
+
+final class Context {
+    final AlarmManager manager = new AlarmManager();
+    final Handler handler = new Handler();
+    <T> T getSystemService(Class<T> type) { return type.cast(manager); }
+}
+
+final class AlarmManager {
+    static final int ELAPSED_REALTIME_WAKEUP = 2;
+    static final int ELAPSED_REALTIME = 3;
+    interface OnAlarmListener { void onAlarm(); }
+    record Alarm(int type, long time, String tag, OnAlarmListener callback) {}
+
+    final Map<OnAlarmListener, Alarm> pending = new LinkedHashMap<>();
+    final List<Alarm> fired = new ArrayList<>();
+
+    void setExact(int type, long when, String tag, OnAlarmListener listener, Handler handler) {
+        pending.put(listener, new Alarm(type, when, tag, listener));
+    }
+
+    void cancel(OnAlarmListener listener) { pending.remove(listener); }
+
+    void advance(long toMs) {
+        advance(toMs, false);
+    }
+
+    void advance(long toMs, boolean suspended) {
+        AddrRegReplay.require(toMs >= SystemClock.now, "Elapsed clock does not move backward");
+        for (;;) {
+            final Alarm next = pending.values().stream()
+                    .filter(alarm -> !suspended || alarm.type() == ELAPSED_REALTIME_WAKEUP)
+                    .min(Comparator.comparingLong(Alarm::time)).orElse(null);
+            if (next == null || next.time() > toMs) break;
+            pending.remove(next.callback());
+            SystemClock.now = Math.max(SystemClock.now, next.time());
+            fired.add(next);
+            next.callback().onAlarm();
+        }
+        SystemClock.now = toMs;
+    }
+
+    Alarm find(String suffix) {
+        return pending.values().stream()
+                .filter(alarm -> alarm.tag().endsWith(suffix)).findFirst().orElseThrow();
+    }
+
+    boolean has(String suffix) {
+        return pending.values().stream().anyMatch(alarm -> alarm.tag().endsWith(suffix));
+    }
+}
+
+class LinkAddress {
+    static final int RT_SCOPE_UNIVERSE = 0;
+    final InetAddress address;
+    final int prefix;
+    final int flags;
+    final int scope;
+    final long deprecation;
+    final long expiry;
+
+    LinkAddress(InetAddress address, int prefix, int flags, int scope, long deprecation, long expiry) {
+        this.address = address;
+        this.prefix = prefix;
+        this.flags = flags;
+        this.scope = scope;
+        this.deprecation = deprecation;
+        this.expiry = expiry;
+    }
+
+    InetAddress getAddress() { return address; }
+    int getPrefixLength() { return prefix; }
+    int getFlags() { return flags; }
+    int getScope() { return scope; }
+    long getDeprecationTime() { return deprecation; }
+    long getExpirationTime() { return expiry; }
+    boolean isIpv6() { return address instanceof Inet6Address; }
+}
+
+record LinkProperties(List<LinkAddress> getLinkAddresses) {}
+
+final class InterfaceParams {
+    final Object macAddr = new Object();
+}
+
+final class CompareOrUpdateResult<K, V> {
+    final List<V> added = new ArrayList<>();
+    final List<V> removed = new ArrayList<>();
+    final List<V> updated = new ArrayList<>();
+
+    CompareOrUpdateResult(List<V> before, List<V> after, Function<V, K> key) {
+        final Map<K, V> remaining = new HashMap<>();
+        for (V value : before) remaining.put(key.apply(value), value);
+        for (V value : after) {
+            if (remaining.remove(key.apply(value)) == null) added.add(value);
+            else updated.add(value);
+        }
+        removed.addAll(remaining.values());
+    }
+}
+
+class Dhcp6Packet {
+    static final byte DHCP6_MESSAGE_TYPE_ADDR_REG_REPLY = 37;
+    final int transId;
+    final byte[] clientDuid;
+
+    Dhcp6Packet(int transId, byte[] clientDuid) {
+        this.transId = transId;
+        this.clientDuid = clientDuid;
+    }
+
+    static byte[] createClientDuid(Object mac) { return new byte[] {1, 2}; }
+    byte[] getClientDuid() { return clientDuid; }
+    int getTransactionId() { return transId; }
+}
+
+final class Dhcp6AddrRegInformPacket extends Dhcp6Packet {
+    static final Map<ByteBuffer, Dhcp6AddrRegInformPacket> BUFFERS = new IdentityHashMap<>();
+    final Inet6Address mIaAddress;
+    final int elapsedCentiseconds;
+    final long preferred;
+    final long valid;
+
+    Dhcp6AddrRegInformPacket(int transId, int elapsedCentiseconds, byte[] duid, Inet6Address address,
+            long preferred, long valid) {
+        super(transId, duid);
+        this.elapsedCentiseconds = elapsedCentiseconds;
+        this.preferred = preferred;
+        this.valid = valid;
+        mIaAddress = address;
+    }
+
+    ByteBuffer buildPacket() {
+        final ByteBuffer buffer = ByteBuffer.allocate(0);
+        BUFFERS.put(buffer, this);
+        return buffer;
+    }
+}
+
+final class Dhcp6AddrRegReplyPacket extends Dhcp6Packet {
+    final Inet6Address mIaAddress;
+
+    Dhcp6AddrRegReplyPacket(Dhcp6AddrRegInformPacket original) {
+        super(original.transId, original.clientDuid);
+        mIaAddress = original.mIaAddress;
+    }
+}
+
+final class Dhcp6PacketDispatcher {
+    interface MessageHandler { void handleMessage(Dhcp6Packet packet, Inet6Address dst); }
+    record Transmission(long time, Dhcp6AddrRegInformPacket packet) {}
+    final List<Transmission> tx = new ArrayList<>();
+    MessageHandler registered;
+
+    void registerHandler(MessageHandler handler, byte type) { registered = handler; }
+    void unregisterHandler(MessageHandler handler) {
+        AddrRegReplay.require(handler == registered, "Only the registered handler can unregister");
+        registered = null;
+    }
+
+    void transmitPacket(ByteBuffer buffer, Inet6Address src) {
+        final Dhcp6AddrRegInformPacket packet = Dhcp6AddrRegInformPacket.BUFFERS.remove(buffer);
+        AddrRegReplay.require(src.equals(packet.mIaAddress), "IPv6 source matches registered address");
+        tx.add(new Transmission(SystemClock.now, packet));
+    }
+
+    void postReply(Dhcp6AddrRegInformPacket packet) {
+        registered.handleMessage(new Dhcp6AddrRegReplyPacket(packet), packet.mIaAddress);
+    }
+}
+
+public final class AddrRegReplay {
+    interface Tracker {
+        void start(LinkProperties properties);
+        void update(LinkProperties properties);
+        void reset();
+        void reseed(long seed);
+    }
+
+    interface Factory { Tracker build(Context context, Dhcp6PacketDispatcher dispatcher, long seed); }
+
+    static void seed(Object tracker, long seed) {
+        try {
+            final Field field = tracker.getClass().getDeclaredField("mRandom");
+            field.setAccessible(true);
+            ((Random) field.get(tracker)).setSeed(seed);
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    static Tracker upstream(Context context, Dhcp6PacketDispatcher dispatcher, long seed) {
+        final UpstreamTracker tracker = new UpstreamTracker(context, context.handler, "wlan0", dispatcher);
+        seed(tracker, seed);
+        return new Tracker() {
+            public void start(LinkProperties lp) { tracker.start(new InterfaceParams(), lp); }
+            public void update(LinkProperties lp) { tracker.setLinkProperties(lp); }
+            public void reset() { tracker.reset(); }
+            public void reseed(long value) { seed(tracker, value); }
+        };
+    }
+
+    static Tracker previous(Context context, Dhcp6PacketDispatcher dispatcher, long seed) {
+        final PreviousTracker tracker = new PreviousTracker(context, context.handler, "wlan0", dispatcher);
+        seed(tracker, seed);
+        return new Tracker() {
+            public void start(LinkProperties lp) { tracker.start(new InterfaceParams(), lp); }
+            public void update(LinkProperties lp) { tracker.setLinkProperties(lp); }
+            public void reset() { tracker.reset(); }
+            public void reseed(long value) { seed(tracker, value); }
+        };
+    }
+
+    static Tracker candidate(Context context, Dhcp6PacketDispatcher dispatcher, long seed) {
+        final CandidateTracker tracker = new CandidateTracker(context, context.handler, "wlan0", dispatcher);
+        seed(tracker, seed);
+        return new Tracker() {
+            public void start(LinkProperties lp) { tracker.start(new InterfaceParams(), lp); }
+            public void update(LinkProperties lp) { tracker.setLinkProperties(lp); }
+            public void reset() { tracker.reset(); }
+            public void reseed(long value) { seed(tracker, value); }
+        };
+    }
+
+    static Tracker timeout(Context context, Dhcp6PacketDispatcher dispatcher, long seed) {
+        final TimeoutTracker tracker = new TimeoutTracker(context, context.handler, "wlan0", dispatcher);
+        seed(tracker, seed);
+        return new Tracker() {
+            public void start(LinkProperties lp) { tracker.start(new InterfaceParams(), lp); }
+            public void update(LinkProperties lp) { tracker.setLinkProperties(lp); }
+            public void reset() { tracker.reset(); }
+            public void reseed(long value) { seed(tracker, value); }
+        };
+    }
+
+    static void require(boolean condition, String description) {
+        if (!condition) throw new AssertionError(description);
+    }
+
+    static List<LinkAddress> addresses(int count, boolean shortPreferred) {
+        final List<LinkAddress> addresses = new ArrayList<>();
+        for (int index = 1; index <= count; index++) {
+            try {
+                InetAddress address = InetAddress.getByName("2001:db8::" + index);
+                addresses.add(new LinkAddress(address, 64, 0, LinkAddress.RT_SCOPE_UNIVERSE,
+                        shortPreferred && index == 2 ? 1_000 : 60_000 - index * 1_000, 120_000));
+            } catch (Exception e) {
+                throw new AssertionError(e);
+            }
+        }
+        return addresses;
+    }
+
+    static final class Fixture {
+        final Context context = new Context();
+        final AlarmManager alarms = context.manager;
+        final Dhcp6PacketDispatcher dispatcher = new Dhcp6PacketDispatcher();
+        final Tracker tracker;
+        final List<LinkAddress> addresses;
+
+        Fixture(Factory factory, long seed, int count, boolean shortPreferred) {
+            this(factory, seed, count, shortPreferred, false);
+        }
+
+        Fixture(Factory factory, long seed, int count, boolean shortPreferred, boolean known) {
+            this(factory, seed, addresses(count, shortPreferred), known);
+        }
+
+        Fixture(Factory factory, long seed, List<LinkAddress> initial, boolean known) {
+            SystemClock.now = 0;
+            tracker = factory.build(context, dispatcher, seed);
+            addresses = initial;
+            if (known) {
+                final LinkAddress probe = addresses(15, false).getLast();
+                tracker.start(new LinkProperties(List.of(probe)));
+                reply(dispatcher.tx.getLast().packet());
+                dispatcher.tx.clear();
+                tracker.update(new LinkProperties(addresses));
+            } else {
+                tracker.start(new LinkProperties(addresses));
+            }
+        }
+
+        void advance(long toMs) { alarms.advance(toMs); }
+        void reply(int index) { reply(transmissions(index).getLast().packet()); }
+        void reply(Dhcp6AddrRegInformPacket packet) {
+            dispatcher.postReply(packet);
+            context.handler.drain();
+        }
+
+        List<Dhcp6PacketDispatcher.Transmission> transmissions(int index) {
+            return dispatcher.tx.stream()
+                    .filter(t -> t.packet().mIaAddress.equals(addresses.get(index).getAddress()))
+                    .toList();
+        }
+
+        void expectAttempts(int index, int count) {
+            final var tx = transmissions(index);
+            require(tx.size() == count, "Attempt count for address " + index);
+            final var first = tx.getFirst();
+            for (int ordinal = 0; ordinal < count; ordinal++) {
+                final var current = tx.get(ordinal);
+                require(first.packet().transId == current.packet().transId, "Transaction ID per address");
+                require(current.packet().valid
+                        == Math.max(0, addresses.get(index).getExpirationTime() - current.time()) / 1000,
+                        "Current valid lifetime per address");
+                require(current.packet().preferred
+                        == Math.max(0, addresses.get(index).getDeprecationTime() - current.time()) / 1000,
+                        "Current preferred lifetime per address");
+                require(current.packet().elapsedCentiseconds == (current.time() - first.time()) / 10,
+                        "Elapsed time remains per-transaction");
+                if (ordinal == 0) continue;
+                final long interval = current.time() - tx.get(ordinal - 1).time();
+                final int nominal = 1_000 << (ordinal - 1);
+                require(interval >= nominal * 85 / 100 && interval < nominal * 115 / 100,
+                        "Preserved retry interval");
+            }
+        }
+    }
+
+    record Tail(int windows, long awakeMs) {}
+
+    static Tail tail(List<Dhcp6PacketDispatcher.Transmission> tx, long tailMs) {
+        long awake = 0;
+        long end = -1;
+        int windows = 0;
+        for (var packet : tx) {
+            final long nextEnd = packet.time() + tailMs;
+            if (packet.time() > end) windows++;
+            awake += nextEnd - Math.max(packet.time(), end);
+            end = nextEnd;
+        }
+        return new Tail(windows, awake);
+    }
+
+    static String stats(List<Fixture> fixtures, int tailMs) {
+        int windows = 0;
+        long awake = 0;
+        for (Fixture fixture : fixtures) {
+            final Tail tail = tail(fixture.dispatcher.tx, tailMs);
+            windows += tail.windows();
+            awake += tail.awakeMs();
+        }
+        return String.format("%.3f windows / %.1f ms",
+                (double) windows / fixtures.size(), (double) awake / fixtures.size());
+    }
+
+    record Sent(long when, int transaction, Inet6Address address, long preferred, long valid,
+                int elapsedCentiseconds) {
+        static Sent from(Dhcp6PacketDispatcher.Transmission send) {
+            var packet = send.packet();
+            return new Sent(send.time(), packet.transId, packet.mIaAddress, packet.preferred,
+                    packet.valid, packet.elapsedCentiseconds);
+        }
+    }
+
+    static List<List<Sent>> baselineTraces(Factory factory) {
+        final List<List<Sent>> signatures = new ArrayList<>();
+        for (long seed = 0; seed < 512; seed++) {
+            for (boolean supported : List.of(false, true)) {
+                final Fixture fixture = new Fixture(factory, seed, 2, false, supported);
+                fixture.advance(16_000);
+                for (int i = 0; i < 2; i++) fixture.expectAttempts(i, 4);
+                require((fixture.dispatcher.registered != null) == supported, "Expected support");
+                signatures.add(fixture.dispatcher.tx.stream().map(Sent::from).toList());
+            }
+        }
+        return signatures;
+    }
+
+    static void initialControls(Factory factory) {
+        for (int ackCount : List.of(0, 1, 2)) {
+            Fixture fixture = new Fixture(factory, 851, 2, false);
+            fixture.advance(300);
+            for (int index = 0; index < ackCount; index++) fixture.reply(index);
+            fixture.advance(16_000);
+            for (int index = 0; index < 2; index++) {
+                fixture.expectAttempts(index, index < ackCount ? 1 : 4);
+            }
+            require((fixture.dispatcher.registered != null) == (ackCount != 0),
+                    "One valid reply is sufficient to prove support");
+            if (ackCount == 2) require(fixture.alarms.fired.isEmpty(), "Both replies cancel work");
+        }
+
+        final Fixture removed = new Fixture(factory, 851, 2, false, true);
+        removed.advance(300);
+        removed.tracker.update(new LinkProperties(List.of(removed.addresses.get(1))));
+        removed.advance(16_000);
+        removed.expectAttempts(0, 1);
+        removed.expectAttempts(1, 4);
+
+        final Fixture newAddress = new Fixture(factory, 851, 1, false);
+        newAddress.advance(100);
+        newAddress.tracker.update(new LinkProperties(addresses(2, false)));
+        require(newAddress.transmissions(0).getFirst().time() == 0, "Initial address sends now");
+        require(newAddress.dispatcher.tx.get(1).time() == 100, "New address sends immediately");
+
+        final Fixture stopped = new Fixture(factory, 851, 1, false);
+        stopped.advance(16_000);
+        stopped.tracker.start(new LinkProperties(stopped.addresses));
+        require(stopped.dispatcher.tx.size() == 4, "Force stop prevents restart");
+        stopped.tracker.reset();
+        stopped.tracker.start(new LinkProperties(stopped.addresses));
+        require(stopped.dispatcher.tx.size() == 5, "Reset allows restart");
+    }
+
+    static final long ACK_AT = 200;
+    static final long REFRESH_AT = 100_000;
+    static final double DESYNC = new Random(0).nextDouble() * 0.2 + 0.9;
+
+    static LinkAddress lifetime(LinkAddress template, long preferred, long valid) {
+        return new LinkAddress(template.getAddress(), 64, 0, LinkAddress.RT_SCOPE_UNIVERSE,
+                preferred, valid);
+    }
+
+    static long expiryForRefresh(long target, long ackTime) {
+        long validFromAck = (long) Math.ceil((target - ackTime) / (0.8 * DESYNC));
+        require(ackTime + (long) (validFromAck * 0.8 * DESYNC) == target,
+                "Seeded refresh cap must match fixture");
+        return ackTime + validFromAck;
+    }
+
+    static List<LinkAddress> withRefreshCaps(long ... delays) {
+        final List<LinkAddress> originals = addresses(delays.length, false);
+        final List<LinkAddress> adjusted = new ArrayList<>();
+        for (int index = 0; index < delays.length; index++) {
+            long expiry = expiryForRefresh(REFRESH_AT + delays[index], ACK_AT);
+            adjusted.add(lifetime(originals.get(index), expiry, expiry));
+        }
+        return adjusted;
+    }
+
+    static List<LinkAddress> extend(List<LinkAddress> original) {
+        return original.stream().map(address -> lifetime(address,
+                address.getDeprecationTime() + 40_000, address.getExpirationTime() + 40_000)).toList();
+    }
+
+    static Fixture acknowledged(Factory factory, long ... delays) {
+        return acknowledgedWithSeed(factory, 851, delays);
+    }
+
+    static Fixture acknowledgedWithSeed(Factory factory, long seed, long ... delays) {
+        Fixture fixture = new Fixture(factory, seed, withRefreshCaps(delays), false);
+        fixture.advance(ACK_AT);
+        for (int index = 0; index < delays.length; index++) fixture.reply(index);
+        return fixture;
+    }
+
+    static void scheduleRefresh(Fixture fixture, List<LinkAddress> replacement) {
+        fixture.tracker.update(new LinkProperties(replacement));
+    }
+
+    static void expectSend(Fixture fixture, int address, int ordinal, long time) {
+        final var sends = fixture.transmissions(address);
+        require(sends.size() > ordinal, "Missing send for address " + address + " at " + time);
+        require(sends.get(ordinal).time() == time, "Unexpected dispatch time for address " + address
+                + ": expected " + time + " but got " + sends.get(ordinal).time());
+    }
+
+    static void expectRefreshContent(Fixture fixture, int address, LinkAddress renewed) {
+        final var sends = fixture.transmissions(address);
+        final var initial = sends.getFirst().packet();
+        final var first = sends.get(1);
+        require(first.packet().transId != initial.transId, "Refresh starts a new transaction");
+        require(first.packet().elapsedCentiseconds == 0, "New transaction elapsed time");
+        for (var send : sends.subList(1, sends.size())) {
+            var packet = send.packet();
+            require(packet.transId == first.packet().transId, "Refresh retries retain ID");
+            require(packet.elapsedCentiseconds == (send.time() - first.time()) / 10,
+                    "Refresh retries report elapsed time");
+            require(packet.preferred == Math.max(0, renewed.getDeprecationTime() - send.time()) / 1000
+                    && packet.valid == Math.max(0, renewed.getExpirationTime() - send.time()) / 1000,
+                    "Refresh sends carry current lifetimes");
+        }
+    }
+
+    static void refreshControls(Factory factory, boolean candidate) {
+        for (long gap : new long[] {0, 1_200, 1_999, 2_000, 5_000, 5_001}) {
+            Fixture fixture = acknowledged(factory, 0, gap);
+            var replacement = extend(fixture.addresses);
+            scheduleRefresh(fixture, replacement);
+            require(fixture.alarms.find(".KICK").time() == REFRESH_AT, "Original earliest deadline");
+            boolean pulled = candidate && gap >= 2_000 && gap <= 5_000;
+            // ACK on each dispatch keeps this scenario focused on eligible first sends.
+            fixture.advance(REFRESH_AT);
+            expectSend(fixture, 0, 1, REFRESH_AT);
+            require(fixture.transmissions(1).size() == (gap == 0 ? 2 : 1),
+                    "Only already-due refreshes send before the ACK");
+            fixture.reply(0);
+            require(fixture.transmissions(1).size() == ((pulled || gap == 0) ? 2 : 1),
+                    "Lookahead boundary after timely ACK: " + gap);
+            if (!pulled && gap != 0) fixture.advance(REFRESH_AT + gap);
+            expectSend(fixture, 1, 1, pulled ? REFRESH_AT : REFRESH_AT + gap);
+            fixture.reply(1);
+            expectRefreshContent(fixture, 0, replacement.get(0));
+            expectRefreshContent(fixture, 1, replacement.get(1));
+        }
+
+        Fixture three = acknowledged(factory, 0, 2_500, 3_000, 3_500);
+        scheduleRefresh(three, extend(three.addresses));
+        three.advance(REFRESH_AT);
+        three.reply(0);
+        require(three.transmissions(1).size() == (candidate ? 2 : 1),
+                "Earliest future companion");
+        require(three.transmissions(2).size() == 1 && three.transmissions(3).size() == 1,
+                "At most one future companion is sent");
+        if (candidate) {
+            three.reply(1);
+            require(three.transmissions(2).size() == 1 && three.transmissions(3).size() == 1,
+                    "Reply to an advanced refresh cannot advance another companion");
+        }
+        three.advance(REFRESH_AT + 2_500);
+        if (!candidate) three.reply(1);
+        three.advance(REFRESH_AT + 3_000);
+        expectSend(three, 2, 1, REFRESH_AT + 3_000);
+
+        final Fixture multipleDue = acknowledged(factory, 0, 0, 2_500, 3_000);
+        scheduleRefresh(multipleDue, extend(multipleDue.addresses));
+        multipleDue.advance(REFRESH_AT);
+        multipleDue.reply(0);
+        multipleDue.reply(1);
+        require(multipleDue.transmissions(2).size() == (candidate ? 2 : 1),
+                "The original due-send dispatch chooses at most one future companion");
+        require(multipleDue.transmissions(3).size() == 1,
+                "Second due ACK cannot choose another companion");
+        multipleDue.reply(multipleDue.transmissions(0).getLast().packet());
+        require(multipleDue.transmissions(3).size() == 1, "Duplicate ACK does not advance work");
+
+        Fixture shortPreferred = acknowledged(factory, 0, 2_500);
+        var limited = extend(shortPreferred.addresses);
+        var second = limited.get(1);
+        scheduleRefresh(shortPreferred, List.of(limited.getFirst(),
+                lifetime(second, REFRESH_AT + 15_000, second.getExpirationTime())));
+        shortPreferred.advance(REFRESH_AT);
+        shortPreferred.reply(0);
+        require(shortPreferred.transmissions(1).size() == 1, "Lifetime guard rejects boundary");
+
+        Fixture pending = acknowledged(factory, 0, 2_500);
+        var renewedPending = extend(pending.addresses);
+        scheduleRefresh(pending, renewedPending);
+        pending.advance(300);
+        scheduleRefresh(pending, extend(renewedPending));
+        pending.advance(REFRESH_AT);
+        pending.reply(0);
+        require(pending.transmissions(1).size() == (candidate ? 2 : 1),
+                "Replacing an unsent refresh preserves its qualifying history");
+
+        Fixture dueRetry = acknowledged(factory, 0, 3_200);
+        var renewedRetry = extend(dueRetry.addresses);
+        scheduleRefresh(dueRetry, List.of(renewedRetry.getFirst(), dueRetry.addresses.get(1)));
+        dueRetry.advance(REFRESH_AT);
+        scheduleRefresh(dueRetry, renewedRetry);
+        long retryAt = dueRetry.alarms.find(".KICK").time();
+        require(retryAt - REFRESH_AT >= 850 && retryAt - REFRESH_AT < 1_150, "First retry bounds");
+        dueRetry.advance(retryAt);
+        expectSend(dueRetry, 0, 2, retryAt);
+        dueRetry.reply(0);
+        require(dueRetry.transmissions(1).size() == 1, "A due retry cannot pull a future refresh");
+
+        Fixture replacedInFlight = acknowledged(factory, 0, 5_800);
+        var renewed = extend(replacedInFlight.addresses);
+        scheduleRefresh(replacedInFlight, renewed);
+        replacedInFlight.advance(REFRESH_AT);
+        long next = replacedInFlight.alarms.find(".KICK").time();
+        scheduleRefresh(replacedInFlight, List.of(extend(renewed).getFirst(), renewed.get(1)));
+        replacedInFlight.advance(next);
+        replacedInFlight.reply(0);
+        require(replacedInFlight.transmissions(1).size() == 1,
+                "Replacing an in-flight refresh does not carry prior pairing proof");
+    }
+
+    static void independentProofControls(Factory factory) {
+        // Prior successful retries are ineligible even if their first sends originally shared time.
+        final long lead = 2_800;
+        final long lateAck = 1_300;
+        var originals = withRefreshCaps(0, lead);
+        long secondExpiry = expiryForRefresh(REFRESH_AT + lead, lateAck);
+        Fixture retried = new Fixture(factory, 851, List.of(originals.getFirst(),
+                lifetime(originals.get(1), secondExpiry, secondExpiry)), false);
+        retried.advance(ACK_AT);
+        retried.reply(0);
+        retried.advance(lateAck);
+        require(retried.transmissions(1).size() == 2, "Prior transaction retried");
+        retried.reply(1);
+        scheduleRefresh(retried, extend(retried.addresses));
+        retried.advance(REFRESH_AT);
+        retried.reply(0);
+        require(retried.transmissions(1).size() == 2, "Prior retry excludes future pairing");
+
+        // Each address succeeded on its first attempt, but prior sends were in different bursts.
+        Fixture staggered = new Fixture(factory, 851, List.of(originals.getFirst()), false);
+        staggered.advance(50);
+        staggered.tracker.update(new LinkProperties(originals));
+        staggered.advance(ACK_AT);
+        staggered.reply(staggered.dispatcher.tx.get(0).packet());
+        staggered.reply(staggered.dispatcher.tx.get(1).packet());
+        scheduleRefresh(staggered, extend(originals));
+        staggered.advance(REFRESH_AT);
+        staggered.reply(0);
+        require(staggered.dispatcher.tx.size() == 3, "Prior sends must share a dispatch timestamp");
+    }
+
+    static void rttControl(String label, Factory factory, boolean batch) {
+        for (long rtt : new long[] {10, 50, 51, 300}) {
+            final Fixture fixture = acknowledged(factory, 0, 2_500);
+            scheduleRefresh(fixture, extend(fixture.addresses));
+            fixture.dispatcher.tx.clear();
+            fixture.advance(REFRESH_AT + rtt);
+            require(fixture.dispatcher.tx.size() == 1, "First refresh ACK gates companion");
+            fixture.reply(fixture.dispatcher.tx.getFirst().packet());
+            final boolean advance = batch && rtt <= 50;
+            require(fixture.dispatcher.tx.size() == (advance ? 2 : 1), "ACK freshness boundary");
+            final long companionTime = REFRESH_AT + (advance ? rtt : 2_500);
+            fixture.advance(companionTime + rtt);
+            require(fixture.dispatcher.tx.size() == 2
+                            && fixture.dispatcher.tx.getLast().time() == companionTime,
+                    "Companion uses the expected send time");
+            fixture.reply(fixture.dispatcher.tx.getLast().packet());
+            final Tail radio = tail(fixture.dispatcher.tx, 300);
+            require(radio.awakeMs() == (advance ? 300 + rtt : 600), "RTT affects modeled tail");
+            System.out.printf("%s: ACK RTT=%d ms, TX gap=%d ms, radio tail=%d ms%n",
+                    label, rtt, companionTime - REFRESH_AT, radio.awakeMs());
+        }
+    }
+
+    record RefreshResult(int kicks, int packets, Tail radio, long doneAt) {}
+
+    enum Loss {
+        NONE, ONE_REPLY_PER_BURST, FIRST_BURST, FIRST_TWO_BURSTS, FIRST_1150_MS,
+        OUTAGE_AFTER_FIRST_ACK
+    }
+
+    static RefreshResult refreshDelivery(Factory factory, long seed, long gap, Loss loss,
+            long secondAlarmDelay) {
+        Fixture fixture = acknowledgedWithSeed(factory, seed, 0, gap);
+        var updated = extend(fixture.addresses);
+        scheduleRefresh(fixture, updated);
+        fixture.dispatcher.tx.clear();
+        List<InetAddress> completed = new ArrayList<>();
+        for (int index = 0; completed.size() < 2; index++) {
+            require(index < 8, "Refreshes must finish within retry limits");
+            final var pending = fixture.alarms.find(".KICK");
+            final int previous = fixture.dispatcher.tx.size();
+            if (secondAlarmDelay != 0 && index == 1) {
+                fixture.alarms.pending.remove(pending.callback());
+                SystemClock.now = pending.time() + secondAlarmDelay;
+                fixture.alarms.fired.add(pending);
+                pending.callback().onAlarm();
+            } else {
+                fixture.advance(pending.time());
+            }
+            if (loss == Loss.FIRST_BURST && index == 0) continue;
+            if (loss == Loss.FIRST_TWO_BURSTS && index <= 1) continue;
+            if ((loss == Loss.FIRST_1150_MS || (loss == Loss.OUTAGE_AFTER_FIRST_ACK && index != 0))
+                    && SystemClock.now - REFRESH_AT < 1_150) continue;
+            // A timely ACK may append a companion send to this dispatch. A successful server can
+            // ACK it as well. A one-reply server (or outage immediately after ACK) cannot.
+            for (int next = previous; next < fixture.dispatcher.tx.size(); next++) {
+                final var send = fixture.dispatcher.tx.get(next);
+                fixture.reply(send.packet());
+                completed.add(send.packet().mIaAddress);
+                if (loss == Loss.ONE_REPLY_PER_BURST
+                        || (loss == Loss.OUTAGE_AFTER_FIRST_ACK && index == 0)) break;
+            }
+        }
+        final var radio = tail(fixture.dispatcher.tx, 300);
+        return new RefreshResult(fixture.alarms.fired.size(), fixture.dispatcher.tx.size(), radio,
+                SystemClock.now - REFRESH_AT);
+    }
+
+    static void refreshSweep(String label, Factory factory, long gap, Loss loss,
+            long secondAlarmDelay, boolean batches) {
+        final int sampleSize = 512;
+        long totalKicks = 0;
+        long totalPackets = 0;
+        long totalRadioWindows = 0;
+        long totalRadioAwakeMs = 0;
+        long totalDoneAt = 0;
+        long minDoneAt = Long.MAX_VALUE;
+        long maxDoneAt = 0;
+        int afterOriginalDue = 0;
+        for (int seed = 0; seed < sampleSize; seed++) {
+            final var result = refreshDelivery(factory, seed, gap, loss, secondAlarmDelay);
+            totalKicks += result.kicks();
+            totalPackets += result.packets();
+            totalRadioWindows += result.radio().windows();
+            totalRadioAwakeMs += result.radio().awakeMs();
+            totalDoneAt += result.doneAt();
+            minDoneAt = Math.min(minDoneAt, result.doneAt());
+            maxDoneAt = Math.max(maxDoneAt, result.doneAt());
+            if (result.doneAt() > gap) afterOriginalDue++;
+            if (loss == Loss.NONE) {
+                require(result.kicks() == (batches ? 1 : 2) && result.packets() == 2,
+                        "Healthy batching saves one alarm with unchanged packets");
+            } else if (secondAlarmDelay == 0
+                    && (loss == Loss.ONE_REPLY_PER_BURST || loss == Loss.FIRST_BURST)) {
+                require(result.doneAt() <= gap, "On-time retry can finish by original deadline");
+                final int expectedPackets = 2
+                        + (loss == Loss.FIRST_BURST || batches ? 1 : 0);
+                require(result.packets() == expectedPackets, "Bounded extra packets on burst loss");
+            }
+        }
+        System.out.printf("%s: gap=%d ms, loss=%s, second alarm delay=%d ms, "
+                        + "mean alarms=%.3f, packets=%.3f, radio windows=%.3f, radio tail=%.1f ms, "
+                        + "completion min/mean/max=%d/%.1f/%d ms, after original deadline=%d/%d%n",
+                label, gap, loss, secondAlarmDelay, (double) totalKicks / sampleSize,
+                (double) totalPackets / sampleSize, (double) totalRadioWindows / sampleSize,
+                (double) totalRadioAwakeMs / sampleSize, minDoneAt,
+                (double) totalDoneAt / sampleSize, maxDoneAt, afterOriginalDue, sampleSize);
+    }
+
+    static void run(String label, Factory factory, boolean timeout, boolean batch) {
+        initialControls(factory);
+        refreshControls(factory, batch);
+        independentProofControls(factory);
+        timeoutReplay(label, factory, timeout);
+        rttControl(label, factory, batch);
+
+        for (long gap : new long[] {1_200, 2_000, 3_000}) {
+            boolean batches = batch && gap >= 2_000;
+            for (Loss loss : Loss.values()) refreshSweep(label, factory, gap, loss, 0, batches);
+            refreshSweep(label, factory, gap, Loss.ONE_REPLY_PER_BURST, 500, batches);
+        }
+        refreshSweep(label, factory, 2_000, Loss.ONE_REPLY_PER_BURST, 1_000, batch);
+
+        Fixture disconnect = acknowledged(factory, 0, 5_000);
+        scheduleRefresh(disconnect, extend(disconnect.addresses));
+        disconnect.advance(REFRESH_AT + 100);
+        require(disconnect.transmissions(1).size() == 1,
+                "Without a first-attempt ACK, disconnect cannot add a companion");
+        disconnect.tracker.reset();
+        disconnect.advance(REFRESH_AT + 6_000);
+        require(disconnect.transmissions(1).size() == 1, "Unconfirmed reply path sends nothing");
+        disconnect = acknowledged(factory, 0, 5_000);
+        scheduleRefresh(disconnect, extend(disconnect.addresses));
+        disconnect.advance(REFRESH_AT + 10);
+        disconnect.reply(0);
+        disconnect.advance(REFRESH_AT + 100);
+        disconnect.tracker.reset();
+        disconnect.advance(REFRESH_AT + 6_000);
+        int companion = disconnect.transmissions(1).size() - 1;
+        require(companion == (batch ? 1 : 0), "Disconnect after early companion");
+        System.out.printf("%s: PASS, companion packets before disconnect=%d%n", label, companion);
+    }
+
+    static void timeoutReplay(String label, Factory factory, boolean candidate) {
+        final Fixture suspended = new Fixture(factory, 851, 1, false);
+        suspended.advance(9_000);
+        suspended.expectAttempts(0, 4);
+        final int before = suspended.alarms.fired.size();
+        suspended.alarms.advance(20_000, true);
+        final int wakeups = suspended.alarms.fired.size() - before;
+        require(wakeups == (candidate ? 0 : 1), "Support cleanup wake after final retry");
+        require((suspended.dispatcher.registered != null) == candidate, "No cleanup until resume");
+        suspended.advance(20_000);
+        require(suspended.dispatcher.registered == null, "Cleanup on resume");
+        System.out.printf("%s: PASS, support cleanup wakes during quiet suspend=%d%n", label, wakeups);
+        if (!candidate) return;
+
+        final Fixture warm = new Fixture(factory, 851, 1, false);
+        warm.advance(15_000);
+        require(warm.dispatcher.registered == null, "Support timeout clears state on time if awake");
+        require(warm.alarms.fired.getLast().type() == AlarmManager.ELAPSED_REALTIME,
+                "Support cleanup is non-wakeup even if the device was awake");
+
+        final Fixture delayedRetry = new Fixture(factory, 123, 1, false);
+        final var retry = delayedRetry.alarms.find(".KICK");
+        delayedRetry.alarms.pending.remove(retry.callback());
+        SystemClock.now = 15_000;
+        retry.callback().onAlarm();
+        delayedRetry.expectAttempts(0, 1);
+        require(delayedRetry.dispatcher.registered == null, "Late retry forces cleanup");
+
+        final Fixture delayedUpdate = new Fixture(factory, 123, 1, false);
+        SystemClock.now = 15_001;
+        delayedUpdate.tracker.update(new LinkProperties(addresses(2, false)));
+        require(delayedUpdate.dispatcher.tx.size() == 1, "Late update sends nothing");
+        require(delayedUpdate.dispatcher.registered == null, "Late update forces cleanup");
+
+        final Fixture delayedReply = new Fixture(factory, 123, 1, false);
+        SystemClock.now = 15_001;
+        delayedReply.reply(0);
+        require(delayedReply.dispatcher.registered == null, "Late reply forces cleanup");
+        require(delayedReply.alarms.pending.isEmpty(), "Late reply leaves no work");
+
+        for (boolean timelyReply : List.of(false, true)) {
+            final Fixture lateAddress = new Fixture(factory, 123, 1, false);
+            lateAddress.advance(14_500);
+            lateAddress.tracker.update(new LinkProperties(addresses(2, false)));
+            require(lateAddress.dispatcher.tx.size() == 5, "New address sends its first packet");
+            require(lateAddress.alarms.pending.values().stream().noneMatch(
+                    alarm -> alarm.tag().endsWith(".KICK")), "No KICK after support deadline");
+            if (timelyReply) {
+                lateAddress.advance(14_999);
+                lateAddress.reply(0);
+                final long rearmed = lateAddress.alarms.find(".KICK").time();
+                require(rearmed > 15_000,
+                        "Timely reply re-arms the new address retry");
+                lateAddress.advance(rearmed);
+                require(lateAddress.dispatcher.tx.size() == 6,
+                        "New address retries after support is confirmed");
+            } else {
+                final int beforeSuspend = lateAddress.alarms.fired.size();
+                lateAddress.alarms.advance(20_000, true);
+                require(lateAddress.alarms.fired.size() == beforeSuspend, "Late address adds no wake");
+            }
+        }
+
+        final Fixture restarted = new Fixture(factory, 123, 1, false);
+        final var oldAlarm = restarted.alarms.find(".SUPPORT_TIMEOUT");
+        SystemClock.now = 1_000;
+        restarted.tracker.reset();
+        restarted.tracker.start(new LinkProperties(restarted.addresses));
+        SystemClock.now = 15_000;
+        oldAlarm.callback().onAlarm();
+        require(restarted.dispatcher.registered != null, "Old support alarm cannot stop new session");
+        restarted.advance(16_000);
+        require(restarted.dispatcher.registered == null, "New alarm stops at its own deadline");
+
+        final Fixture staleKick = new Fixture(factory, 123, 1, false);
+        final var oldKick = staleKick.alarms.find(".KICK");
+        staleKick.advance(300);
+        staleKick.tracker.reset();
+        staleKick.tracker.start(new LinkProperties(staleKick.addresses));
+        final long currentKick = staleKick.alarms.find(".KICK").time();
+        SystemClock.now = oldKick.time();
+        require(currentKick > SystemClock.now, "New retry is still pending");
+        oldKick.callback().onAlarm();
+        require(staleKick.dispatcher.tx.size() == 2, "Stale KICK cannot fire before new deadline");
+        staleKick.advance(currentKick);
+        require(staleKick.dispatcher.tx.size() == 3, "New KICK sends one retry");
+
+        final Fixture staleReply = new Fixture(factory, 123, 1, false);
+        staleReply.advance(300);
+        final var old = staleReply.transmissions(0).getFirst().packet();
+        staleReply.dispatcher.postReply(old);
+        staleReply.tracker.reset();
+        // Reproduce an old-packet collision with the new 24-bit transaction ID.
+        staleReply.tracker.reseed(123);
+        staleReply.tracker.start(new LinkProperties(staleReply.addresses));
+        final var current = staleReply.transmissions(0).getLast().packet();
+        require(old.transId == current.transId, "Stale collision fixture");
+        staleReply.context.handler.drain();
+        require(staleReply.alarms.has(".SUPPORT_TIMEOUT"), "Old reply cannot validate new session");
+        staleReply.reply(current);
+        require(!staleReply.alarms.has(".SUPPORT_TIMEOUT"), "Current reply cancels support alarm");
+    }
+
+    public static void main(String[] args) {
+        final var baseline = baselineTraces(AddrRegReplay::upstream);
+        require(baseline.equals(baselineTraces(AddrRegReplay::previous)),
+                "Both baselines have identical initial/retry traces");
+        require(baseline.equals(baselineTraces(AddrRegReplay::timeout)),
+                "Timeout-only preserves initial and retry transmissions");
+        require(baseline.equals(baselineTraces(AddrRegReplay::candidate)),
+                "1,024 paired warm/cold traces retain exact datagram times and fields");
+        System.out.println("PASS, 512 seeds x 2 warm/cold no-reply traces identical");
+        run("upstream", AddrRegReplay::upstream, false, false);
+        run("previous", AddrRegReplay::previous, false, false);
+        run("timeout-only", AddrRegReplay::timeout, true, false);
+        run("refresh candidate", AddrRegReplay::candidate, true, true);
+    }
+}
+
+/* PRODUCTION */
