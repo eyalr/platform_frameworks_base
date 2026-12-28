@@ -71,6 +71,7 @@ public class ProximityCheckTest extends SysuiTestCase {
         mFakeProximitySensor.alertListeners();
 
         assertTrue(mTestableCallback.mLastResult);
+        assertEquals(0, mFakeExecutor.numPending());
     }
 
     @Test
@@ -128,6 +129,25 @@ public class ProximityCheckTest extends SysuiTestCase {
 
         assertThat(mTestableCallback.mLastResult).isNotNull();
         assertThat(mTestableCallback.mNumCalls).isEqualTo(2);
+    }
+
+    @Test
+    public void resultCancelsTimeoutWithoutTimingOutNewCheck() {
+        mProximityCheck.check(100, mTestableCallback);
+        mFakeProximitySensor.setLastEvent(new ThresholdSensorEvent(true, 0));
+        mFakeProximitySensor.alertListeners();
+
+        TestableCallback nextCallback = new TestableCallback();
+        mProximityCheck.check(200, nextCallback);
+
+        assertEquals(1, mFakeExecutor.numPending());
+        assertTrue(mFakeProximitySensor.isRegistered());
+        mFakeExecutor.advanceClockToNext();
+        mFakeExecutor.runAllReady();
+        assertEquals(1, mTestableCallback.mNumCalls);
+        assertEquals(1, nextCallback.mNumCalls);
+        assertNull(nextCallback.mLastResult);
+        assertFalse(mFakeProximitySensor.isRegistered());
     }
 
     @Test

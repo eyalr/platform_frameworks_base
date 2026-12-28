@@ -21,7 +21,6 @@ import com.android.systemui.util.concurrency.DelayableExecutor;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 import javax.inject.Inject;
@@ -29,13 +28,13 @@ import javax.inject.Inject;
 /**
  * Convenience class allowing for briefly checking the proximity sensor.
  */
-public class ProximityCheck implements Runnable {
+public class ProximityCheck {
 
     private final ProximitySensor mSensor;
     private final DelayableExecutor mDelayableExecutor;
     private List<Consumer<Boolean>> mCallbacks = new ArrayList<>();
     private final ThresholdSensor.Listener mListener;
-    private final AtomicBoolean mRegistered = new AtomicBoolean();
+    private Timeout mTimeout;
 
     @Inject
     public ProximityCheck(
@@ -44,18 +43,12 @@ public class ProximityCheck implements Runnable {
         mSensor = sensor;
         mSensor.setTag("prox_check");
         mDelayableExecutor = delayableExecutor;
-        mListener = this::onProximityEvent;
+        mListener = event -> finishCheck(event, true /* cancelTimeout */);
     }
 
     /** Set a descriptive tag for the sensors registration. */
     public void setTag(String tag) {
         mSensor.setTag(tag);
-    }
-
-    @Override
-    public void run() {
-        unregister();
-        onProximityEvent(null);
     }
 
     /**
@@ -67,9 +60,11 @@ public class ProximityCheck implements Runnable {
             return;
         }
         mCallbacks.add(callback);
-        if (!mRegistered.getAndSet(true)) {
+        if (mTimeout == null) {
+            Timeout timeout = new Timeout();
+            mTimeout = timeout;
+            timeout.mCancel = mDelayableExecutor.executeDelayed(timeout, timeoutMs);
             mSensor.register(mListener);
-            mDelayableExecutor.executeDelayed(this, timeoutMs);
         }
     }
 
@@ -80,21 +75,35 @@ public class ProximityCheck implements Runnable {
         mSensor.destroy();
     }
 
-    private void unregister() {
-        mSensor.unregister(mListener);
-        mRegistered.set(false);
-    }
-
-    private void onProximityEvent(ThresholdSensorEvent proximityEvent) {
+    private void finishCheck(ThresholdSensorEvent proximityEvent, boolean cancelTimeout) {
+        Timeout timeout = mTimeout;
+        if (timeout == null) {
+            return;
+        }
+        mTimeout = null;
+        if (cancelTimeout) {
+            timeout.mCancel.run();
+        }
         // Move the callbacks to a local to avoid ConcurrentModificationException
         List<Consumer<Boolean>> oldCallbacks = mCallbacks;
         mCallbacks = new ArrayList<>();
         // Unregister from the ProximitySensor to ensure a re-entrant check will re-register
-        unregister();
+        mSensor.unregister(mListener);
         // Notify the callbacks
         oldCallbacks.forEach(
                 booleanConsumer ->
                         booleanConsumer.accept(
                                 proximityEvent == null ? null : proximityEvent.getBelow()));
+    }
+
+    private final class Timeout implements Runnable {
+        private Runnable mCancel;
+
+        @Override
+        public void run() {
+            if (mTimeout == this) {
+                finishCheck(null, false /* cancelTimeout */);
+            }
+        }
     }
 }
