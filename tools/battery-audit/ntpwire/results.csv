@@ -1,0 +1,10 @@
+variant,scenario,rounds,requests,replies,client_successes,client_failures
+upstream,SUCCESS,10,20,20,20,0
+upstream,REJECTED_REPLY,10,20,20,10,10
+upstream,NO_REPLY,10,20,10,10,10
+previous,SUCCESS,10,20,20,20,0
+previous,REJECTED_REPLY,10,20,20,10,10
+previous,NO_REPLY,10,20,10,10,10
+candidate,SUCCESS,10,10,10,10,0
+candidate,REJECTED_REPLY,10,20,20,10,10
+candidate,NO_REPLY,10,20,10,10,10
