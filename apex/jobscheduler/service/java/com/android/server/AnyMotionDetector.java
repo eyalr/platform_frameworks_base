@@ -166,7 +166,7 @@ public class AnyMotionDetector {
             if (DEBUG) {
                 Slog.d(TAG, "checkForAnyMotion(). mState = " + mState);
             }
-            if (mState != STATE_ACTIVE) {
+            if (mState != STATE_ACTIVE && mAccelSensor != null) {
                 mState = STATE_ACTIVE;
                 if (DEBUG) {
                     Slog.d(TAG, "Moved from STATE_INACTIVE to STATE_ACTIVE.");
@@ -209,13 +209,16 @@ public class AnyMotionDetector {
     @GuardedBy("mLock")
     private void startOrientationMeasurementLocked() {
         if (DEBUG) Slog.d(TAG, "startOrientationMeasurementLocked: mMeasurementInProgress=" +
-            mMeasurementInProgress + ", (mAccelSensor != null)=" + (mAccelSensor != null));
-        if (!mMeasurementInProgress && mAccelSensor != null) {
-            if (mSensorManager.registerListener(mListener, mAccelSensor,
+            mMeasurementInProgress);
+        if (!mMeasurementInProgress) {
+            if (!mSensorManager.registerListener(mListener, mAccelSensor,
                     SAMPLING_INTERVAL_MILLIS * 1000)) {
-                mMeasurementInProgress = true;
-                mRunningStats.reset();
+                // A failed registration leaves no measurement to time out or retry.
+                stop();
+                return;
             }
+            mMeasurementInProgress = true;
+            mRunningStats.reset();
             Message measurementTimeoutMsg = Message.obtain(mHandler, mMeasurementTimeout);
             mHandler.sendMessageDelayed(measurementTimeoutMsg, ACCELEROMETER_DATA_TIMEOUT_MILLIS);
             mMeasurementTimeoutIsActive = true;
