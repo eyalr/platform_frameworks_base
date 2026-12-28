@@ -72,7 +72,7 @@ class ProximitySensorImpl implements ProximitySensor {
     ThresholdSensorEvent mLastEvent;
     private boolean mRegistered;
     private final AtomicBoolean mAlerting = new AtomicBoolean();
-    private Runnable mCancelSecondaryRunnable;
+    private SecondaryPing mSecondaryPing;
     boolean mInitializedListeners = false;
     private boolean mSecondarySafe = false; // safe to skip primary sensor check and use secondary
     protected @DevicePostureController.DevicePostureInt int mDevicePosture;
@@ -83,29 +83,19 @@ class ProximitySensorImpl implements ProximitySensor {
             new ThresholdSensor.Listener() {
         @Override
         public void onThresholdCrossed(ThresholdSensorEvent event) {
-            // If we no longer have a "below" signal and the secondary sensor is not
-            // considered "safe", then we need to turn it off.
-            if (!mSecondarySafe
-                    && (mLastPrimaryEvent == null
-                    || !mLastPrimaryEvent.getBelow()
-                    || !event.getBelow())) {
-                chooseSensor();
+            cancelSecondaryPing();
+            if (!mSecondarySafe) {
                 if (mLastPrimaryEvent == null || !mLastPrimaryEvent.getBelow()) {
-                    // Only check the secondary as long as the primary thinks we're near.
-                    if (mCancelSecondaryRunnable != null) {
-                        mCancelSecondaryRunnable.run();
-                        mCancelSecondaryRunnable = null;
-                    }
+                    chooseSensor();
                     return;
-                } else {
-                    // Check this sensor again in a moment.
-                    mCancelSecondaryRunnable = mDelayableExecutor.executeDelayed(() -> {
-                        // This is safe because we know that mSecondaryThresholdSensor
-                        // is loaded, otherwise we wouldn't be here.
-                        mPrimaryThresholdSensor.pause();
-                        mSecondaryThresholdSensor.resume();
-                    },
-                        SECONDARY_PING_INTERVAL_MS);
+                }
+                if (!event.getBelow()) {
+                    chooseSensor();
+                    // Check this sensor again in a moment if the primary stays near.
+                    SecondaryPing ping = new SecondaryPing();
+                    mSecondaryPing = ping;
+                    ping.mCancel = mDelayableExecutor.executeDelayed(
+                            ping, SECONDARY_PING_INTERVAL_MS);
                 }
             }
             logDebug("Secondary sensor event: " + event.getBelow() + ".");
@@ -164,7 +154,13 @@ class ProximitySensorImpl implements ProximitySensor {
 
     @Override
     public void setSecondarySafe(boolean safe) {
-        mSecondarySafe = mSecondaryThresholdSensor.isLoaded() && safe;
+        boolean secondarySafe = mSecondaryThresholdSensor.isLoaded() && safe;
+        if (mSecondarySafe != secondarySafe) {
+            cancelSecondaryPing();
+            // The primary sensor's last reading is stale after switching away from it.
+            mLastPrimaryEvent = null;
+            mSecondarySafe = secondarySafe;
+        }
         chooseSensor();
     }
 
@@ -274,10 +270,7 @@ class ProximitySensorImpl implements ProximitySensor {
         logDebug("unregistering sensor listener");
         mPrimaryThresholdSensor.pause();
         mSecondaryThresholdSensor.pause();
-        if (mCancelSecondaryRunnable != null) {
-            mCancelSecondaryRunnable.run();
-            mCancelSecondaryRunnable = null;
-        }
+        cancelSecondaryPing();
         mLastPrimaryEvent = null;  // Forget what we know.
         mLastEvent = null;
         mRegistered = false;
@@ -314,9 +307,7 @@ class ProximitySensorImpl implements ProximitySensor {
         if (mSecondarySafe && mSecondaryThresholdSensor.isLoaded()) {
             logDebug("Primary sensor reported " + (event.getBelow() ? "near" : "far")
                     + ". Checking secondary.");
-            if (mCancelSecondaryRunnable == null) {
-                mSecondaryThresholdSensor.resume();
-            }
+            mSecondaryThresholdSensor.resume();
             return;
         }
 
@@ -326,12 +317,36 @@ class ProximitySensorImpl implements ProximitySensor {
             onSensorEvent(event);
         } else if (event.getBelow()) {  // Covered? Check secondary.
             logDebug("Primary sensor event: " + event.getBelow() + ". Checking secondary.");
-            if (mCancelSecondaryRunnable != null) {
-                mCancelSecondaryRunnable.run();
-            }
+            cancelSecondaryPing();
             mSecondaryThresholdSensor.resume();
         } else {  // Uncovered. Report immediately.
+            cancelSecondaryPing();
+            // The combined result can already be far, but the secondary may still be active.
+            chooseSensor();
             onSensorEvent(event);
+        }
+    }
+
+    private void cancelSecondaryPing() {
+        SecondaryPing ping = mSecondaryPing;
+        if (ping == null) {
+            return;
+        }
+        mSecondaryPing = null;
+        ping.mCancel.run();
+    }
+
+    private final class SecondaryPing implements Runnable {
+        private Runnable mCancel;
+
+        @Override
+        public void run() {
+            if (mSecondaryPing != this) {
+                return;
+            }
+            mSecondaryPing = null;
+            mPrimaryThresholdSensor.pause();
+            mSecondaryThresholdSensor.resume();
         }
     }
 
@@ -339,10 +354,6 @@ class ProximitySensorImpl implements ProximitySensor {
         mExecution.assertIsMainThread();
         if (mLastEvent != null && event.getBelow() == mLastEvent.getBelow()) {
             return;
-        }
-
-        if (!mSecondarySafe && !event.getBelow()) {
-            chooseSensor();
         }
 
         mLastEvent = event;

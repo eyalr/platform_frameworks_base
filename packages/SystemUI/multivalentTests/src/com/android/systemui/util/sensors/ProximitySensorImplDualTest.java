@@ -213,6 +213,54 @@ public class ProximitySensorImplDualTest extends SysuiTestCase {
     }
 
     @Test
+    public void primaryFarCancelsSecondaryRetryAndNextNearChecksImmediately() {
+        TestableListener listener = new TestableListener();
+        mProximitySensor.register(listener);
+
+        mThresholdSensorPrimary.triggerEvent(true, 0);
+        mThresholdSensorSecondary.triggerEvent(false, 1);
+        assertThat(mFakeExecutor.numPending()).isEqualTo(1);
+
+        mThresholdSensorPrimary.triggerEvent(false, 2);
+        assertThat(mFakeExecutor.numPending()).isEqualTo(0);
+        assertThat(mThresholdSensorPrimary.isPaused()).isFalse();
+        assertThat(mThresholdSensorSecondary.isPaused()).isTrue();
+        assertThat(listener.mCallCount).isEqualTo(1);
+
+        mThresholdSensorPrimary.triggerEvent(true, 3);
+        assertThat(mThresholdSensorSecondary.isPaused()).isFalse();
+        mThresholdSensorSecondary.triggerEvent(true, 4);
+        assertThat(listener.mLastEvent.getBelow()).isTrue();
+        assertThat(listener.mCallCount).isEqualTo(2);
+    }
+
+    @Test
+    public void switchingToSecondarySafeCancelsRetryAndRechecksPrimaryOnReturn() {
+        TestableListener listener = new TestableListener();
+        mProximitySensor.register(listener);
+
+        mThresholdSensorPrimary.triggerEvent(true, 0);
+        mThresholdSensorSecondary.triggerEvent(false, 1);
+        assertThat(mFakeExecutor.numPending()).isEqualTo(1);
+
+        mProximitySensor.setSecondarySafe(true);
+        assertThat(mFakeExecutor.numPending()).isEqualTo(0);
+        mThresholdSensorSecondary.triggerEvent(true, 2);
+        assertThat(listener.mLastEvent.getBelow()).isTrue();
+        mThresholdSensorSecondary.triggerEvent(false, 3);
+        assertThat(listener.mLastEvent.getBelow()).isFalse();
+
+        mProximitySensor.setSecondarySafe(false);
+        mThresholdSensorPrimary.triggerEvent(true, 4);
+        assertThat(mThresholdSensorSecondary.isPaused()).isFalse();
+        mThresholdSensorSecondary.triggerEvent(true, 5);
+        assertThat(listener.mLastEvent.getBelow()).isTrue();
+        mThresholdSensorPrimary.triggerEvent(false, 6);
+        assertThat(listener.mLastEvent.getBelow()).isFalse();
+        assertThat(mThresholdSensorSecondary.isPaused()).isTrue();
+    }
+
+    @Test
     public void testUnregister() {
         TestableListener listener = new TestableListener();
 
