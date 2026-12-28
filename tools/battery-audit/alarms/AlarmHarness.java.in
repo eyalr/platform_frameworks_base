@@ -66,6 +66,16 @@ public class AlarmHarness {
                 "ordinary alarms subsequently delivered");
         require(store.contents().isEmpty(), "all alarms accounted for");
         require(store.removePendingAlarms(NOW + 1).isEmpty(), "empty store");
+
+        Alarm singleton = alarm(7, NOW, NOW + 501, true, true);
+        store.add(singleton);
+        require(store.removePendingAlarms(NOW).isEmpty(),
+                "standalone wakeup singleton deferred 501 ms before deadline");
+        require(store.contents().equals(List.of(singleton)), "deferred singleton retained");
+        require(store.removePendingAlarms(NOW + 1).equals(List.of(singleton)),
+                "standalone wakeup singleton delivered 500 ms before deadline");
+        require(store.contents().isEmpty(), "singleton removed on delivery");
+        require(store.removePendingAlarms(NOW + 1).isEmpty(), "singleton delivered only once");
     }
 
     private static void verify() {

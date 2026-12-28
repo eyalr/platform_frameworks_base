@@ -189,6 +189,10 @@ public class LazyAlarmStore implements AlarmStore {
                 standalonesOnly = true;
             }
         }
+        // With at most one alarm, there is no standalone conflict or ordering to resolve.
+        if (pending.isEmpty() || (pending.size() == 1 && (sendWakeups || !pending.get(0).wakeup))) {
+            return pending;
+        }
         final ArrayList<Alarm> toSend = new ArrayList<>();
         for (int i = pending.size() - 1; i >= 0; i--) {
             final Alarm pendingAlarm = pending.get(i);

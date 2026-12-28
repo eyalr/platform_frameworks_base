@@ -18,6 +18,12 @@ python3 verify_alarm_store.py /tmp/LazyAlarmStore.java > results.csv
 
 The runner checks the source blob, applies the patch in a temporary directory, and compiles extracted methods and fields directly from both versions of the Java source. The harness supplies a minimal alarm data object and the pinned standalone flag. The patch passed `git apply --check`, targeted fixtures, and 36,000 randomized differential deliveries comparing the exact delivered order and remaining store order, including wakeup and standalone filtering, time ties, and deadlines at the slop boundary.
 
+To verify a candidate source file directly against the pinned upstream source, pass `--candidate`. The targeted checks include a standalone wakeup singleton that stays pending 501 ms before its deadline and is delivered at 500 ms.
+
+```sh
+python3 verify_alarm_store.py /tmp/LazyAlarmStore.java --candidate /path/to/candidate/LazyAlarmStore.java --verify-only
+```
+
 ## Results
 
 The checked-in CSV reports median per-call thread CPU time across seven warmed samples on Linux x86-64 with OpenJDK 21. The synthetic workloads hold the configured number of future alarms and exercise three cases. The one-delivery case includes re-adding the consumed alarm during the timing window to keep queue size stable. The other cases keep their size without a re-add. The largest queues stress scaling with future entries. The source-level host harness isolates the store operation.

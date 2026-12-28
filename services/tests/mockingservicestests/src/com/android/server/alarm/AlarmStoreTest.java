@@ -156,6 +156,22 @@ public class AlarmStoreTest {
     }
 
     @Test
+    public void singletonWakeupIsDeliveredAtDeadlineAllowance() {
+        final Alarm wakeup = createWakeupAlarm(1_000, 1_000, AlarmManager.FLAG_STANDALONE);
+        mAlarmStore.add(wakeup);
+        final long deadline = wakeup.getMaxWhenElapsed();
+
+        assertTrue(mAlarmStore.removePendingAlarms(deadline - 501).isEmpty());
+        assertEquals(1, mAlarmStore.size());
+
+        final ArrayList<Alarm> pending = mAlarmStore.removePendingAlarms(deadline - 500);
+        assertEquals(1, pending.size());
+        assertEquals(wakeup, pending.get(0));
+        assertEquals(0, mAlarmStore.size());
+        assertTrue(mAlarmStore.removePendingAlarms(deadline).isEmpty());
+    }
+
+    @Test
     public void getNextWakeupDeliveryTime() {
         final Alarm a1to10 = createAlarm(1, 9);
         final Alarm a3to8wakeup = createWakeupAlarm(3, 5, 0);

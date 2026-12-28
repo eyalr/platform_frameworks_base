@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Apply the patch to pinned AOSP source and run both Java implementations."""
+"""Compare the pinned AOSP alarm store with the historical patch or a candidate file."""
 import argparse
 from pathlib import Path
 import re
@@ -50,6 +50,8 @@ def host_class(name, java):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("aosp_file", type=Path, help="original LazyAlarmStore.java")
+    parser.add_argument("--candidate", type=Path,
+                        help="compare this LazyAlarmStore.java directly")
     parser.add_argument("--verify-only", action="store_true")
     args = parser.parse_args()
     blob = subprocess.check_output(
@@ -61,13 +63,16 @@ def main():
     template = (HERE / "AlarmHarness.java.in").read_text()
     with tempfile.TemporaryDirectory(prefix="lazy-alarm-store-") as working:
         root = Path(working)
-        source = root / SOURCE_PATH
-        source.parent.mkdir(parents=True)
-        source.write_text(before)
-        patch = str(HERE / "lazy_alarm_store.patch")
-        subprocess.run(["git", "apply", "--check", patch], cwd=root, check=True)
-        subprocess.run(["git", "apply", patch], cwd=root, check=True)
-        after = source.read_text()
+        if args.candidate is None:
+            source = root / SOURCE_PATH
+            source.parent.mkdir(parents=True)
+            source.write_text(before)
+            patch = str(HERE / "lazy_alarm_store.patch")
+            subprocess.run(["git", "apply", "--check", patch], cwd=root, check=True)
+            subprocess.run(["git", "apply", patch], cwd=root, check=True)
+            after = source.read_text()
+        else:
+            after = args.candidate.read_text()
         harness = root / "AlarmHarness.java"
         harness.write_text(
             template.replace("/* GENERATED_BEFORE */", host_class("Before", before))
