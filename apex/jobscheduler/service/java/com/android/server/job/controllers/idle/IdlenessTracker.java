@@ -48,6 +48,12 @@ public interface IdlenessTracker {
     /** Process the specified constant and update internal constants if relevant. */
     void processConstant(@NonNull DeviceConfig.Properties properties, @NonNull String key);
 
+    /** Called under the JobScheduler lock when a consumer may need an idle wakeup. */
+    default void setIdleCheckWakeupRequired(boolean wakeupRequired) {}
+
+    /** Records a due non-wakeup idle transition under the JobScheduler lock. */
+    default void updateDeferredIdleState(long nowElapsed) {}
+
     /** Called when the battery state changes. */
     void onBatteryStateChanged(boolean isCharging, boolean isBatteryNotLow);
 

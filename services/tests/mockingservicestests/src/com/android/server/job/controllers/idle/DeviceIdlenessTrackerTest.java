@@ -28,6 +28,8 @@ import static com.android.server.job.JobSchedulerService.sElapsedRealtimeClock;
 import static com.android.server.job.controllers.idle.DeviceIdlenessTracker.KEY_INACTIVITY_IDLE_THRESHOLD_MS;
 import static com.android.server.job.controllers.idle.DeviceIdlenessTracker.KEY_INACTIVITY_STABLE_POWER_IDLE_THRESHOLD_MS;
 
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -71,6 +73,7 @@ public class DeviceIdlenessTrackerTest {
     private DeviceIdlenessTracker mDeviceIdlenessTracker;
     private JobSchedulerService.Constants mConstants = new JobSchedulerService.Constants();
     private BroadcastReceiver mBroadcastReceiver;
+    private IdlenessListener mIdleListener;
     private DeviceConfig.Properties.Builder mDeviceConfigPropertiesBuilder =
             new DeviceConfig.Properties.Builder(DeviceConfig.NAMESPACE_JOB_SCHEDULER);;
 
@@ -108,6 +111,8 @@ public class DeviceIdlenessTrackerTest {
         doReturn((int) (17 * MINUTE_IN_MILLIS)).when(mResources).getInteger(
                 com.android.internal.R.integer
                         .config_jobSchedulerInactivityIdleThresholdOnStablePower);
+        doReturn((int) MINUTE_IN_MILLIS).when(mResources).getInteger(
+                com.android.internal.R.integer.config_jobSchedulerIdleWindowSlop);
         doReturn(mPowerManager).when(() -> LocalServices.getService(PowerManager.class));
 
         // Freeze the clocks at 24 hours after this moment in time. Several tests create sessions
@@ -128,8 +133,8 @@ public class DeviceIdlenessTrackerTest {
         ArgumentCaptor<BroadcastReceiver> broadcastReceiverCaptor =
                 ArgumentCaptor.forClass(BroadcastReceiver.class);
         mDeviceIdlenessTracker = new DeviceIdlenessTracker();
-        mDeviceIdlenessTracker.startTracking(mContext,
-                mJobSchedulerService, mock(IdlenessListener.class));
+        mIdleListener = mock(IdlenessListener.class);
+        mDeviceIdlenessTracker.startTracking(mContext, mJobSchedulerService, mIdleListener);
 
         verify(mContext).registerReceiver(broadcastReceiverCaptor.capture(), any(), any(), any());
         mBroadcastReceiver = broadcastReceiverCaptor.getValue();
@@ -277,5 +282,105 @@ public class DeviceIdlenessTrackerTest {
         inOrder.verify(mAlarmManager, never())
                 .setWindow(anyInt(), anyLong(), anyLong(), anyString(),
                         eq(AppSchedulingModuleThread.getExecutor()), any());
+    }
+
+    @Test
+    public void testWakeupDemandChangesPreserveDeadlineAndWindow() {
+        setDeviceConfigLong(KEY_INACTIVITY_IDLE_THRESHOLD_MS, 10 * MINUTE_IN_MILLIS);
+        mDeviceIdlenessTracker.setIdleCheckWakeupRequired(false);
+        mBroadcastReceiver.onReceive(mContext, new Intent(Intent.ACTION_SCREEN_OFF));
+        long deadline = sElapsedRealtimeClock.millis() + 10 * MINUTE_IN_MILLIS;
+
+        InOrder inOrder = inOrder(mAlarmManager);
+        inOrder.verify(mAlarmManager).setWindow(eq(AlarmManager.ELAPSED_REALTIME), eq(deadline),
+                eq(MINUTE_IN_MILLIS), eq("JS idleness"), eq(AppSchedulingModuleThread.getExecutor()),
+                any());
+
+        advanceElapsedClock(MINUTE_IN_MILLIS);
+        mDeviceIdlenessTracker.setIdleCheckWakeupRequired(true);
+        inOrder.verify(mAlarmManager).setWindow(eq(AlarmManager.ELAPSED_REALTIME_WAKEUP),
+                eq(deadline), eq(MINUTE_IN_MILLIS), eq("JS idleness"),
+                eq(AppSchedulingModuleThread.getExecutor()), any());
+
+        advanceElapsedClock(MINUTE_IN_MILLIS);
+        mDeviceIdlenessTracker.setIdleCheckWakeupRequired(false);
+        inOrder.verify(mAlarmManager).setWindow(eq(AlarmManager.ELAPSED_REALTIME), eq(deadline),
+                eq(MINUTE_IN_MILLIS), eq("JS idleness"),
+                eq(AppSchedulingModuleThread.getExecutor()), any());
+    }
+
+    @Test
+    public void testDemandAfterDeferredDeadlineRecordsLogicalIdleTime() {
+        setDeviceConfigLong(KEY_INACTIVITY_IDLE_THRESHOLD_MS, MINUTE_IN_MILLIS);
+        mDeviceIdlenessTracker.setIdleCheckWakeupRequired(false);
+        mBroadcastReceiver.onReceive(mContext, new Intent(Intent.ACTION_SCREEN_OFF));
+        final long logicalIdleElapsed = sElapsedRealtimeClock.millis() + 2 * MINUTE_IN_MILLIS;
+
+        assertFalse(mDeviceIdlenessTracker.isIdle());
+        advanceElapsedClock(2 * MINUTE_IN_MILLIS);
+        mDeviceIdlenessTracker.setIdleCheckWakeupRequired(true);
+        assertTrue(mDeviceIdlenessTracker.isIdle());
+
+        verify(mIdleListener).reportNewIdleState(true, logicalIdleElapsed);
+        verify(mAlarmManager, never()).setWindow(eq(AlarmManager.ELAPSED_REALTIME_WAKEUP),
+                anyLong(), anyLong(), anyString(), eq(AppSchedulingModuleThread.getExecutor()),
+                any());
+    }
+
+    @Test
+    public void testDeferredAlarmCallbackCannotEnterIdleEarlyAfterScreenCycle() {
+        setDeviceConfigLong(KEY_INACTIVITY_IDLE_THRESHOLD_MS, MINUTE_IN_MILLIS);
+        mDeviceIdlenessTracker.setIdleCheckWakeupRequired(false);
+        mBroadcastReceiver.onReceive(mContext, new Intent(Intent.ACTION_SCREEN_OFF));
+
+        ArgumentCaptor<AlarmManager.OnAlarmListener> listener =
+                ArgumentCaptor.forClass(AlarmManager.OnAlarmListener.class);
+        verify(mAlarmManager).setWindow(eq(AlarmManager.ELAPSED_REALTIME), anyLong(), anyLong(),
+                anyString(), eq(AppSchedulingModuleThread.getExecutor()), listener.capture());
+
+        advanceElapsedClock(MINUTE_IN_MILLIS / 2);
+        mBroadcastReceiver.onReceive(mContext, new Intent(Intent.ACTION_SCREEN_ON));
+        mBroadcastReceiver.onReceive(mContext, new Intent(Intent.ACTION_SCREEN_OFF));
+        advanceElapsedClock(MINUTE_IN_MILLIS / 2);
+
+        listener.getValue().onAlarm();
+        assertFalse(mDeviceIdlenessTracker.isIdle());
+        verify(mIdleListener, never()).reportNewIdleState(eq(true), anyLong());
+    }
+
+    @Test
+    public void testScreenOnRecordsDeferredEntryBeforeExit() {
+        setDeviceConfigLong(KEY_INACTIVITY_IDLE_THRESHOLD_MS, MINUTE_IN_MILLIS);
+        mDeviceIdlenessTracker.setIdleCheckWakeupRequired(false);
+        mBroadcastReceiver.onReceive(mContext, new Intent(Intent.ACTION_SCREEN_OFF));
+        final long logicalIdleElapsed = sElapsedRealtimeClock.millis() + 2 * MINUTE_IN_MILLIS;
+
+        advanceElapsedClock(2 * MINUTE_IN_MILLIS);
+        mBroadcastReceiver.onReceive(mContext, new Intent(Intent.ACTION_SCREEN_ON));
+        assertFalse(mDeviceIdlenessTracker.isIdle());
+
+        InOrder inOrder = inOrder(mIdleListener);
+        inOrder.verify(mIdleListener).reportNewIdleState(true, logicalIdleElapsed);
+        inOrder.verify(mIdleListener).reportNewIdleState(false);
+    }
+
+    @Test
+    public void testUnplugDuringPendingShortWindowMovesDeadline() {
+        setDeviceConfigLong(KEY_INACTIVITY_IDLE_THRESHOLD_MS, 10 * MINUTE_IN_MILLIS);
+        setDeviceConfigLong(KEY_INACTIVITY_STABLE_POWER_IDLE_THRESHOLD_MS,
+                5 * MINUTE_IN_MILLIS);
+        mDeviceIdlenessTracker.setIdleCheckWakeupRequired(false);
+        setBatteryState(true, true);
+        mBroadcastReceiver.onReceive(mContext, new Intent(Intent.ACTION_SCREEN_OFF));
+        final long deadlineOnBattery = sElapsedRealtimeClock.millis() + 10 * MINUTE_IN_MILLIS;
+
+        advanceElapsedClock(5 * MINUTE_IN_MILLIS + MINUTE_IN_MILLIS / 2);
+        setBatteryState(false, false);
+        mDeviceIdlenessTracker.setIdleCheckWakeupRequired(true);
+
+        assertFalse(mDeviceIdlenessTracker.isIdle());
+        verify(mAlarmManager).setWindow(eq(AlarmManager.ELAPSED_REALTIME_WAKEUP),
+                eq(deadlineOnBattery), eq(MINUTE_IN_MILLIS), eq("JS idleness"),
+                eq(AppSchedulingModuleThread.getExecutor()), any());
     }
 }

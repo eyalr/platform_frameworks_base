@@ -29,4 +29,9 @@ public interface IdlenessListener {
      * so jobs with idle constraints should not be run.
      */
     void reportNewIdleState(boolean deviceIsIdle);
+
+    /** Reports a logical idle transition whose notification may have been deferred. */
+    default void reportNewIdleState(boolean deviceIsIdle, long stateChangedElapsed) {
+        reportNewIdleState(deviceIsIdle);
+    }
 }

@@ -62,11 +62,11 @@ public final class DeviceIdlenessTracker extends BroadcastReceiver implements Id
     private static final String KEY_IDLE_WINDOW_SLOP_MS =
             IC_DIT_CONSTANT_PREFIX + "idle_window_slop_ms";
 
+    private Object mLock;
     private AlarmManager mAlarm;
     private PowerManager mPowerManager;
 
-    // After construction, mutations of idle/screen-on/projection states will only happen
-    // on the JobScheduler thread, either in onReceive(), in an alarm callback, or in on.*Changed.
+    // The JobScheduler lock serializes idle signals with job and policy changes.
     private long mInactivityIdleThreshold;
     private long mInactivityStablePowerIdleThreshold;
     private long mIdleWindowSlop;
@@ -76,6 +76,7 @@ public final class DeviceIdlenessTracker extends BroadcastReceiver implements Id
     private boolean mScreenOn;
     private boolean mDockIdle;
     private boolean mProjectionActive;
+    private boolean mIdleCheckWakeupRequired = true;
 
     /**
      * Time (in the elapsed realtime timebase) when the idleness check was scheduled. This should
@@ -86,13 +87,21 @@ public final class DeviceIdlenessTracker extends BroadcastReceiver implements Id
      * Time (in the elapsed realtime timebase) when the device can be considered idle.
      */
     private long mIdleStartElapsed = Long.MAX_VALUE;
+    private long mIdleWindowEndElapsed = Long.MAX_VALUE;
 
     private IdlenessListener mIdleListener;
     private final UiModeManager.OnProjectionStateChangedListener mOnProjectionStateChangedListener =
             this::onProjectionStateChanged;
 
-    private AlarmManager.OnAlarmListener mIdleAlarmListener = () -> {
-        handleIdleTrigger();
+    private final AlarmManager.OnAlarmListener mIdleAlarmListener = () -> {
+        synchronized (mLock) {
+            final long nowElapsed = sElapsedRealtimeClock.millis();
+            // The executor may already have a callback queued for a superseded alarm.
+            if (nowElapsed >= mIdleStartElapsed) {
+                handleIdleTrigger(mIdleCheckWakeupRequired ? nowElapsed
+                        : Math.min(nowElapsed, mIdleWindowEndElapsed));
+            }
+        }
     };
 
     public DeviceIdlenessTracker() {
@@ -103,12 +112,43 @@ public final class DeviceIdlenessTracker extends BroadcastReceiver implements Id
 
     @Override
     public boolean isIdle() {
-        return mIdle;
+        return mIdle || (!mIdleCheckWakeupRequired && mIdleWindowEndElapsed != Long.MAX_VALUE
+                && sElapsedRealtimeClock.millis() >= mIdleWindowEndElapsed);
+    }
+
+    @Override
+    public void setIdleCheckWakeupRequired(boolean wakeupRequired) {
+        if (mIdleCheckWakeupRequired == wakeupRequired) {
+            return;
+        }
+        final long nowElapsed = sElapsedRealtimeClock.millis();
+        updateDeferredIdleState(nowElapsed);
+        mIdleCheckWakeupRequired = wakeupRequired;
+        if (!mIdle && mIdleStartElapsed != Long.MAX_VALUE) {
+            if (nowElapsed >= mIdleWindowEndElapsed) {
+                triggerIdleNow();
+            } else {
+                // Preserve the remaining part of the original inactivity alarm window.
+                scheduleIdleAlarm(nowElapsed);
+            }
+        }
+    }
+
+    @Override
+    public void updateDeferredIdleState(long nowElapsed) {
+        // A wakeup alarm could have been batched anywhere in its window. In particular,
+        // a stable-power alarm is still eligible for rescheduling if power drops in the
+        // window before delivery. Only synthesize a transition after the window has elapsed.
+        if (!mIdleCheckWakeupRequired && !mIdle && nowElapsed >= mIdleWindowEndElapsed) {
+            mAlarm.cancel(mIdleAlarmListener);
+            handleIdleTrigger(mIdleWindowEndElapsed);
+        }
     }
 
     @Override
     public void startTracking(Context context, JobSchedulerService service,
             IdlenessListener listener) {
+        mLock = service.getLock();
         mIdleListener = listener;
         mInactivityIdleThreshold = context.getResources().getInteger(
                 com.android.internal.R.integer.config_jobSchedulerInactivityIdleThreshold);
@@ -179,6 +219,7 @@ public final class DeviceIdlenessTracker extends BroadcastReceiver implements Id
     public void onBatteryStateChanged(boolean isCharging, boolean isBatteryNotLow) {
         final boolean isStablePower = isCharging && isBatteryNotLow;
         if (mIsStablePower != isStablePower) {
+            updateDeferredIdleState(sElapsedRealtimeClock.millis());
             mIsStablePower = isStablePower;
             maybeScheduleIdlenessCheck("stable power changed");
         }
@@ -186,24 +227,27 @@ public final class DeviceIdlenessTracker extends BroadcastReceiver implements Id
 
     private void onProjectionStateChanged(@UiModeManager.ProjectionType int activeProjectionTypes,
             Set<String> projectingPackages) {
-        boolean projectionActive = activeProjectionTypes != PROJECTION_TYPE_NONE;
-        if (mProjectionActive == projectionActive) {
-            return;
-        }
-        if (DEBUG) {
-            Slog.v(TAG, "Projection state changed: " + projectionActive);
-        }
-        mProjectionActive = projectionActive;
-        if (mProjectionActive) {
-            exitIdle();
-        } else {
-            maybeScheduleIdlenessCheck("Projection ended");
+        synchronized (mLock) {
+            boolean projectionActive = activeProjectionTypes != PROJECTION_TYPE_NONE;
+            if (mProjectionActive == projectionActive) {
+                return;
+            }
+            if (DEBUG) {
+                Slog.v(TAG, "Projection state changed: " + projectionActive);
+            }
+            updateDeferredIdleState(sElapsedRealtimeClock.millis());
+            mProjectionActive = projectionActive;
+            if (mProjectionActive) {
+                exitIdle();
+            } else {
+                maybeScheduleIdlenessCheck("Projection ended");
+            }
         }
     }
 
     @Override
     public void dump(PrintWriter pw) {
-        pw.print("  mIdle: "); pw.println(mIdle);
+        pw.print("  mIdle: "); pw.println(isIdle());
         pw.print("  mScreenOn: "); pw.println(mScreenOn);
         pw.print("  mIsStablePower: "); pw.println(mIsStablePower);
         pw.print("  mDockIdle: "); pw.println(mDockIdle);
@@ -219,7 +263,7 @@ public final class DeviceIdlenessTracker extends BroadcastReceiver implements Id
                 StateControllerProto.IdleController.IdlenessTracker.DEVICE_IDLENESS_TRACKER);
 
         proto.write(StateControllerProto.IdleController.IdlenessTracker.DeviceIdlenessTracker.IS_IDLE,
-                mIdle);
+                isIdle());
         proto.write(
                 StateControllerProto.IdleController.IdlenessTracker.DeviceIdlenessTracker.IS_SCREEN_ON,
                 mScreenOn);
@@ -248,7 +292,13 @@ public final class DeviceIdlenessTracker extends BroadcastReceiver implements Id
 
     @Override
     public void onReceive(Context context, Intent intent) {
-        final String action = intent.getAction();
+        synchronized (mLock) {
+            onReceiveLocked(intent.getAction());
+        }
+    }
+
+    private void onReceiveLocked(String action) {
+        updateDeferredIdleState(sElapsedRealtimeClock.millis());
         if (DEBUG) {
             Slog.v(TAG, "Received action: " + action);
         }
@@ -293,7 +343,7 @@ public final class DeviceIdlenessTracker extends BroadcastReceiver implements Id
                 maybeScheduleIdlenessCheck(action);
                 break;
             case ActivityManagerService.ACTION_TRIGGER_IDLE:
-                handleIdleTrigger();
+                triggerIdleNow();
                 break;
         }
     }
@@ -315,7 +365,7 @@ public final class DeviceIdlenessTracker extends BroadcastReceiver implements Id
                         Slog.v(TAG, "Previous idle check @ " + mIdlenessCheckScheduledElapsed
                                 + " allows device to be idle now");
                     }
-                    handleIdleTrigger();
+                    triggerIdleNow();
                     return;
                 }
             } else {
@@ -329,35 +379,50 @@ public final class DeviceIdlenessTracker extends BroadcastReceiver implements Id
                 return;
             }
             mIdleStartElapsed = when;
+            mIdleWindowEndElapsed = when + mIdleWindowSlop;
             if (DEBUG) {
                 Slog.v(TAG, "Scheduling idle : " + reason + " now:" + nowElapsed
                         + " checkElapsed=" + mIdlenessCheckScheduledElapsed
                         + " when=" + mIdleStartElapsed);
             }
-            mAlarm.setWindow(AlarmManager.ELAPSED_REALTIME_WAKEUP,
-                    mIdleStartElapsed, mIdleWindowSlop, "JS idleness",
-                    AppSchedulingModuleThread.getExecutor(), mIdleAlarmListener);
+            scheduleIdleAlarm(nowElapsed);
         }
+    }
+
+    private void scheduleIdleAlarm(long nowElapsed) {
+        final int type = mIdleCheckWakeupRequired
+                ? AlarmManager.ELAPSED_REALTIME_WAKEUP : AlarmManager.ELAPSED_REALTIME;
+        final long when = Math.max(nowElapsed, mIdleStartElapsed);
+        mAlarm.setWindow(type, when, mIdleWindowEndElapsed - when, "JS idleness",
+                AppSchedulingModuleThread.getExecutor(), mIdleAlarmListener);
     }
 
     private void exitIdle() {
         mAlarm.cancel(mIdleAlarmListener);
         mIdlenessCheckScheduledElapsed = -1;
         mIdleStartElapsed = Long.MAX_VALUE;
+        mIdleWindowEndElapsed = Long.MAX_VALUE;
         if (mIdle) {
             mIdle = false;
             mIdleListener.reportNewIdleState(false);
         }
     }
 
-    private void handleIdleTrigger() {
-        // idle time starts now. Do not set mIdle if screen is on.
+    private void triggerIdleNow() {
+        if (!mIdle && mIdleStartElapsed != Long.MAX_VALUE) {
+            mAlarm.cancel(mIdleAlarmListener);
+        }
+        handleIdleTrigger(sElapsedRealtimeClock.millis());
+    }
+
+    private void handleIdleTrigger(long idleStartedElapsed) {
+        // Do not set mIdle when the device is in use.
         if (!mIdle && (!mScreenOn || mDockIdle) && !mProjectionActive) {
             if (DEBUG) {
                 Slog.v(TAG, "Idle trigger fired @ " + sElapsedRealtimeClock.millis());
             }
             mIdle = true;
-            mIdleListener.reportNewIdleState(mIdle);
+            mIdleListener.reportNewIdleState(true, idleStartedElapsed);
         } else {
             if (DEBUG) {
                 Slog.v(TAG, "TRIGGER_IDLE received but not changing state; idle="

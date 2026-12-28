@@ -71,6 +71,7 @@ import com.android.server.utils.AlarmQueue;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Set;
+import java.util.function.LongConsumer;
 import java.util.function.Predicate;
 
 /**
@@ -132,6 +133,9 @@ public final class FlexibilityController extends StateController {
 
     @GuardedBy("mLock")
     private boolean mFlexibilityEnabled;
+
+    @GuardedBy("mLock")
+    private LongConsumer mIdleStateUpdater;
 
     /** Set of constraints that will be used in the flex policy. */
     @GuardedBy("mLock")
@@ -383,6 +387,9 @@ public final class FlexibilityController extends StateController {
         final int newAppliedConstraints = getFlagsAppliedConstraints(mSupportedFlexConstraints)
                 & mFcConfig.APPLIED_CONSTRAINTS;
         if (mAppliedConstraints != newAppliedConstraints) {
+            if (mIdleStateUpdater != null) {
+                mIdleStateUpdater.accept(sElapsedRealtimeClock.millis());
+            }
             mAppliedConstraints = newAppliedConstraints;
             final boolean newFlexibilityEnabled = mAppliedConstraints != 0;
             if (mFlexibilityEnabled != newFlexibilityEnabled) {
@@ -599,6 +606,13 @@ public final class FlexibilityController extends StateController {
         return true;
     }
 
+    /** Registers the device tracker to report deferred idle transitions before history writes. */
+    void setIdleStateUpdater(LongConsumer updater) {
+        synchronized (mLock) {
+            mIdleStateUpdater = updater;
+        }
+    }
+
     /**
      * Sets the controller's constraint to a given state.
      * Changes flexibility constraint satisfaction for affected jobs.
@@ -613,6 +627,12 @@ public final class FlexibilityController extends StateController {
             if (DEBUG) {
                 Slog.d(TAG, "setConstraintSatisfied: "
                         + " constraint: " + constraint + " state: " + state);
+            }
+
+            if (constraint != CONSTRAINT_IDLE && mIdleStateUpdater != null) {
+                // Record a due idle transition before changing the other constraints so the
+                // history reflects which constraints were satisfied together.
+                mIdleStateUpdater.accept(nowElapsed);
             }
 
             // Mark now as the last time we saw this set of constraints.

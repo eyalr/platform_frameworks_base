@@ -60,6 +60,9 @@ public final class IdleController extends RestrictingController implements Idlen
         super(service);
         initIdleStateTracker();
         mFlexibilityController = flexibilityController;
+        if (mIdleTracker instanceof DeviceIdlenessTracker) {
+            mFlexibilityController.setIdleStateUpdater(mIdleTracker::updateDeferredIdleState);
+        }
     }
 
     /**
@@ -69,6 +72,10 @@ public final class IdleController extends RestrictingController implements Idlen
     public void maybeStartTrackingJobLocked(JobStatus taskStatus, JobStatus lastJob) {
         if (taskStatus.hasIdleConstraint()) {
             final long nowElapsed = sElapsedRealtimeClock.millis();
+            if (mTrackedTasks.isEmpty()) {
+                // Catch up before adding the first job so it gets the current state below.
+                mIdleTracker.setIdleCheckWakeupRequired(true);
+            }
             mTrackedTasks.add(taskStatus);
             taskStatus.setTrackingController(JobStatus.TRACKING_IDLE);
             taskStatus.setIdleConstraintSatisfied(nowElapsed, mIdleTracker.isIdle());
@@ -84,6 +91,9 @@ public final class IdleController extends RestrictingController implements Idlen
     public void maybeStopTrackingJobLocked(JobStatus taskStatus, JobStatus incomingJob) {
         if (taskStatus.clearTrackingController(JobStatus.TRACKING_IDLE)) {
             mTrackedTasks.remove(taskStatus);
+            if (mTrackedTasks.isEmpty()) {
+                updateIdleCheckWakeupLocked();
+            }
         }
     }
 
@@ -102,6 +112,20 @@ public final class IdleController extends RestrictingController implements Idlen
 
     @Override
     @GuardedBy("mLock")
+    public void onConstantsUpdatedLocked() {
+        updateIdleCheckWakeupLocked();
+    }
+
+    @GuardedBy("mLock")
+    private void updateIdleCheckWakeupLocked() {
+        // Flex can react to an idle transition and uses prior idle combinations to estimate
+        // which constraints are likely to be satisfied again.
+        mIdleTracker.setIdleCheckWakeupRequired(
+                !mTrackedTasks.isEmpty() || mFlexibilityController.isEnabled());
+    }
+
+    @Override
+    @GuardedBy("mLock")
     public void onBatteryStateChangedLocked() {
         mIdleTracker.onBatteryStateChanged(
                 mService.isBatteryCharging(), mService.isBatteryNotLow());
@@ -113,17 +137,28 @@ public final class IdleController extends RestrictingController implements Idlen
     @Override
     public void reportNewIdleState(boolean isIdle) {
         synchronized (mLock) {
-            logDeviceWideConstraintStateToStatsd(JobStatus.CONSTRAINT_IDLE, isIdle);
+            reportNewIdleStateLocked(isIdle, sElapsedRealtimeClock.millis());
+        }
+    }
 
-            final long nowElapsed = sElapsedRealtimeClock.millis();
-            mFlexibilityController.setConstraintSatisfied(
-                    JobStatus.CONSTRAINT_IDLE, isIdle, nowElapsed);
-            for (int i = mTrackedTasks.size()-1; i >= 0; i--) {
-                mTrackedTasks.valueAt(i).setIdleConstraintSatisfied(nowElapsed, isIdle);
-            }
-            if (!mTrackedTasks.isEmpty()) {
-                mStateChangedListener.onControllerStateChanged(mTrackedTasks);
-            }
+    @Override
+    public void reportNewIdleState(boolean isIdle, long stateChangedElapsed) {
+        synchronized (mLock) {
+            reportNewIdleStateLocked(isIdle, stateChangedElapsed);
+        }
+    }
+
+    @GuardedBy("mLock")
+    private void reportNewIdleStateLocked(boolean isIdle, long stateChangedElapsed) {
+        logDeviceWideConstraintStateToStatsd(JobStatus.CONSTRAINT_IDLE, isIdle);
+
+        mFlexibilityController.setConstraintSatisfied(
+                JobStatus.CONSTRAINT_IDLE, isIdle, stateChangedElapsed);
+        for (int i = mTrackedTasks.size() - 1; i >= 0; i--) {
+            mTrackedTasks.valueAt(i).setIdleConstraintSatisfied(stateChangedElapsed, isIdle);
+        }
+        if (!mTrackedTasks.isEmpty()) {
+            mStateChangedListener.onControllerStateChanged(mTrackedTasks);
         }
     }
 
@@ -146,6 +181,7 @@ public final class IdleController extends RestrictingController implements Idlen
 
     @Override
     public void startTrackingLocked() {
+        updateIdleCheckWakeupLocked();
         mIdleTracker.startTracking(mContext, mService, this);
     }
 
