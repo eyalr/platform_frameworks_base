@@ -1,5 +1,7 @@
 # Where Android could save battery on a Pixel
 
+Start with the [mixed workload rerun](mixed-workloads.md) for a comparison of the isolated tests, shared wakeups, captured traffic and the limits of the energy estimates. The [phone protocol](energy/README.md#counterbalanced-phone-study) checks work completed and order effects when comparing three builds.
+
 **Both platform scroll directions now reuse the last hardware recording during a stationary stretch.** In an isolated one-second hold at 120 Hz, the host replay needed 2 recordings instead of 120. The performance branch also preserves a matching bound content sync when connectivity returns. No Pixel battery-life improvement has been measured.
 
 This review uses public Android 17 QPR2 sources. No retail phone was connected, no device settings were changed and no Android image was built. The source changes are on [the framework branch](https://github.com/eyalr/platform_frameworks_base/tree/perf/android17-battery) and [the Launcher3 branch](https://github.com/eyalr/platform_packages_apps_Launcher3/tree/perf/android17-battery). The public launcher is Launcher3 with Quickstep. Google's [proprietary Pixel Launcher](https://9to5google.com/2022/07/19/lawnchair-takes-pixel-launcher-code/) and the shipping device's runtime configuration could differ.
