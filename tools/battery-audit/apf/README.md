@@ -1,6 +1,6 @@
 # Wi-Fi wakeup opportunities in Android Packet Filter
 
-**[Current results with room for every filter](available-space.md)** cover repeated IPv6 router advertisements and multicast listener reports. The [NetworkStack branch](https://github.com/eyalr/platform_packages_modules_NetworkStack/tree/perf/android17-battery) contains both changes and the earlier sizing fix. The capacity experiment below reproduces the sizing fix in isolation.
+**[Quiet Wi-Fi results](quiet.md)** compare upstream, the preceding fork and the new [NetworkStack branch](https://github.com/eyalr/platform_packages_modules_NetworkStack/tree/perf/android17-battery) on periodic IPv6 multicast queries and router refreshes. The [previous comparison](available-space.md) covers equivalent router advertisements and multicast listener reports with room for every filter. The capacity experiment below reproduces the original sizing fix in isolation.
 
 ## Fitting more router advertisements
 
@@ -103,7 +103,7 @@ python3 device.py compare before-apf.json after-apf.json
 python3 ../energy/idle_window.py compare before-power.json after-power.json
 ```
 
-APF reads sit outside the power window so their collection overhead stays outside it. Only count test traffic inside the common interval. Match the boot digest and check the timestamps. The helper reports total packets and passed and dropped RAs. Version 2 adds `PASSED_IPV6_HOPOPTS` and `DROPPED_IPV6_MLD_REPORT`. The former includes other hop-by-hop traffic. The latter can include v1 reports and Done messages under full MLD offload. Use a controlled workload to isolate MLDv2. The helper still accepts pairs of version 1 captures.
+APF reads sit outside the power window so their collection overhead stays outside it. Only count test traffic inside the common interval. Match the boot digest and check the timestamps. The helper reports total packets and passed and dropped RAs. Version 2 adds `PASSED_IPV6_HOPOPTS` and `DROPPED_IPV6_MLD_REPORT`. The former includes other hop-by-hop traffic. The latter can include v1 reports and Done messages under full MLD offload. Version 3 also records `DROPPED_IPV6_MLD_V1_GENERAL_QUERY_REPLIED` and `DROPPED_IPV6_MLD_V2_GENERAL_QUERY_REPLIED`. These count queries answered by APF. Verify report delivery independently on the access point. The helper still accepts matched pairs of version 1 or version 2 captures.
 
 The comparison rejects mixed versions, a changed program ID, boot changes, backwards counters and stale-program warnings. A reset that reuses the same program ID and recovers all counter values between reads can escape detection. Repeat shorter stable intervals if the filter is frequently reinstalled. A stable-program comparison excludes relearning events. Use the independent power window across the full traffic sequence to include the cost of reinstalls.
 

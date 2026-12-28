@@ -15,9 +15,17 @@ UPTIME = re.compile(r"(\d+)\.(\d{2}) \d+\.\d{2}")
 COUNTER = re.compile(r"([A-Z][A-Z0-9_]+): (\d{1,10})( \[[^\]]+\])?")
 RA_COUNTERS = ("PASSED_RA", "DROPPED_RA")
 MLD_COUNTERS = ("PASSED_IPV6_HOPOPTS", "DROPPED_IPV6_MLD_REPORT")
+MLD_REPLY_COUNTERS = (
+    "DROPPED_IPV6_MLD_V1_GENERAL_QUERY_REPLIED",
+    "DROPPED_IPV6_MLD_V2_GENERAL_QUERY_REPLIED",
+)
 # A packet can increment at most one of the retained outcome counters.
-OUTCOME_COUNTERS = {1: RA_COUNTERS, 2: (*RA_COUNTERS, *MLD_COUNTERS)}
-SNAPSHOT_VERSION = 2
+OUTCOME_COUNTERS = {
+    1: RA_COUNTERS,
+    2: (*RA_COUNTERS, *MLD_COUNTERS),
+    3: (*RA_COUNTERS, *MLD_COUNTERS, *MLD_REPLY_COUNTERS),
+}
+SNAPSHOT_VERSION = 3
 AGE_COUNTERS = ("FILTER_AGE_SECONDS", "FILTER_AGE_16384THS")
 MAX_UPTIME_CS = 24 * 60 * 60 * 100
 CAPTURE = (
@@ -150,11 +158,16 @@ def compare(before, after):
         "PASSED_RA counts host-delivery opportunities. Device resumes and energy "
         "are measured separately."
     )
-    if version == SNAPSHOT_VERSION:
+    if version >= 2:
         interpretation += (
             " PASSED_IPV6_HOPOPTS counts all packets passed by the IPv6 Hop-by-Hop fallback."
             " DROPPED_IPV6_MLD_REPORT may include MLDv1 reports and Done messages with full "
             "MLD offload enabled."
+        )
+    if version >= 3:
+        interpretation += (
+            " The MLDv1 and MLDv2 general-query reply counters count incoming queries answered "
+            "by APF without delivery to the host."
         )
     return {
         "interface": "wlan0",

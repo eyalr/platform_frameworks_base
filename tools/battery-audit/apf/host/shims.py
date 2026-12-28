@@ -24,6 +24,7 @@ java.net.InetAddress IPV6_ADDR_ANY = android.net.InetAddresses.parseNumericAddre
 
 SHIMS = {
     "android.annotation.NonNull": "public @interface NonNull {}",
+    "android.annotation.Nullable": "public @interface Nullable {}",
     "android.annotation.Hide": "public @interface Hide {}",
     "android.annotation.ChecksSdkIntAtLeast":
         "public @interface ChecksSdkIntAtLeast { int api(); }",
@@ -74,6 +75,38 @@ SHIMS = {
     "android.stats.connectivity.NetworkQuirkEvent": """
         public enum NetworkQuirkEvent {
             QE_APF_OVER_SIZE_FAILURE, QE_APF_GENERATE_FILTER_EXCEPTION
+        }""",
+    "android.net.MacAddress": """
+        public final class MacAddress {
+            private final byte[] bytes;
+            public MacAddress(byte[] bytes) { this.bytes = bytes.clone(); }
+            public byte[] toByteArray() { return bytes.clone(); }
+        }""",
+    "com.android.net.module.util.NetworkStackUtils": """
+        public final class NetworkStackUtils {
+            public static android.net.MacAddress ipv4MulticastToEthernetMulticast(
+                    java.net.Inet4Address address) {
+                byte[] ipv4 = address.getAddress();
+                return new android.net.MacAddress(new byte[] {1, 0, 0x5e,
+                        (byte) (ipv4[1] & 0x7f), ipv4[2], ipv4[3]});
+            }
+            public static android.net.MacAddress ipv6MulticastToEthernetMulticast(
+                    java.net.Inet6Address address) {
+                byte[] ipv6 = address.getAddress();
+                return new android.net.MacAddress(new byte[] {0x33, 0x33,
+                        ipv6[12], ipv6[13], ipv6[14], ipv6[15]});
+            }
+            public static java.net.Inet6Address ipv6AddressToSolicitedNodeMulticast(
+                    java.net.Inet6Address address) {
+                byte[] group = android.net.InetAddresses.parseNumericAddress("ff02::1:ff00:0")
+                        .getAddress();
+                System.arraycopy(address.getAddress(), 13, group, 13, 3);
+                try {
+                    return java.net.Inet6Address.getByAddress(null, group, 0);
+                } catch (java.net.UnknownHostException impossible) {
+                    throw new AssertionError(impossible);
+                }
+            }
         }""",
     "android.system.OsConstants": """
         public interface OsConstants {

@@ -1,0 +1,42 @@
+Native APF fixture checks passed: 5
+RA expiry and update checks passed: 381
+Constrained program size and admission checks passed: 21
+Host deliveries are wake opportunities. Physical resumes and energy were unmeasured.
+Modeled resume energy assumes 1 mJ per isolated resume and an isolated fraction of 0.25.
+apf	profile	variant	program_bytes	ra_rules	frames	host_deliveries	instructions	modeled_resume_mj
+4	ordinary	upstream	615	1	120	10	8280	2.5
+4	ordinary	combined	611	1	120	10	8300	2.5
+4	ordinary	candidate	611	1	120	10	8300	2.5
+4	ignored-pio	upstream	598	1	120	120	5640	30
+4	ignored-pio	combined	591	1	120	120	5880	30
+4	ignored-pio	candidate	591	1	120	13	8020	3.25
+4	already-expired	upstream	434	0	120	120	5160	30
+4	already-expired	combined	434	0	120	120	5160	30
+4	already-expired	candidate	434	0	120	120	5160	30
+4	no-kernel-minimum	upstream	589	1	120	120	5640	30
+4	no-kernel-minimum	combined	585	1	120	120	5880	30
+4	no-kernel-minimum	candidate	585	1	120	120	5880	30
+6000	ordinary	upstream	572	1	120	10	6370	2.5
+6000	ordinary	combined	568	1	120	10	6390	2.5
+6000	ordinary	candidate	568	1	120	10	6390	2.5
+6000	ignored-pio	upstream	556	1	120	120	3840	30
+6000	ignored-pio	combined	552	1	120	120	4080	30
+6000	ignored-pio	candidate	552	1	120	13	6113	3.25
+6000	already-expired	upstream	407	0	120	120	3360	30
+6000	already-expired	combined	407	0	120	120	3360	30
+6000	already-expired	candidate	407	0	120	120	3360	30
+6000	no-kernel-minimum	upstream	550	1	120	120	3840	30
+6000	no-kernel-minimum	combined	546	1	120	120	4080	30
+6000	no-kernel-minimum	candidate	546	1	120	120	4080	30
+6100	ordinary	upstream	569	1	120	10	6240	2.5
+6100	ordinary	combined	565	1	120	10	6260	2.5
+6100	ordinary	candidate	565	1	120	10	6260	2.5
+6100	ignored-pio	upstream	553	1	120	120	3600	30
+6100	ignored-pio	combined	549	1	120	120	3840	30
+6100	ignored-pio	candidate	549	1	120	13	5980	3.25
+6100	already-expired	upstream	388	0	120	120	3120	30
+6100	already-expired	combined	388	0	120	120	3120	30
+6100	already-expired	candidate	388	0	120	120	3120	30
+6100	no-kernel-minimum	upstream	547	1	120	120	3600	30
+6100	no-kernel-minimum	combined	539	1	120	120	3840	30
+6100	no-kernel-minimum	candidate	539	1	120	120	3840	30

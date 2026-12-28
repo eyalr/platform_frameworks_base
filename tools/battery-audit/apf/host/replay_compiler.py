@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Compile production APF generators and emit fixture programs in one JVM."""
 
+from itertools import groupby
 import os
 from pathlib import Path
 import subprocess
@@ -26,10 +27,17 @@ def compile_variant(root, build):
 
 
 def run_batch(temporary, jobs):
+    jobs = list(jobs)
+    classpaths = [classpath for classpath, _ in groupby(jobs, lambda job: job.split("\t", 1)[0])]
+    if len(classpaths) != len(set(classpaths)):
+        raise ValueError("APF compiler jobs must be grouped by Java classpath.")
     job_file = temporary / "jobs.tsv"
     results_file = temporary / "compiled.tsv"
     job_file.write_text("\n".join(jobs) + "\n", encoding="utf-8")
     subprocess.run([os.environ.get("JAVA", "java"), str(HOST / "ReplayBatch.java"),
                     str(job_file), str(results_file)], check=True, stdout=subprocess.DEVNULL)
-    return [tuple(map(int, line.split("\t")))
-            for line in results_file.read_text(encoding="utf-8").splitlines()]
+    results = [tuple(map(int, line.split("\t")))
+               for line in results_file.read_text(encoding="utf-8").splitlines()]
+    if len(results) != len(jobs):
+        raise ValueError(f"APF compiler returned {len(results)} results for {len(jobs)} jobs.")
+    return results

@@ -1,6 +1,9 @@
 // Copyright 2026 The Android Open Source Project
 // SPDX-License-Identifier: Apache-2.0
 import com.android.net.module.util.HexDump;
+import com.android.net.module.util.CollectionUtils;
+import com.android.net.module.util.NetworkStackUtils;
+import android.net.MacAddress;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -20,7 +23,20 @@ public final class HostFilter {
     private final boolean mIsRunning = true;
     private final boolean mMulticastFilter;
     private final Set<Inet6Address> mIPv6MulticastAddresses;
+    private final Set<Inet6Address> mIPv6McastAddrsExcludeAllHost;
+    private final Set<Inet6Address> mIPv6NonTentativeAddresses = new ArraySet<>();
+    private final Set<Inet6Address> mIPv6TentativeAddresses = new ArraySet<>();
+    private final Set<Inet4Address> mIPv4MulticastAddresses = new ArraySet<>();
+    private final Set<Inet4Address> mIPv4McastAddrsExcludeAllHost = new ArraySet<>();
     private final Object mMulticastReportMonitor;
+    private final boolean mHandleMldV2GeneralQueryOffload;
+    private final boolean mHandleMldOffload;
+    private final boolean mHandleIgmpOffload;
+    private final boolean mHostNdOffload;
+    private final boolean mHostIpv4PingOffload;
+    private final int mInterfaceMtu = 1500;
+    private final InterfaceParams mInterfaceParams = new InterfaceParams("wlan0");
+    private final Dependencies mDependencies = new Dependencies();
     private final boolean mInDozeMode = false;
     private final boolean mHasClat = false;
     private final boolean mDrop802_3Frames = true;
@@ -49,13 +65,15 @@ public final class HostFilter {
     private long mLowestRioRouteLifetimeSeconds = Long.MAX_VALUE;
     private long mLowestRdnssLifetimeSeconds = Long.MAX_VALUE;
     private final InstallTokens mTokenBucket = new InstallTokens();
-    private final int mAcceptRaMinLft = 60;
+    private final int mAcceptRaMinLft;
     private final int mMinRdnssLifetimeSec = 120;
     private byte[] mLastInstalledProgram;
     private byte[] installedProgram;
 
     private HostFilter(int version, int ramSize, int clamp, boolean multicastFilter,
-            String routerGroup, boolean multicastSnapshot, boolean reportMonitor) {
+            ArrayList<String> groups, boolean multicastSnapshot, boolean reportMonitor,
+            boolean quietQueryOffload, boolean fullMldOffload, boolean ndOffload,
+            boolean ipv4PingOffload, boolean igmpOffload, int acceptRaMinLft) {
         mApfVersionSupported = version;
         mApfRamSize = ramSize;
         mInstallableProgramSizeClamp = clamp;
@@ -65,12 +83,35 @@ public final class HostFilter {
             mIPv6MulticastAddresses.add((Inet6Address) android.net.InetAddresses
                     .parseNumericAddress("ff02::1"));
         }
-        if (routerGroup != null) {
+        for (String group : groups) {
             mIPv6MulticastAddresses.add((Inet6Address) android.net.InetAddresses
-                    .parseNumericAddress(routerGroup));
+                    .parseNumericAddress(group));
+        }
+        mIPv6McastAddrsExcludeAllHost = new ArraySet<>();
+        mIPv6McastAddrsExcludeAllHost.addAll(mIPv6MulticastAddresses);
+        mIPv6McastAddrsExcludeAllHost.remove(IPV6_ADDR_ALL_NODES_MULTICAST);
+        mIPv6McastAddrsExcludeAllHost.remove(IPV6_ADDR_NODE_LOCAL_ALL_NODES_MULTICAST);
+        mIPv6NonTentativeAddresses.add((Inet6Address) mIPv6LinkLocalAddress);
+        if (groups.contains("ff02::1:ff12:3456")) {
+            mIPv6NonTentativeAddresses.add((Inet6Address) android.net.InetAddresses
+                    .parseNumericAddress("2001:db8::12:3456"));
         }
         // The generated filter tests monitor availability. Host replay opens no socket.
         mMulticastReportMonitor = reportMonitor && useApfV6Generator() ? new Object() : null;
+        mHandleMldV2GeneralQueryOffload = quietQueryOffload && ramSize < 3000;
+        mHandleMldOffload = fullMldOffload && ramSize >= 3000;
+        mHandleIgmpOffload = igmpOffload;
+        if (igmpOffload) {
+            mIPv4MulticastAddresses.add((Inet4Address) IPV4_ADDR_ALL_HOST_MULTICAST);
+            mIPv4McastAddrsExcludeAllHost.add((Inet4Address) android.net.InetAddresses
+                    .parseNumericAddress("224.0.0.251"));
+            mIPv4McastAddrsExcludeAllHost.add((Inet4Address) android.net.InetAddresses
+                    .parseNumericAddress("239.1.2.3"));
+            mIPv4MulticastAddresses.addAll(mIPv4McastAddrsExcludeAllHost);
+        }
+        mHostNdOffload = ndOffload;
+        mHostIpv4PingOffload = ipv4PingOffload;
+        mAcceptRaMinLft = acceptRaMinLft;
         int counterBytes = hasDataAccess(version) ? Counter.totalSize() : 0;
         mMaximumApfProgramSize = Math.max(0, Math.min(ramSize - counterBytes,
                 mInstallableProgramSizeClamp));
@@ -79,24 +120,45 @@ public final class HostFilter {
     public static void main(String[] args) throws Exception {
         boolean processRas = false;
         boolean multicastFilter = true;
-        String routerGroup = null;
+        final ArrayList<String> groups = new ArrayList<>();
         boolean multicastSnapshot = true;
         boolean reportMonitor = false;
+        boolean quietQueryOffload = false;
+        boolean fullMldOffload = false;
+        boolean ndOffload = false;
+        boolean ipv4PingOffload = false;
+        boolean igmpOffload = false;
+        int acceptRaMinLft = 60;
         int firstPacket = 4;
         while (firstPacket < args.length && args[firstPacket].startsWith("--")) {
-            switch (args[firstPacket++]) {
+            String option = args[firstPacket++];
+            if (option.startsWith("--mld-group=")) {
+                groups.add(option.substring("--mld-group=".length()));
+                continue;
+            }
+            if (option.startsWith("--accept-ra-min-lft=")) {
+                acceptRaMinLft = Integer.parseInt(option.substring("--accept-ra-min-lft=".length()));
+                continue;
+            }
+            switch (option) {
                 case "--process-ra": processRas = true; break;
                 case "--multicast-lock": multicastFilter = false; break;
-                case "--joined-mld-router-group": routerGroup = "ff02::16"; break;
-                case "--joined-all-router-group": routerGroup = "ff02::2"; break;
+                case "--joined-mld-router-group": groups.add("ff02::16"); break;
+                case "--joined-all-router-group": groups.add("ff02::2"); break;
                 case "--missing-multicast-snapshot": multicastSnapshot = false; break;
                 case "--mld-report-monitor": reportMonitor = true; break;
+                case "--quiet-mld": quietQueryOffload = true; break;
+                case "--full-mld": fullMldOffload = true; break;
+                case "--nd-offload": ndOffload = true; break;
+                case "--ipv4-ping-offload": ipv4PingOffload = true; break;
+                case "--igmp-offload": igmpOffload = true; break;
                 default: throw new IllegalArgumentException("Unknown replay option");
             }
         }
         HostFilter filter = new HostFilter(Integer.parseInt(args[0]), Integer.parseInt(args[1]),
-                Integer.parseInt(args[2]), multicastFilter, routerGroup, multicastSnapshot,
-                reportMonitor);
+                Integer.parseInt(args[2]), multicastFilter, groups, multicastSnapshot,
+                reportMonitor, quietQueryOffload, fullMldOffload, ndOffload, ipv4PingOffload, igmpOffload,
+                acceptRaMinLft);
         Path output = Path.of(args[3]);
         for (int i = firstPacket; i < args.length; i++) {
             final byte[] packet = Files.readAllBytes(Path.of(args[i]));
@@ -150,32 +212,41 @@ public final class HostFilter {
     }
 
     private List<byte[]> getKnownMacAddresses() {
-        return new ArrayList<>(List.of(mHardwareAddress));
+        final List<byte[]> addresses = new ArrayList<>(List.of(mHardwareAddress));
+        if (enableNdOffload()) {
+            addresses.add(ETHER_BROADCAST);
+            for (Inet6Address group : mIPv6MulticastAddresses) {
+                addresses.add(NetworkStackUtils.ipv6MulticastToEthernetMulticast(group)
+                        .toByteArray());
+            }
+        }
+        return addresses;
     }
 
     private List<byte[]> getIpv6Addresses(boolean includeNonTentative, boolean includeTentative,
             boolean includeAnycast) {
-        return new ArrayList<>(List.of(mIPv6LinkLocalAddress.getAddress()));
+        final List<byte[]> addresses = new ArrayList<>();
+        if (includeNonTentative || !enableNdOffload()) {
+            for (Inet6Address address : mIPv6NonTentativeAddresses) {
+                addresses.add(address.getAddress());
+            }
+        }
+        return addresses;
     }
 
-    // Keep real ARP transmission enabled on v6+. Other optional offloads are disabled.
+    // ARP is enabled on v6+. Individual quiet profiles configure other offloads.
     private boolean enableArpOffload() { return useApfV6Generator(); }
-    private boolean enableNdOffload() { return false; }
-    private boolean enableIgmpOffload() { return false; }
-    private boolean enableMldOffload() { return false; }
+    private boolean enableNdOffload() { return mHostNdOffload && useApfV6Generator(); }
+    private boolean enableMldReportsMonitor() { return mHandleMldOffload && useApfV6Generator(); }
     private boolean enableMdns4Filter() { return false; }
     private boolean enableMdns6Filter() { return false; }
     private boolean enableMdns4Offload() { return false; }
     private boolean enableMdns6Offload() { return false; }
     private boolean enableAcceptMagicPacketFilter() { return false; }
     private boolean enableHandleLowPowerStandbyPortsFilter() { return false; }
-    private boolean enableIpv4PingOffload() { return false; }
+    private boolean enableIpv4PingOffload() { return mHostIpv4PingOffload && useApfV6Generator(); }
     private boolean enableIpv6PingOffload() { return false; }
 
-    private void generateNsFilter(ApfV6GeneratorBase<?> gen) { throw disabled(); }
-    private void generateIgmpFilter(ApfV6GeneratorBase<?> gen) { throw disabled(); }
-    private void generateMldFilter(ApfV6GeneratorBase<?> gen) { throw disabled(); }
-    private void generateUnicastIpv4PingOffload(ApfV6GeneratorBase<?> gen) { throw disabled(); }
     private void generateUnicastIpv6PingOffload(ApfV6GeneratorBase<?> gen) { throw disabled(); }
     private void generateAcceptMagicPacketFilter(ApfV6GeneratorBase<?> gen) { throw disabled(); }
     private void generateIPv4MdnsFilter(ApfV6GeneratorBase<?> gen, short query, short reply) {
@@ -192,6 +263,13 @@ public final class HostFilter {
     }
     private static IllegalStateException disabled() {
         return new IllegalStateException("Disabled host replay feature was called");
+    }
+
+    private record InterfaceParams(String name) {}
+
+    private static final class Dependencies {
+        int getNdTrafficClass(String ifname) { return 0; }
+        int getIpv4DefaultTtl() { return 64; }
     }
 
     // The production keepalive emitters return before emitting any instructions for an empty set.

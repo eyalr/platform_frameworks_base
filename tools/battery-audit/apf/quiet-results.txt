@@ -1,0 +1,214 @@
+AOSP APF interpreter fixture checks passed: 5
+Modeled wake opportunities merge host deliveries within 100 ms.
+apf	workload	variant	frames	query_host_pass	ra_host_pass	host_pass	wake_opportunities	firmware_reports	apf_instructions	program_bytes	ra_rules
+4	quiet-hour	upstream	46	29	8	37	36	0	2076	615	1
+4	quiet-hour	previous	46	29	8	37	36	0	2092	611	1
+4	quiet-hour	quiet	46	29	8	37	36	0	2092	611	1
+4	quiet-no-queries	upstream	17	0	8	8	8	0	1032	615	1
+4	quiet-no-queries	previous	17	0	8	8	8	0	1048	611	1
+4	quiet-no-queries	quiet	17	0	8	8	8	0	1048	611	1
+4	first-query	upstream	18	1	8	9	9	0	1068	615	1
+4	first-query	previous	18	1	8	9	9	0	1084	611	1
+4	first-query	quiet	18	1	8	9	9	0	1084	611	1
+4	periodic-queries-only	upstream	29	29	0	29	29	0	1044	434	0
+4	periodic-queries-only	previous	29	29	0	29	29	0	1044	434	0
+4	periodic-queries-only	quiet	29	29	0	29	29	0	1044	434	0
+6000	quiet-hour	upstream	46	29	8	37	36	0	1406	960	1
+6000	quiet-hour	previous	46	29	8	37	36	0	1654	1026	1
+6000	quiet-hour	quiet	46	0	8	8	8	29	4003	1380	1
+6000	quiet-no-queries	upstream	17	0	8	8	8	0	768	960	1
+6000	quiet-no-queries	previous	17	0	8	8	8	0	784	1026	1
+6000	quiet-no-queries	quiet	17	0	8	8	8	0	784	1380	1
+6000	first-query	upstream	18	1	8	9	9	0	790	960	1
+6000	first-query	previous	18	1	8	9	9	0	814	1026	1
+6000	first-query	quiet	18	0	8	8	8	1	895	1380	1
+6000	periodic-queries-only	upstream	29	29	0	29	29	0	638	795	0
+6000	periodic-queries-only	previous	29	29	0	29	29	0	870	865	0
+6000	periodic-queries-only	quiet	29	0	0	0	0	29	3219	1219	0
+6100	quiet-hour	upstream	46	29	8	37	36	0	1323	843	1
+6100	quiet-hour	previous	46	29	8	37	36	0	1600	909	1
+6100	quiet-hour	quiet	46	0	8	8	8	29	3949	1256	1
+6100	quiet-no-queries	upstream	17	0	8	8	8	0	743	843	1
+6100	quiet-no-queries	previous	17	0	8	8	8	0	759	909	1
+6100	quiet-no-queries	quiet	17	0	8	8	8	0	759	1256	1
+6100	first-query	upstream	18	1	8	9	9	0	763	843	1
+6100	first-query	previous	18	1	8	9	9	0	788	909	1
+6100	first-query	quiet	18	0	8	8	8	1	869	1256	1
+6100	periodic-queries-only	upstream	29	29	0	29	29	0	580	658	0
+6100	periodic-queries-only	previous	29	29	0	29	29	0	841	728	0
+6100	periodic-queries-only	quiet	29	0	0	0	0	29	3190	1075	0
+
+MLDv2 general-query profile checks
+apf	profile	variant	ram_bytes	budget_bytes	program_bytes	ra_rules	verdict	firmware_reports	apf_instructions
+4	one-router	upstream	2048	1756	615	1	PASS	0	36
+4	one-router	previous	2048	1756	611	1	PASS	0	36
+4	one-router	quiet	2048	1756	611	1	PASS	0	36
+4	periodic-only	upstream	2048	1756	434	0	PASS	0	36
+4	periodic-only	previous	2048	1756	434	0	PASS	0	36
+4	periodic-only	quiet	2048	1756	434	0	PASS	0	36
+4	one-group	upstream	2048	1756	615	1	PASS	0	36
+4	one-group	previous	2048	1756	611	1	PASS	0	36
+4	one-group	quiet	2048	1756	611	1	PASS	0	36
+4	ten-routers	upstream	2048	1756	1048	3	PASS	0	36
+4	ten-routers	previous	2048	1756	1415	5	PASS	0	36
+4	ten-routers	quiet	2048	1756	1415	5	PASS	0	36
+4	2.5k	upstream	2560	2268	615	1	PASS	0	36
+4	2.5k	previous	2560	2268	611	1	PASS	0	36
+4	2.5k	quiet	2560	2268	611	1	PASS	0	36
+4	2996-bytes	upstream	2996	2704	615	1	PASS	0	36
+4	2996-bytes	previous	2996	2704	611	1	PASS	0	36
+4	2996-bytes	quiet	2996	2704	611	1	PASS	0	36
+4	full-mld	upstream	3000	2708	615	1	PASS	0	36
+4	full-mld	previous	3000	2708	611	1	PASS	0	36
+4	full-mld	quiet	3000	2708	611	1	PASS	0	36
+4	full-mld-4096	upstream	4096	3804	615	1	PASS	0	36
+4	full-mld-4096	previous	4096	3804	611	1	PASS	0	36
+4	full-mld-4096	quiet	4096	3804	611	1	PASS	0	36
+4	with-igmp	upstream	2048	1756	615	1	PASS	0	36
+4	with-igmp	previous	2048	1756	611	1	PASS	0	36
+4	with-igmp	quiet	2048	1756	611	1	PASS	0	36
+4	multicast-lock	upstream	2048	1756	514	1	PASS	0	36
+4	multicast-lock	previous	2048	1756	510	1	PASS	0	36
+4	multicast-lock	quiet	2048	1756	510	1	PASS	0	36
+4	no-monitor	upstream	2048	1756	615	1	PASS	0	36
+4	no-monitor	previous	2048	1756	611	1	PASS	0	36
+4	no-monitor	quiet	2048	1756	611	1	PASS	0	36
+4	no-group	upstream	2048	1756	615	1	PASS	0	36
+4	no-group	previous	2048	1756	611	1	PASS	0	36
+4	no-group	quiet	2048	1756	611	1	PASS	0	36
+4	other-group	upstream	2048	1756	615	1	PASS	0	36
+4	other-group	previous	2048	1756	611	1	PASS	0	36
+4	other-group	quiet	2048	1756	611	1	PASS	0	36
+4	no-multicast-snapshot	upstream	2048	1756	615	1	PASS	0	36
+4	no-multicast-snapshot	previous	2048	1756	611	1	PASS	0	36
+4	no-multicast-snapshot	quiet	2048	1756	611	1	PASS	0	36
+4	disabled	upstream	2048	1756	615	1	PASS	0	36
+4	disabled	previous	2048	1756	611	1	PASS	0	36
+4	disabled	quiet	2048	1756	611	1	PASS	0	36
+6000	one-router	upstream	2048	1756	960	1	PASS	0	22
+6000	one-router	previous	2048	1756	1026	1	PASS	0	30
+6000	one-router	quiet	2048	1756	1380	1	DROP	1	111
+6000	periodic-only	upstream	2048	1756	795	0	PASS	0	22
+6000	periodic-only	previous	2048	1756	865	0	PASS	0	30
+6000	periodic-only	quiet	2048	1756	1219	0	DROP	1	111
+6000	one-group	upstream	2048	1756	911	1	PASS	0	22
+6000	one-group	previous	2048	1756	977	1	PASS	0	30
+6000	one-group	quiet	2048	1756	1302	1	DROP	1	106
+6000	ten-routers	upstream	2048	1756	1131	2	PASS	0	22
+6000	ten-routers	previous	2048	1756	1314	3	PASS	0	22
+6000	ten-routers	quiet	2048	1756	1314	3	PASS	0	22
+6000	2.5k	upstream	2560	2268	911	1	PASS	0	22
+6000	2.5k	previous	2560	2268	977	1	PASS	0	30
+6000	2.5k	quiet	2560	2268	1302	1	DROP	1	106
+6000	2996-bytes	upstream	2996	2704	911	1	PASS	0	22
+6000	2996-bytes	previous	2996	2704	977	1	PASS	0	30
+6000	2996-bytes	quiet	2996	2704	1302	1	DROP	1	106
+6000	full-mld	upstream	3000	2708	1193	1	DROP	1	48
+6000	full-mld	previous	3000	2708	1189	1	DROP	1	48
+6000	full-mld	quiet	3000	2708	1189	1	DROP	1	48
+6000	full-mld-4096	upstream	4096	3804	1193	1	DROP	1	48
+6000	full-mld-4096	previous	4096	3804	1189	1	DROP	1	48
+6000	full-mld-4096	quiet	4096	3804	1189	1	DROP	1	48
+6000	with-igmp	upstream	2048	1756	1201	1	PASS	0	22
+6000	with-igmp	previous	2048	1756	1267	1	PASS	0	30
+6000	with-igmp	quiet	2048	1756	1621	1	DROP	1	111
+6000	multicast-lock	upstream	2048	1756	826	1	PASS	0	22
+6000	multicast-lock	previous	2048	1756	822	1	PASS	0	22
+6000	multicast-lock	quiet	2048	1756	822	1	PASS	0	22
+6000	no-monitor	upstream	2048	1756	911	1	PASS	0	22
+6000	no-monitor	previous	2048	1756	907	1	PASS	0	22
+6000	no-monitor	quiet	2048	1756	907	1	PASS	0	22
+6000	no-group	upstream	2048	1756	905	1	PASS	0	22
+6000	no-group	previous	2048	1756	971	1	PASS	0	30
+6000	no-group	quiet	2048	1756	971	1	PASS	0	30
+6000	other-group	upstream	2048	1756	911	1	PASS	0	22
+6000	other-group	previous	2048	1756	977	1	PASS	0	30
+6000	other-group	quiet	2048	1756	977	1	PASS	0	30
+6000	no-multicast-snapshot	upstream	2048	1756	905	1	PASS	0	22
+6000	no-multicast-snapshot	previous	2048	1756	901	1	PASS	0	22
+6000	no-multicast-snapshot	quiet	2048	1756	901	1	PASS	0	22
+6000	disabled	upstream	2048	1756	911	1	PASS	0	22
+6000	disabled	previous	2048	1756	977	1	PASS	0	30
+6000	disabled	quiet	2048	1756	977	1	PASS	0	30
+6100	one-router	upstream	2048	1756	843	1	PASS	0	20
+6100	one-router	previous	2048	1756	909	1	PASS	0	29
+6100	one-router	quiet	2048	1756	1256	1	DROP	1	110
+6100	periodic-only	upstream	2048	1756	658	0	PASS	0	20
+6100	periodic-only	previous	2048	1756	728	0	PASS	0	29
+6100	periodic-only	quiet	2048	1756	1075	0	DROP	1	110
+6100	one-group	upstream	2048	1756	815	1	PASS	0	20
+6100	one-group	previous	2048	1756	881	1	PASS	0	29
+6100	one-group	quiet	2048	1756	1195	1	DROP	1	105
+6100	ten-routers	upstream	2048	1756	1230	3	PASS	0	20
+6100	ten-routers	previous	2048	1756	1420	4	PASS	0	20
+6100	ten-routers	quiet	2048	1756	1420	4	PASS	0	20
+6100	2.5k	upstream	2560	2268	815	1	PASS	0	20
+6100	2.5k	previous	2560	2268	881	1	PASS	0	29
+6100	2.5k	quiet	2560	2268	1195	1	DROP	1	105
+6100	2996-bytes	upstream	2996	2704	815	1	PASS	0	20
+6100	2996-bytes	previous	2996	2704	881	1	PASS	0	29
+6100	2996-bytes	quiet	2996	2704	1195	1	DROP	1	105
+6100	full-mld	upstream	3000	2708	1028	1	DROP	1	45
+6100	full-mld	previous	3000	2708	1024	1	DROP	1	45
+6100	full-mld	quiet	3000	2708	1024	1	DROP	1	45
+6100	full-mld-4096	upstream	4096	3804	1028	1	DROP	1	45
+6100	full-mld-4096	previous	4096	3804	1024	1	DROP	1	45
+6100	full-mld-4096	quiet	4096	3804	1024	1	DROP	1	45
+6100	with-igmp	upstream	2048	1756	1058	1	PASS	0	20
+6100	with-igmp	previous	2048	1756	1124	1	PASS	0	29
+6100	with-igmp	quiet	2048	1756	1471	1	DROP	1	110
+6100	multicast-lock	upstream	2048	1756	740	1	PASS	0	20
+6100	multicast-lock	previous	2048	1756	736	1	PASS	0	20
+6100	multicast-lock	quiet	2048	1756	736	1	PASS	0	20
+6100	no-monitor	upstream	2048	1756	815	1	PASS	0	20
+6100	no-monitor	previous	2048	1756	811	1	PASS	0	20
+6100	no-monitor	quiet	2048	1756	811	1	PASS	0	20
+6100	no-group	upstream	2048	1756	808	1	PASS	0	20
+6100	no-group	previous	2048	1756	874	1	PASS	0	29
+6100	no-group	quiet	2048	1756	874	1	PASS	0	29
+6100	other-group	upstream	2048	1756	815	1	PASS	0	20
+6100	other-group	previous	2048	1756	881	1	PASS	0	29
+6100	other-group	quiet	2048	1756	881	1	PASS	0	29
+6100	no-multicast-snapshot	upstream	2048	1756	808	1	PASS	0	20
+6100	no-multicast-snapshot	previous	2048	1756	804	1	PASS	0	20
+6100	no-multicast-snapshot	quiet	2048	1756	804	1	PASS	0	20
+6100	disabled	upstream	2048	1756	815	1	PASS	0	20
+6100	disabled	previous	2048	1756	881	1	PASS	0	29
+6100	disabled	quiet	2048	1756	881	1	PASS	0	29
+
+Constrained one-router executable-cap sweep
+apf	caps	active	passthrough	first_active_cap
+4	61	0	61
+6000	61	45	16	1310
+6100	61	46	15	1300
+Verified mixed MLD epochs with retained counters and allocation/transmit failure recovery on APF v6 and v6.1.
+Verified 256 valid and 256 checksum-corrupted MLDv2 queries per APF v6 and v6.1 version.
+
+Difference against the same workload
+Inputs are 0.25 isolated fraction, 1 mJ/resume, 0 nJ/APF opcode and 0 µJ/firmware report.
+apf	workload	baseline	host_passes_avoided	wake_opportunities_avoided	modeled_mJ_avoided
+4	quiet-hour	upstream	0	0	0
+4	quiet-hour	previous	0	0	0
+4	quiet-no-queries	upstream	0	0	0
+4	quiet-no-queries	previous	0	0	0
+4	first-query	upstream	0	0	0
+4	first-query	previous	0	0	0
+4	periodic-queries-only	upstream	0	0	0
+4	periodic-queries-only	previous	0	0	0
+6000	quiet-hour	upstream	29	28	7
+6000	quiet-hour	previous	29	28	7
+6000	quiet-no-queries	upstream	0	0	0
+6000	quiet-no-queries	previous	0	0	0
+6000	first-query	upstream	1	1	0.25
+6000	first-query	previous	1	1	0.25
+6000	periodic-queries-only	upstream	29	29	7.25
+6000	periodic-queries-only	previous	29	29	7.25
+6100	quiet-hour	upstream	29	28	7
+6100	quiet-hour	previous	29	28	7
+6100	quiet-no-queries	upstream	0	0	0
+6100	quiet-no-queries	previous	0	0	0
+6100	first-query	upstream	1	1	0.25
+6100	first-query	previous	1	1	0.25
+6100	periodic-queries-only	upstream	29	29	7.25
+6100	periodic-queries-only	previous	29	29	7.25
+Physical resumes, host replies and measured energy are outside this simulation.

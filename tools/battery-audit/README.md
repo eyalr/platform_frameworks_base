@@ -8,13 +8,15 @@ The five original changes cover Launcher3, ranking transport, SystemUI, JobSched
 
 ## Wi-Fi packet filtering
 
-The [NetworkStack branch](https://github.com/eyalr/platform_packages_modules_NetworkStack/tree/perf/android17-battery)
-reduces traffic reaching Android even when every router advertisement filter fits. In
-[a 12-frame replay](apf/available-space.md) with six changing but equivalent advertisements,
-upstream and the previous branch each delivered six packets to the host. The current branch
-delivered zero. Stable repeats already caused zero deliveries. On eligible APF v6 and v6.1
-stations the new filter also kept four router-directed multicast listener reports on the chip.
-The extra checks consume firmware instructions. No phone energy result is available.
+In a [quiet one-hour replay](apf/quiet.md), the [NetworkStack branch](https://github.com/eyalr/platform_packages_modules_NetworkStack/tree/perf/android17-battery)
+reduced potential host wakeups from 36 to 8 on an eligible 2 KiB APF v6 station.
+The chip answered 29 periodic IPv6 multicast queries. With those queries removed,
+all three builds had eight potential wakeups. Larger devices with full multicast
+offload already handle these queries. An independent test covers a router advertising
+a short-lived prefix that Android's kernel ignores. Phone energy remains unmeasured.
+
+The [previous replay](apf/available-space.md) covers equivalent router advertisements
+and router-directed multicast listener reports when every filter fits.
 
 The [earlier capacity study](apf/README.md) covers devices with less program space.
 Use the NetworkStack branch in `packages/modules/NetworkStack` when building Android.

@@ -41,7 +41,27 @@
 
 #undef apf_allocate_buffer
 #undef apf_transmit_buffer
+#define apf_allocate_buffer aosp_test_allocate_buffer
+#define apf_transmit_buffer aosp_test_transmit_buffer
 #include "next/test_buf_allocator.h"
+#undef apf_allocate_buffer
+#undef apf_transmit_buffer
+
+enum replay_fault {
+    FAULT_NONE = 0,
+    FAULT_ALLOCATE = 1,
+    FAULT_TRANSMIT = 2,
+};
+
+uint8_t *apf_allocate_buffer(void *ctx, uint32_t size) {
+    if (ctx && *(const uint32_t *)ctx == FAULT_ALLOCATE) return NULL;
+    return aosp_test_allocate_buffer(NULL, size);
+}
+
+int apf_transmit_buffer(void *ctx, uint8_t *ptr, uint32_t len, uint8_t dscp) {
+    if (len && ctx && *(const uint32_t *)ctx == FAULT_TRANSMIT) return -1;
+    return aosp_test_transmit_buffer(NULL, ptr, len, dscp);
+}
 
 static uint32_t instructions;
 
@@ -69,17 +89,20 @@ void replay_clear_replies(void) {
 
 int replay_packet(uint32_t version, uint32_t *ram, uint32_t program_len,
                   uint32_t ram_len, const uint8_t *packet, uint32_t packet_len,
-                  uint32_t age_ticks, uint32_t *instruction_count) {
+                  uint32_t age_ticks, uint32_t fault, uint32_t *instruction_count) {
     replay_clear_replies();
     instructions = 0;
     int verdict = -1;
+    // The interpreter passes caller context through to the firmware hooks. Keep the fault
+    // scoped to this invocation so the next replay starts with normal allocation and transmit.
+    void *ctx = fault == FAULT_NONE ? NULL : &fault;
     if (version == APF_VERSION) {
         verdict = apfv4__accept_packet((uint8_t *)ram, program_len, ram_len,
                                        packet, packet_len, age_ticks >> 14);
     } else if (version == apfv6__apf_version()) {
-        verdict = apfv6__apf_run(NULL, ram, program_len, ram_len, packet, packet_len, age_ticks);
+        verdict = apfv6__apf_run(ctx, ram, program_len, ram_len, packet, packet_len, age_ticks);
     } else if (version == apfv61__apf_version()) {
-        verdict = apfv61__apf_run(NULL, ram, program_len, ram_len, packet, packet_len, age_ticks);
+        verdict = apfv61__apf_run(ctx, ram, program_len, ram_len, packet, packet_len, age_ticks);
     }
     *instruction_count = instructions;
     return verdict;

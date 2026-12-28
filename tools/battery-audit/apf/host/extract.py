@@ -15,14 +15,24 @@ _METHODS = (
     "createMdns6PktFromIPv6NextHdrToUdpDport", "createMdns6PktFromEthDstToIPv6FlowLabel",
     "createMdns4PktFromEthDstToIPv4Tos", "estimateMdnsReplyFilterSize",
     "calcMdnsOffloadProgramSizeOverEstimate", "installNewProgram", "processRa",
+    "getSolicitedNodeMcastAddressSuffix", "generateNonDadNaTransmit", "generateNsFilter",
+    "generateUnicastIpv4PingOffload",
+    "enableMldOffload", "createMldV1ReportMessage",
+    "createMldPktFromEthSrcToIPv6Vtf", "createMldPktFromIPv6NextHdrToSrc",
+    "generateMldV1ReportTransmit", "generateMldV2ReportTransmit", "generateMldFilter",
+    "enableIgmpOffload", "enableIgmpReportsMonitor", "createIgmpPktFromEthSrcToIPv4Tos",
+    "createIgmpPktFromIPv4IdToSrc", "createIgmpV3ReportPayload", "generateIgmpV3ReportTransmit",
+    "generateIgmpV2ReportTransmit", "generateIgmpFilter",
 )
 _OPTIONAL_METHODS = ("canFilterMldV2Reports", "generateMldV2ReportFilter",
-                     "addMldV2ReportFilterIfFits")
+                     "addMldV2ReportFilterIfFits", "canOffloadMldV2GeneralQuery",
+                     "generateMldV2GeneralQueryOffload", "replaceHopByHopPassIfFits",
+                     "createMldV2ReportPayload", "putMldV2ReportPayload")
 _IMPORTS = (
     "static android.net.apf.", "static android.system.OsConstants.",
     "static com.android.net.module.util.NetworkStackConstants.",
     "static com.android.net.module.util.CollectionUtils.concatArrays;",
-    "android.annotation.NonNull;", "android.annotation.ChecksSdkIntAtLeast;",
+    "android.annotation.NonNull;", "android.annotation.Nullable;", "android.annotation.ChecksSdkIntAtLeast;",
     "android.util.ArraySet;", "android.util.Log;", "android.stats.connectivity.NetworkQuirkEvent;",
     "android.net.apf.ApfCounterTracker.Counter;",
     "android.net.apf.BaseApfGenerator.IllegalInstructionException;",
@@ -60,6 +70,12 @@ def extract_filter(source, host):
                  for name in ("FRACTION_OF_LIFETIME_TO_FILTER", "MAX_RAS")]
     for name in ("IPV6_ALL_ROUTERS_ADDRESS", "MLD_V2_REPORT_PREFIX"):
         declaration = re.search(rf"^    private static final byte\[\] {name} =[^;]+;",
+                                masked, re.MULTILINE)
+        if declaration:
+            constants.append(source[declaration.start():declaration.end()])
+    for name in ("MLD_V2_GENERAL_QUERY_PREFIX", "MLD_V2_GENERAL_QUERY_LENGTH",
+                 "MLD_V2_GENERAL_QUERY_FIXED_CHECKSUM_SUM", "IPV6_LINK_LOCAL_PREFIX"):
+        declaration = re.search(rf"^    private static final (?:byte\[\]|int) {name} =[^;]+;",
                                 masked, re.MULTILINE)
         if declaration:
             constants.append(source[declaration.start():declaration.end()])

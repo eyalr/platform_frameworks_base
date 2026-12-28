@@ -28,6 +28,8 @@ TICKS_PER_SECOND = 16384
 NON_PACKET_COUNTERS = {
     "ENDIANNESS", "APF_PROGRAM_ID", "APF_VERSION", "FILTER_AGE_SECONDS", "FILTER_AGE_16384THS",
 }
+REPLAY_FAULTS = {None: 0, "allocate": 1, "transmit": 2}
+FAILURE_COUNTERS = {"allocate": "PASSED_ALLOCATE_FAILURE", "transmit": "PASSED_TRANSMIT_FAILURE"}
 
 
 def check(condition, error):
@@ -52,10 +54,13 @@ def compile_interpreter(apf, build):
                         *(f"-D{pair}" for pair in definitions),
                         "-c", apf / directory / "apf_interpreter.c", "-o", obj], check=True)
         objects.append(obj)
+    allocator = build / "allocator.o"
+    subprocess.run([*cc, *flags, "-Dapf_allocate_buffer=aosp_test_allocate_buffer",
+                    "-Dapf_transmit_buffer=aosp_test_transmit_buffer",
+                    "-c", apf / "next/test_buf_allocator.c", "-o", allocator], check=True)
     library = build / "replay.so"
-    subprocess.run([*cc, *flags, "-shared", "-Wl,--no-undefined", *objects,
-                    HERE / "native/replay.c", apf / "next/test_buf_allocator.c", "-o", library],
-                   check=True)
+    subprocess.run([*cc, *flags, "-shared", "-Wl,--no-undefined", *objects, allocator,
+                    HERE / "native/replay.c", "-o", library], check=True)
     return Interpreter(library)
 
 
@@ -65,17 +70,19 @@ class Interpreter:
         self.lib.replay_packet.restype = ct.c_int
         self.lib.replay_packet.argtypes = [
             ct.c_uint32, ct.POINTER(ct.c_uint32), ct.c_uint32, ct.c_uint32, ct.c_char_p,
-            ct.c_uint32, ct.c_uint32, ct.POINTER(ct.c_uint32),
+            ct.c_uint32, ct.c_uint32, ct.c_uint32, ct.POINTER(ct.c_uint32),
         ]
         self.lib.replay_reply.restype = ct.c_void_p
         self.lib.replay_reply.argtypes = [ct.c_uint32, ct.POINTER(ct.c_uint32)]
         self.lib.replay_clear_replies.restype = None
         self.lib.replay_clear_replies.argtypes = []
 
-    def run(self, version, ram_size, program, packet, age_ticks, initial_data=b""):
+    def run(self, version, ram_size, program, packet, age_ticks, initial_data=b"", *, fault=None):
         check(14 <= len(packet) and len(program) + len(initial_data) <= ram_size,
               "Invalid frame size or APF memory layout")
         check(version == 4 or ram_size % 4 == 0, "Unaligned APF v6/6.1 RAM size")
+        check(fault in REPLAY_FAULTS, f"Unknown APF replay fault {fault}")
+        check(fault is None or version in (6000, 6100), "APF replay fault needs transmit support")
         # C requires a 32-bit-aligned RAM base. Clear it so each case is independent.
         ram = (ct.c_uint32 * ((ram_size + 3) // 4))()
         ct.memmove(ram, program, len(program))
@@ -84,7 +91,8 @@ class Interpreter:
                        initial_data, len(initial_data))
         instructions = ct.c_uint32()
         result = self.lib.replay_packet(version, ram, len(program), ram_size, packet,
-                                        len(packet), age_ticks, ct.byref(instructions))
+                                        len(packet), age_ticks, REPLAY_FAULTS[fault],
+                                        ct.byref(instructions))
         replies = []
         size = ct.c_uint32()
         while addr := self.lib.replay_reply(len(replies), ct.byref(size)):
@@ -215,9 +223,9 @@ def decode(data, names):
     return values
 
 
-def replay(engine, version, program, packet, names):
+def replay(engine, version, program, packet, names, *, fault=None):
     verdict, data, replies, instructions = engine.run(version, program.ram_bytes, program.bytecode,
-                                                       packet.frame, packet.age_ticks)
+                                                       packet.frame, packet.age_ticks, fault=fault)
     counters = decode(data, names)
     metadata = {name: counters.pop(name, 0) for name in sorted(NON_PACKET_COUNTERS)}
     check(metadata["FILTER_AGE_SECONDS"] == packet.age_ticks // TICKS_PER_SECOND,
@@ -230,9 +238,13 @@ def replay(engine, version, program, packet, names):
     check(counters.get("TOTAL_PACKETS") == 1, "Expected exactly one packet seen by the interpreter")
     for name in ("EXCEPTIONS", "CORRUPT_DNS_PACKET", "PASSED_ALLOCATE_FAILURE",
                  "PASSED_TRANSMIT_FAILURE"):
-        check(name not in counters, f"Unexpected interpreter counter {name}")
+        if name != FAILURE_COUNTERS.get(fault):
+            check(name not in counters, f"Unexpected interpreter counter {name}")
     check(instructions > 0, "No interpreter instructions executed")
-    return Outcome(verdict, counters, metadata, replies, instructions)
+    outcome = Outcome(verdict, counters, metadata, replies, instructions)
+    if fault is not None:
+        expect(outcome, "PASS", FAILURE_COUNTERS[fault], ())
+    return outcome
 
 
 def expect(outcome, verdict, counter, replies):
