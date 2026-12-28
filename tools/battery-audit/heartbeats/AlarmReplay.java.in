@@ -1,0 +1,367 @@
+package com.android.server.alarm;
+
+import static android.app.AlarmManager.*;
+import static com.android.server.alarm.Alarm.EXACT_ALLOW_REASON_NOT_APPLICABLE;
+
+import android.app.AlarmManager;
+import android.app.IAlarmListener;
+import android.app.PendingIntent;
+import android.os.Bundle;
+import android.os.WorkSource;
+import android.util.IndentingPrintWriter;
+
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+public class AlarmManagerService {
+    private static final long START = 1_000_000;
+    private static final long PERIOD = 60_000;
+    private static final int CYCLES = 6;
+    private static final long MIN_FUZZABLE_INTERVAL = 10_000;
+    private static final long LOOK_AHEAD = 10_000;
+    private static final long RADIO_TAIL = 10_000;
+    private static final boolean DEBUG_BG_LIMIT = false, localLOGV = false;
+    private static final boolean RECORD_DEVICE_IDLE_ALARMS = false;
+    static final int PRIORITY_NORMAL = 0;
+
+    private final LazyAlarmStore mAlarmStore = new LazyAlarmStore();
+    private final ArrayList<Alarm> mPendingNonWakeupAlarms = new ArrayList<>();
+    private final Map<Integer, ArrayList<Alarm>> mPendingBackgroundAlarms = new HashMap<>();
+    private final ArrayList<IdleDispatchEntry> mAllowWhileIdleDispatches = new ArrayList<>();
+    private final Comparator<Alarm> mAlarmDispatchComparator = Comparator.comparingInt(a -> a.uid);
+    private final Injector mInjector = new Injector();
+    private final ArrayList<Long> packetTimes = new ArrayList<>();
+    private final ArrayList<Delivery> deliveries = new ArrayList<>();
+    private final ArrayList<Long> externalAwakeStarts = new ArrayList<>();
+    private final ArrayList<Alarm> pendingRegistrations = new ArrayList<>();
+    private final boolean mStartUserBeforeScheduledAlarms = false;
+    private final boolean experiment;
+    private final String scenario;
+    private final UserWakeupStore mUserWakeupStore = null;
+    private Alarm mPendingIdleUntil, mNextWakeFromIdle;
+    private long mNextWakeup, mNextNonWakeup, mNextWakeUpSetAt, mNextNonWakeUpSetAt;
+    private long mNextNonWakeupDeliveryTime;
+    private boolean mNextAlarmClockMayChange, nonWakeupEvent;
+    private long now = START, wakeTimer, nonWakeTimer;
+    private int wakeExpiries, nonWakeExpiries, resumes;
+
+    @interface DispatchPriority {}
+    @interface GuardedBy { String value(); }
+    record Delivery(String name, long requested, long delivered, int count) {}
+    static class IdleDispatchEntry {
+        int uid;
+        long elapsedRealtime, argRealtime;
+        String pkg, tag, op;
+    }
+    static class UserWakeupStore { long getNextWakeupTime() { return -1; } }
+    static class Slog {
+        static void d(String tag, String message) {}
+        static void v(String tag, String message) {}
+    }
+    static class EventLogTags {
+        static void writeDeviceIdleWakeFromIdle(int state, String tag) {}
+    }
+    static final String TAG = "AlarmReplay";
+
+    final class Injector {
+        long getElapsedRealtimeMillis() { return now; }
+        boolean isAlarmDriverPresent() { return true; }
+        boolean disarmAlarm(int type) {
+            wakeTimer = 0;
+            return true;
+        }
+    }
+
+    AlarmManagerService(String scenario, boolean experiment) {
+        this.scenario = scenario;
+        this.experiment = experiment;
+    }
+
+    static void dumpAlarmList(IndentingPrintWriter out, ArrayList<Alarm> alarms, long elapsed,
+            SimpleDateFormat dateFormat) {}
+
+    void calculateDeliveryPriorities(ArrayList<Alarm> alarms) {}
+    boolean adjustDeliveryTimeBasedOnDeviceIdle(Alarm alarm) { return false; }
+
+    boolean isBackgroundRestricted(Alarm alarm) {
+        return scenario.equals("background-restriction") && alarm.sourcePackage.equals("beta");
+    }
+
+    boolean setLocked(int type, long elapsed) {
+        if (type == ELAPSED_REALTIME_WAKEUP) {
+            wakeTimer = elapsed;
+        } else {
+            nonWakeTimer = elapsed;
+        }
+        return true;
+    }
+
+    void setImplLocked(int type, long when, long elapsed, long window, long interval,
+            PendingIntent operation, IAlarmListener listener, String listenerTag, String statsTag,
+            int flags, WorkSource source, AlarmManager.AlarmClockInfo clock, int uid,
+            String pkg, Bundle options, int exactAllowReason) {
+        final Alarm alarm = new Alarm(type, when, elapsed, window, interval, operation, listener,
+                listenerTag, statsTag, source, flags, clock, uid, pkg, options, exactAllowReason);
+        applyFixturePolicy(alarm);
+        mAlarmStore.add(alarm);
+        rescheduleKernelAlarmsLocked();
+    }
+
+    @PRODUCTION_METHODS@
+
+    private boolean ordinaryRepeat(Alarm alarm) {
+        return alarm.flags == 0 && alarm.alarmClock == null
+                && alarm.operation != null && alarm.listener == null
+                && alarm.repeatInterval > 0 && alarm.windowLength > 0
+                && alarm.getWhenElapsed() == alarm.getRequestedElapsed()
+                && !isBackgroundRestricted(alarm);
+    }
+
+    // This is an experimental selector. Production source is kept unchanged.
+    private ArrayList<Alarm> selectPendingAlarms(long elapsed) {
+        final ArrayList<Alarm> pending = mAlarmStore.removePendingAlarms(elapsed);
+        if (!experiment || !nonWakeupEvent || scenario.equals("non-wakeup-deferral")
+                || pending.stream().anyMatch(a -> a.wakeup)
+                || pending.stream().noneMatch(this::ordinaryRepeat)) {
+            return pending;
+        }
+        final long deadline = mAlarmStore.getNextWakeupDeliveryTime();
+        if (deadline <= elapsed || deadline - elapsed > LOOK_AHEAD) {
+            return pending;
+        }
+        final ArrayList<Alarm> wholeBatch = new ArrayList<>();
+        for (Alarm alarm : mAlarmStore.asList()) {
+            if (alarm.getWhenElapsed() > deadline) {
+                break;
+            }
+            if (!alarm.wakeup) {
+                if ((alarm.flags & FLAG_STANDALONE) != 0) {
+                    return pending;
+                }
+                continue;
+            }
+            if (alarm.getWhenElapsed() > elapsed || !ordinaryRepeat(alarm)
+                    || (deadline - alarm.getRequestedElapsed()) >= alarm.repeatInterval) {
+                return pending;
+            }
+            wholeBatch.add(alarm);
+        }
+        pending.addAll(mAlarmStore.remove(wholeBatch::contains));
+        return pending;
+    }
+
+    private Alarm alarm(String name, int uid, int type, long requested, long interval,
+            long window, int flags) {
+        final PendingIntent operation = new PendingIntent(name, uid);
+        final long elapsed = START + requested;
+        if (window < 0) {
+            window = maxTriggerTime(START, elapsed, interval) - elapsed;
+        }
+        return new Alarm(type, elapsed, elapsed, window, interval, operation, null, null,
+                Alarm.makeTag(operation, null, type), null, flags, null, uid, name, null,
+                EXACT_ALLOW_REASON_NOT_APPLICABLE);
+    }
+
+    private void applyFixturePolicy(Alarm alarm) {
+        if (scenario.equals("policy-limited") && alarm.sourcePackage.equals("beta")) {
+            alarm.setPolicyElapsed(Alarm.APP_STANDBY_POLICY_INDEX,
+                    alarm.getRequestedElapsed() + 21_000);
+        }
+    }
+
+    private void setup() {
+        if (!scenario.equals("wakeups-only")) {
+            mAlarmStore.add(alarm("anchor", 1, ELAPSED_REALTIME, 5_000, PERIOD, -1, 0));
+        }
+        mAlarmStore.add(alarm("alpha", 2, ELAPSED_REALTIME_WAKEUP, 13_000, PERIOD, -1, 0));
+        final boolean split = scenario.equals("not-yet-ready");
+        final Alarm beta = alarm("beta", 3, ELAPSED_REALTIME_WAKEUP, split ? 54_000 : 14_000,
+                PERIOD, -1, scenario.equals("special-wakeup") ? FLAG_WAKE_FROM_IDLE : 0);
+        applyFixturePolicy(beta);
+        mAlarmStore.add(beta);
+        for (int cycle = 0; cycle < CYCLES; cycle++) {
+            long offset = cycle * PERIOD;
+            if (!scenario.equals("cpu-asleep")) {
+                externalAwakeStarts.add(START + offset + 50_000);
+            }
+            if (scenario.equals("late-registration")) {
+                pendingRegistrations.add(alarm("one-off", 4, ELAPSED_REALTIME_WAKEUP,
+                        offset + 57_000, 0, 1_000, 0));
+            }
+            if (scenario.equals("radio-overlap-regression")) {
+                packetTimes.add(START + offset + 67_000);
+                externalAwakeStarts.add(START + offset + 58_000);
+            }
+            if (scenario.equals("exact-standalone")) {
+                mAlarmStore.add(alarm("exact", 5, ELAPSED_REALTIME_WAKEUP,
+                        offset + 57_000, 0, 0, FLAG_STANDALONE));
+            }
+        }
+        rescheduleKernelAlarmsLocked();
+    }
+
+    private boolean externallyAwake(long elapsed) {
+        return externalAwakeStarts.stream().anyMatch(start -> elapsed >= start
+                && elapsed < start + 1_000);
+    }
+
+    private long nextNonWakeupEvent() {
+        if (nonWakeTimer == 0) {
+            return Long.MAX_VALUE;
+        }
+        final long earliest = Math.max(nonWakeTimer, now);
+        for (long start : externalAwakeStarts) {
+            if (earliest < start + 1_000) {
+                return Math.max(earliest, start);
+            }
+        }
+        return Long.MAX_VALUE;
+    }
+
+    private void run() {
+        setup();
+        final long until = START + CYCLES * PERIOD + 8_000;
+        boolean alreadyDispatching = false;
+        for (int event = 0; ; event++) {
+            if (event > 1_000) {
+                throw new AssertionError("Timer loop in " + scenario + " at " + now
+                        + ", wake=" + wakeTimer + ", non-wake=" + nonWakeTimer);
+            }
+            final long nextWake = wakeTimer == 0 ? Long.MAX_VALUE : Math.max(wakeTimer, now);
+            final long nextRegistration = pendingRegistrations.isEmpty() ? Long.MAX_VALUE
+                    : pendingRegistrations.get(0).origWhen - 2_000;
+            final long next = Math.min(Math.min(nextWake, nextNonWakeupEvent()), nextRegistration);
+            if (next >= until) {
+                break;
+            }
+            if (next > now) {
+                alreadyDispatching = false;
+            }
+            now = next;
+            if (nextRegistration == now) {
+                mAlarmStore.add(pendingRegistrations.remove(0));
+                rescheduleKernelAlarmsLocked();
+                continue;
+            }
+            final boolean wake = nextWake == now;
+            final boolean nonWake = nonWakeTimer != 0 && nonWakeTimer <= now;
+            if (wake) {
+                wakeTimer = 0;
+                wakeExpiries++;
+                if (!alreadyDispatching && !externallyAwake(now)) {
+                    resumes++;
+                }
+            }
+            if (nonWake) {
+                nonWakeTimer = 0;
+                nonWakeExpiries++;
+            }
+            nonWakeupEvent = nonWake && !wake;
+            final ArrayList<Alarm> triggerList = new ArrayList<>();
+            int wakeups = triggerAlarmsLocked(triggerList, now);
+            if (wakeups == 0 && scenario.equals("non-wakeup-deferral")) {
+                mPendingNonWakeupAlarms.addAll(triggerList);
+                mNextNonWakeupDeliveryTime = now + PERIOD;
+                triggerList.clear();
+            }
+            if (wakeups > 0 && !mPendingNonWakeupAlarms.isEmpty()) {
+                triggerList.addAll(mPendingNonWakeupAlarms);
+                mPendingNonWakeupAlarms.clear();
+            }
+            for (Alarm alarm : triggerList) {
+                if (now < alarm.getWhenElapsed()
+                        || (now > alarm.getMaxWhenElapsed() && alarm.wakeup)) {
+                    throw new AssertionError("Outside wake delivery window: " + scenario + " "
+                            + alarm + " at " + now);
+                }
+                deliveries.add(new Delivery(alarm.sourcePackage, alarm.getRequestedElapsed(),
+                        now, alarm.count));
+                if (Set.of("anchor", "alpha", "beta").contains(alarm.sourcePackage)) {
+                    long startup = scenario.equals("radio-overlap-regression")
+                            && alarm.wakeup ? 8_000 : 0;
+                    packetTimes.add(now + startup);
+                }
+            }
+            alreadyDispatching = true;
+            rescheduleKernelAlarmsLocked();
+        }
+    }
+
+    private long radioActiveMillis() {
+        packetTimes.sort(Long::compare);
+        long active = 0, end = 0;
+        for (long packet : packetTimes) {
+            active += Math.min(RADIO_TAIL, packet + RADIO_TAIL - end);
+            end = packet + RADIO_TAIL;
+        }
+        return active;
+    }
+
+    private static final List<String> SCENARIOS = List.of("wakeups-only", "awake-anchor",
+            "cpu-asleep", "not-yet-ready", "late-registration", "special-wakeup",
+            "exact-standalone", "policy-limited", "background-restriction", "non-wakeup-deferral",
+            "radio-overlap-regression");
+
+    public static void main(String[] args) {
+        final boolean experiment = Boolean.parseBoolean(args[0]);
+        for (String scenario : SCENARIOS) {
+            final AlarmManagerService baseline = new AlarmManagerService(scenario, false);
+            baseline.run();
+            final AlarmManagerService test = new AlarmManagerService(scenario, experiment);
+            test.run();
+            final Comparator<Delivery> order = Comparator.comparing(Delivery::name)
+                    .thenComparingLong(Delivery::requested);
+            baseline.deliveries.sort(order);
+            test.deliveries.sort(order);
+            if (baseline.deliveries.size() != test.deliveries.size()) {
+                throw new AssertionError("Missing deliveries in " + scenario);
+            }
+            long advance = 0;
+            int counts = 0;
+            for (int i = 0; i < test.deliveries.size(); i++) {
+                final Delivery expected = baseline.deliveries.get(i);
+                final Delivery actual = test.deliveries.get(i);
+                if (!actual.name().equals(expected.name())
+                        || actual.requested() != expected.requested()
+                        || actual.count() != expected.count()
+                        || (actual.name().equals("exact") && !actual.equals(expected))) {
+                    throw new AssertionError("Changed phase, count or exact timing in " + scenario);
+                }
+                advance = Math.max(advance, expected.delivered() - actual.delivered());
+                counts += actual.count();
+            }
+            if (advance > LOOK_AHEAD) {
+                throw new AssertionError("Exceeded look-ahead in " + scenario);
+            }
+            final boolean shouldAdvance = Set.of("awake-anchor", "late-registration",
+                    "radio-overlap-regression", "background-restriction").contains(scenario);
+            if (experiment && shouldAdvance != (advance > 0)) {
+                throw new AssertionError("Unexpected advance for " + scenario);
+            }
+            long radioActive = test.radioActiveMillis();
+            if (experiment && scenario.equals("awake-anchor")
+                    && (test.wakeExpiries != 0 || radioActive >= baseline.radioActiveMillis())) {
+                throw new AssertionError("Failed to remove wakeups and modeled radio activity");
+            }
+            if (experiment && scenario.equals("radio-overlap-regression")
+                    && (test.wakeExpiries != 0 || test.resumes != baseline.resumes
+                    || radioActive <= baseline.radioActiveMillis())) {
+                throw new AssertionError("Failed to reproduce the radio-tail regression");
+            }
+            if (scenario.equals("late-registration") && test.wakeExpiries != CYCLES) {
+                throw new AssertionError("Late registration should still require the old timer");
+            }
+            // Incremental active-vs-idle modem power is 0.5 W in the fixture.
+            long energyMj = radioActive / 2;
+            System.out.printf("%s,%d,%d,%d,%d,%d,%d,%d,%d%n", scenario, test.wakeExpiries,
+                    test.nonWakeExpiries, test.resumes, test.deliveries.size(), counts, advance,
+                    radioActive, energyMj);
+        }
+    }
+}
