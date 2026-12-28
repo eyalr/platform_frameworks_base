@@ -1,0 +1,534 @@
+diff --git a/src/java/com/android/internal/net/ipsec/ike/keepalive/HardwareKeepaliveImpl.java b/src/java/com/android/internal/net/ipsec/ike/keepalive/HardwareKeepaliveImpl.java
+index 5433a80..cb0404c 100644
+--- a/src/java/com/android/internal/net/ipsec/ike/keepalive/HardwareKeepaliveImpl.java
++++ b/src/java/com/android/internal/net/ipsec/ike/keepalive/HardwareKeepaliveImpl.java
+@@ -115,13 +115,13 @@ public class HardwareKeepaliveImpl implements IkeNattKeepalive.NattKeepalive {
+     /** Callback interface to receive states change of hardware keepalive */
+     public interface HardwareKeepaliveCallback {
+         /** Called when there is a hardware error for keepalive. */
+-        void onHardwareOffloadError();
++        void onHardwareOffloadError(HardwareKeepaliveImpl hardwareKeepalive);
+ 
+         /**
+          * Called when there is a network or configuration error which cause sending keepalive
+          * packet to fail
+          */
+-        void onNetworkError();
++        void onNetworkError(HardwareKeepaliveImpl hardwareKeepalive);
+ 
+         /** Called when the keepalive has stopped */
+         void onStopped(HardwareKeepaliveImpl hardwareKeepalive);
+@@ -138,7 +138,7 @@ public class HardwareKeepaliveImpl implements IkeNattKeepalive.NattKeepalive {
+                 case ERROR_INVALID_INTERVAL: // fallthrough
+                 case ERROR_INVALID_SOCKET: // fallthrough
+                 case ERROR_SOCKET_NOT_IDLE: // fallthrough
+-                    mHardwareKeepaliveCb.onNetworkError();
++                    mHardwareKeepaliveCb.onNetworkError(HardwareKeepaliveImpl.this);
+                     return;
+                 case ERROR_INVALID_IP_ADDRESS:
+                     // Hardware keepalive is not supported on 464XLAT and this error will be thrown.
+@@ -146,10 +146,10 @@ public class HardwareKeepaliveImpl implements IkeNattKeepalive.NattKeepalive {
+                 case ERROR_UNSUPPORTED: // fallthrough
+                 case ERROR_HARDWARE_ERROR: // fallthrough
+                 case ERROR_INSUFFICIENT_RESOURCES:
+-                    mHardwareKeepaliveCb.onHardwareOffloadError();
++                    mHardwareKeepaliveCb.onHardwareOffloadError(HardwareKeepaliveImpl.this);
+                     return;
+                 default:
+-                    mHardwareKeepaliveCb.onNetworkError();
++                    mHardwareKeepaliveCb.onNetworkError(HardwareKeepaliveImpl.this);
+             }
+         }
+ 
+diff --git a/src/java/com/android/internal/net/ipsec/ike/keepalive/IkeNattKeepalive.java b/src/java/com/android/internal/net/ipsec/ike/keepalive/IkeNattKeepalive.java
+index bb2f92c..195dbbc 100644
+--- a/src/java/com/android/internal/net/ipsec/ike/keepalive/IkeNattKeepalive.java
++++ b/src/java/com/android/internal/net/ipsec/ike/keepalive/IkeNattKeepalive.java
+@@ -44,7 +44,9 @@ public class IkeNattKeepalive {
+     private final Dependencies mDeps;
+     private final Context mContext;
+     private final ConnectivityManager mConnectivityManager;
++    private final HardwareKeepaliveCb mHardwareKeepaliveCb = new HardwareKeepaliveCb();
+ 
++    // The IKE session and the SocketKeepalive executor access this state under this object's lock.
+     private NattKeepalive mNattKeepalive;
+     private KeepaliveConfig mNattKeepaliveConfig;
+ 
+@@ -75,16 +77,7 @@ public class IkeNattKeepalive {
+         mConnectivityManager = connectMgr;
+         mNattKeepaliveConfig = nattKeepaliveConfig;
+ 
+-        mNattKeepalive =
+-                mDeps.createHardwareKeepaliveImpl(
+-                        mContext,
+-                        mConnectivityManager,
+-                        mNattKeepaliveConfig,
+-                        new HardwareKeepaliveCb(
+-                                mContext,
+-                                mNattKeepaliveConfig.dest,
+-                                mNattKeepaliveConfig.socket,
+-                                mNattKeepaliveConfig.ikeAlarmConfig));
++        mNattKeepalive = createHardwareKeepalive();
+     }
+ 
+     /** Configuration object for constructing an IkeNattKeepalive instance */
+@@ -117,39 +110,56 @@ public class IkeNattKeepalive {
+     }
+ 
+     /** Start keepalive */
+-    public void start() {
++    public synchronized void start() {
+         // Try keepalive using hardware offload first
+         getIkeLog().d(TAG, "Start NAT-T keepalive");
++        if (mNattKeepalive == null) {
++            mNattKeepalive = createHardwareKeepalive();
++        }
+         mNattKeepalive.start();
+     }
+ 
+     /** Stop keepalive */
+-    public void stop() {
++    public synchronized void stop() {
+         getIkeLog().d(TAG, "Stop NAT-T keepalive");
+ 
+         mHardwareKeepalivePendingOnStopped = null;
+-        mNattKeepalive.stop();
++        stopCurrentKeepalive();
+     }
+ 
+-    private void finishRestartingWithNewHardwareKeepalive() {
+-        mHardwareKeepalivePendingOnStopped = null;
++    private void stopCurrentKeepalive() {
++        NattKeepalive keepalive = mNattKeepalive;
++        mNattKeepalive = null;
++        if (keepalive != null) {
++            keepalive.stop();
++        }
++    }
+ 
+-        mNattKeepalive.stop();
++    private HardwareKeepaliveImpl createHardwareKeepalive() {
++        return mDeps.createHardwareKeepaliveImpl(
++                mContext, mConnectivityManager, mNattKeepaliveConfig, mHardwareKeepaliveCb);
++    }
++
++    private void startSoftwareKeepalive() {
+         mNattKeepalive =
+-                mDeps.createHardwareKeepaliveImpl(
++                mDeps.createSoftwareKeepaliveImpl(
+                         mContext,
+-                        mConnectivityManager,
+-                        mNattKeepaliveConfig,
+-                        new HardwareKeepaliveCb(
+-                                mContext,
+-                                mNattKeepaliveConfig.dest,
+-                                mNattKeepaliveConfig.socket,
+-                                mNattKeepaliveConfig.ikeAlarmConfig));
++                        mNattKeepaliveConfig.dest,
++                        mNattKeepaliveConfig.socket,
++                        mNattKeepaliveConfig.ikeAlarmConfig);
++        mNattKeepalive.start();
++    }
++
++    private void finishRestartingWithNewHardwareKeepalive() {
++        mHardwareKeepalivePendingOnStopped = null;
++
++        stopCurrentKeepalive();
++        mNattKeepalive = createHardwareKeepalive();
+         mNattKeepalive.start();
+     }
+ 
+     /** Update the keepalive config and restart the keepalive */
+-    public void restart(KeepaliveConfig nattKeepaliveConfig) {
++    public synchronized void restart(KeepaliveConfig nattKeepaliveConfig) {
+         getIkeLog().d(TAG, "restart");
+ 
+         mNattKeepaliveConfig = nattKeepaliveConfig;
+@@ -168,27 +178,23 @@ public class IkeNattKeepalive {
+             // Start software keepalive and wait for the onStopped callback before starting new
+             // hardware offload. Each network has limited quota for hardware keepalive. Thus in
+             // this case, IKE should not start new hardware offload until the old one is stopped.
+-            mNattKeepalive.stop();
+-            mNattKeepalive =
+-                    mDeps.createSoftwareKeepaliveImpl(
+-                            mContext,
+-                            mNattKeepaliveConfig.dest,
+-                            mNattKeepaliveConfig.socket,
+-                            mNattKeepaliveConfig.ikeAlarmConfig);
+-            mNattKeepalive.start();
++            stopCurrentKeepalive();
++            startSoftwareKeepalive();
+         } else {
+             finishRestartingWithNewHardwareKeepalive();
+         }
+     }
+ 
+     /** Check whether the IkeNattKeepalive is being restarted */
+-    public boolean isRestarting() {
++    public synchronized boolean isRestarting() {
+         return mHardwareKeepalivePendingOnStopped != null;
+     }
+ 
+     /** Receive a keepalive alarm */
+-    public void onAlarmFired() {
+-        mNattKeepalive.onAlarmFired();
++    public synchronized void onAlarmFired() {
++        if (mNattKeepalive != null) {
++            mNattKeepalive.onAlarmFired();
++        }
+     }
+ 
+     /** Interface that a keepalive implementation MUST provide to support NAT-T keepalive for IKE */
+@@ -230,35 +236,28 @@ public class IkeNattKeepalive {
+         }
+     }
+ 
+-    private class HardwareKeepaliveCb implements HardwareKeepaliveImpl.HardwareKeepaliveCallback {
+-        private final Context mContext;
+-        private final Inet4Address mDest;
+-        private final UdpEncapsulationSocket mSocket;
+-        private final IkeAlarmConfig mIkeAlarmConfig;
+-
+-        HardwareKeepaliveCb(
+-                Context context,
+-                Inet4Address dest,
+-                UdpEncapsulationSocket socket,
+-                IkeAlarmConfig ikeAlarmConfig) {
+-            mContext = context;
+-            mDest = dest;
+-            mSocket = socket;
+-            mIkeAlarmConfig = ikeAlarmConfig;
++    private synchronized void handleHardwareError(
++            HardwareKeepaliveImpl hardwareKeepalive, boolean useSoftwareFallback) {
++        if (hardwareKeepalive == mHardwareKeepalivePendingOnStopped) {
++            // A terminal error can replace onStopped when a restart overlaps an offload failure.
++            finishRestartingWithNewHardwareKeepalive();
++        } else if (hardwareKeepalive == mNattKeepalive) {
++            stopCurrentKeepalive();
++            if (useSoftwareFallback) {
++                getIkeLog().d(TAG, "Switch to software keepalive");
++                startSoftwareKeepalive();
++            }
+         }
++    }
+ 
++    private class HardwareKeepaliveCb implements HardwareKeepaliveImpl.HardwareKeepaliveCallback {
+         @Override
+-        public void onHardwareOffloadError() {
+-            getIkeLog().d(TAG, "Switch to software keepalive");
+-            mNattKeepalive.stop();
+-
+-            mNattKeepalive =
+-                    mDeps.createSoftwareKeepaliveImpl(mContext, mDest, mSocket, mIkeAlarmConfig);
+-            mNattKeepalive.start();
++        public void onHardwareOffloadError(HardwareKeepaliveImpl hardwareKeepalive) {
++            handleHardwareError(hardwareKeepalive, true /* useSoftwareFallback */);
+         }
+ 
+         @Override
+-        public void onNetworkError() {
++        public void onNetworkError(HardwareKeepaliveImpl hardwareKeepalive) {
+             // Stop doing keepalive when getting network error since it will also fail software
+             // keepalive. Considering the only user of IkeNattKeepalive is IkeSessionStateMachine,
+             // not notifying user this error won't bring user extra risk. When there is a network
+@@ -267,7 +266,7 @@ public class IkeNattKeepalive {
+ 
+             // TODO: b/182209475 Terminate IKE Sessions when
+             // HardwareKeepaliveCallback#onNetworkError is fired
+-            stop();
++            handleHardwareError(hardwareKeepalive, false /* useSoftwareFallback */);
+         }
+ 
+         @Override
+@@ -277,8 +276,10 @@ public class IkeNattKeepalive {
+                             TAG,
+                             "Hardware keepalive onStopped on hardwareKeepalive "
+                                     + hardwareKeepalive);
+-            if (hardwareKeepalive == mHardwareKeepalivePendingOnStopped) {
+-                finishRestartingWithNewHardwareKeepalive();
++            synchronized (IkeNattKeepalive.this) {
++                if (hardwareKeepalive == mHardwareKeepalivePendingOnStopped) {
++                    finishRestartingWithNewHardwareKeepalive();
++                }
+             }
+         }
+     }
+diff --git a/src/java/com/android/internal/net/ipsec/ike/keepalive/SoftwareKeepaliveImpl.java b/src/java/com/android/internal/net/ipsec/ike/keepalive/SoftwareKeepaliveImpl.java
+index b0e0309..201c2d8 100644
+--- a/src/java/com/android/internal/net/ipsec/ike/keepalive/SoftwareKeepaliveImpl.java
++++ b/src/java/com/android/internal/net/ipsec/ike/keepalive/SoftwareKeepaliveImpl.java
+@@ -69,7 +69,7 @@ public final class SoftwareKeepaliveImpl implements IkeNattKeepalive.NattKeepali
+ 
+     @Override
+     public void stop() {
+-        mIkeAlarm.cancel();
++        mIkeAlarm.cancelAlarm();
+     }
+ 
+     @Override
+diff --git a/src/java/com/android/internal/net/ipsec/ike/net/IkeConnectionController.java b/src/java/com/android/internal/net/ipsec/ike/net/IkeConnectionController.java
+index 7d6a2d9..a2676a0 100644
+--- a/src/java/com/android/internal/net/ipsec/ike/net/IkeConnectionController.java
++++ b/src/java/com/android/internal/net/ipsec/ike/net/IkeConnectionController.java
+@@ -573,6 +573,14 @@ public class IkeConnectionController implements IkeNetworkUpdater, IkeSocket.Cal
+             mIkeNattKeepalive = null;
+         }
+ 
++        // Software keepalive replacements share the session's alarm intent.
++        if (mKeepaliveAlarmConfig != null) {
++            final PendingIntent alarmIntent = mKeepaliveAlarmConfig.pendingIntent;
++            if (alarmIntent != null) {
++                alarmIntent.cancel();
++            }
++        }
++
+         if (mNetworkCallback != null) {
+             mConnectivityManager.unregisterNetworkCallback(mNetworkCallback);
+             mNetworkCallback = null;
+diff --git a/src/java/com/android/internal/net/ipsec/ike/utils/IkeAlarm.java b/src/java/com/android/internal/net/ipsec/ike/utils/IkeAlarm.java
+index 7cf106a..a9db5ab 100644
+--- a/src/java/com/android/internal/net/ipsec/ike/utils/IkeAlarm.java
++++ b/src/java/com/android/internal/net/ipsec/ike/utils/IkeAlarm.java
+@@ -100,6 +100,11 @@ public abstract class IkeAlarm {
+     /** Cancel the alarm */
+     public abstract void cancel();
+ 
++    /** Cancel the scheduled alarm and keep its PendingIntent available for reuse, if present. */
++    public void cancelAlarm() {
++        cancel();
++    }
++
+     /** Schedule/re-schedule the alarm */
+     public abstract void schedule();
+ 
+@@ -139,10 +144,15 @@ public abstract class IkeAlarm {
+ 
+         @Override
+         public void cancel() {
+-            mAlarmManager.cancel(mPendingIntent);
++            cancelAlarm();
+             mPendingIntent.cancel();
+         }
+ 
++        @Override
++        public void cancelAlarm() {
++            mAlarmManager.cancel(mPendingIntent);
++        }
++
+         @Override
+         public void schedule() {
+             mAlarmManager.setExactAndAllowWhileIdle(
+diff --git a/tests/iketests/src/java/com/android/internal/net/ipsec/ike/keepalive/IkeNattKeepaliveTest.java b/tests/iketests/src/java/com/android/internal/net/ipsec/ike/keepalive/IkeNattKeepaliveTest.java
+index eba0cbc..c18fd7a 100644
+--- a/tests/iketests/src/java/com/android/internal/net/ipsec/ike/keepalive/IkeNattKeepaliveTest.java
++++ b/tests/iketests/src/java/com/android/internal/net/ipsec/ike/keepalive/IkeNattKeepaliveTest.java
+@@ -23,6 +23,7 @@ import static com.android.internal.net.ipsec.test.ike.keepalive.IkeNattKeepalive
+ import static com.android.internal.net.ipsec.test.ike.utils.IkeAlarm.IkeAlarmConfig;
+ 
+ import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
+ import static org.junit.Assert.assertTrue;
+ import static org.mockito.ArgumentMatchers.any;
+ import static org.mockito.ArgumentMatchers.eq;
+@@ -231,6 +232,7 @@ public class IkeNattKeepaliveTest {
+     public void testSwitchToSoftwareKeepalive() throws Exception {
+         mIkeNattKeepalive.stop();
+         mIkeNattKeepalive = createIkeNattKeepaliveWithInjectedSocketKeepalive();
++        mIkeNattKeepalive.start();
+ 
+         SocketKeepalive.Callback hardwareKeepaliveCb =
+                 verifyHardwareKeepaliveAndGetCb(mMockConnectManager);
+@@ -279,6 +281,10 @@ public class IkeNattKeepaliveTest {
+         verify(softwareKeepalive).start();
+     }
+ 
++    private void verifySoftwareKeepaliveNotCreated() {
++        verify(mMockDeps, never()).createSoftwareKeepaliveImpl(any(), any(), any(), any());
++    }
++
+     private KeepaliveConfig createCopyWithNewUnderpinnedNetwork(KeepaliveConfig keepaliveConfig) {
+         return new KeepaliveConfig(
+                 keepaliveConfig.src,
+@@ -347,7 +353,7 @@ public class IkeNattKeepaliveTest {
+         resetMockDeps(mMockSoftwareKeepaliveOne, mMockHardwareKeepaliveOne);
+ 
+         // Switch to use software keepalive
+-        hardwareKeepaliveCb.onHardwareOffloadError();
++        hardwareKeepaliveCb.onHardwareOffloadError(mMockHardwareKeepalive);
+         verifySoftwareKeepaliveStarted(mMockSoftwareKeepaliveOne);
+ 
+         // Restart and verify switching from software to hardware keepalive
+@@ -451,12 +457,97 @@ public class IkeNattKeepaliveTest {
+                 mMockSoftwareKeepaliveTwo);
+ 
+         hardwareKeepaliveCb.onStopped(mMockHardwareKeepalive);
++        hardwareKeepaliveCb.onHardwareOffloadError(mMockHardwareKeepalive);
++        hardwareKeepaliveCb.onNetworkError(mMockHardwareKeepalive);
+         verifyHardwareKeepaliveNeverStarted(mHardwareKeepaliveTwo);
++        verify(mMockSoftwareKeepaliveTwo, never()).stop();
+ 
+         hardwareKeepaliveCbOne.onStopped(mMockHardwareKeepaliveOne);
+         verifyHardwareKeepaliveStarted(mHardwareKeepaliveTwo, newKeepaliveConfigTwo);
+     }
+ 
++    @Test
++    public void testIgnoreErrorsAfterStopAndStart() throws Exception {
++        final HardwareKeepaliveImpl.HardwareKeepaliveCallback callback =
++                verifyHardwareKeepaliveImplAndGetCb();
++        mIkeNattKeepalive.start();
++        mIkeNattKeepalive.stop();
++
++        callback.onHardwareOffloadError(mMockHardwareKeepalive);
++        callback.onNetworkError(mMockHardwareKeepalive);
++        mIkeNattKeepalive.onAlarmFired();
++        verifySoftwareKeepaliveNotCreated();
++        verify(mMockHardwareKeepalive).stop();
++
++        resetMockDeps(mMockSoftwareKeepaliveOne, mMockHardwareKeepaliveOne);
++        mIkeNattKeepalive.start();
++        verifyHardwareKeepaliveStarted(mMockHardwareKeepaliveOne, mKeepaliveConfig);
++        callback.onHardwareOffloadError(mMockHardwareKeepalive);
++        callback.onNetworkError(mMockHardwareKeepalive);
++        callback.onStopped(mMockHardwareKeepalive);
++        verifySoftwareKeepaliveNotCreated();
++        verify(mMockHardwareKeepaliveOne, never()).stop();
++    }
++
++    @Test
++    public void testIgnoreQueuedAlarmAfterSoftwareKeepaliveStops() throws Exception {
++        final HardwareKeepaliveImpl.HardwareKeepaliveCallback callback =
++                verifyHardwareKeepaliveImplAndGetCb();
++        mIkeNattKeepalive.start();
++        callback.onHardwareOffloadError(mMockHardwareKeepalive);
++        verifySoftwareKeepaliveStarted(mMockSoftwareKeepalive);
++
++        mIkeNattKeepalive.stop();
++        mIkeNattKeepalive.onAlarmFired();
++        verify(mMockSoftwareKeepalive).stop();
++        verify(mMockSoftwareKeepalive, never()).onAlarmFired();
++    }
++
++    @Test
++    public void testHardwareErrorCompletesPendingRestartWithLatestConfig() throws Exception {
++        verifyErrorCompletesPendingRestart(true /* offloadError */);
++    }
++
++    @Test
++    public void testNetworkErrorCompletesPendingRestartWithLatestConfig() throws Exception {
++        verifyErrorCompletesPendingRestart(false /* offloadError */);
++    }
++
++    private void verifyErrorCompletesPendingRestart(boolean offloadError) throws Exception {
++        final HardwareKeepaliveImpl.HardwareKeepaliveCallback callback =
++                verifyHardwareKeepaliveImplAndGetCb();
++        mIkeNattKeepalive.start();
++        restartFromHardwareKeepalive(
++                createCopyWithNewUnderpinnedNetwork(mKeepaliveConfig),
++                mMockHardwareKeepalive,
++                mMockHardwareKeepaliveOne,
++                mMockSoftwareKeepaliveOne);
++
++        final KeepaliveConfig latestConfig = createCopyWithNewUnderlyingNetwork(mKeepaliveConfig);
++        resetMockDeps(mMockSoftwareKeepaliveTwo, mMockHardwareKeepaliveOne);
++        mIkeNattKeepalive.restart(latestConfig);
++        verify(mMockSoftwareKeepaliveOne).stop();
++        verifySoftwareKeepaliveStarted(mMockSoftwareKeepaliveTwo);
++
++        resetMockDeps(mMockSoftwareKeepalive, mMockHardwareKeepaliveOne);
++        if (offloadError) {
++            callback.onHardwareOffloadError(mMockHardwareKeepalive);
++        } else {
++            callback.onNetworkError(mMockHardwareKeepalive);
++        }
++
++        verify(mMockSoftwareKeepaliveTwo).stop();
++        verifyHardwareKeepaliveStarted(mMockHardwareKeepaliveOne, latestConfig);
++        assertFalse(mIkeNattKeepalive.isRestarting());
++
++        callback.onStopped(mMockHardwareKeepalive);
++        callback.onHardwareOffloadError(mMockHardwareKeepalive);
++        callback.onNetworkError(mMockHardwareKeepalive);
++        verifyHardwareKeepaliveStarted(mMockHardwareKeepaliveOne, latestConfig);
++        verifySoftwareKeepaliveNotCreated();
++        verify(mMockHardwareKeepaliveOne, never()).stop();
++    }
++
+     @Test
+     public void testSwitchToHardwareKeepalive_duringNetworkError() throws Exception {
+         final KeepaliveConfig newKeepaliveConfigOne =
+diff --git a/tests/iketests/src/java/com/android/internal/net/ipsec/ike/net/IkeConnectionControllerTest.java b/tests/iketests/src/java/com/android/internal/net/ipsec/ike/net/IkeConnectionControllerTest.java
+index 8ebc104..0510a41 100644
+--- a/tests/iketests/src/java/com/android/internal/net/ipsec/ike/net/IkeConnectionControllerTest.java
++++ b/tests/iketests/src/java/com/android/internal/net/ipsec/ike/net/IkeConnectionControllerTest.java
+@@ -64,6 +64,7 @@ import static org.mockito.Mockito.verify;
+ import static org.mockito.Mockito.when;
+ 
+ import android.annotation.Nullable;
++import android.app.PendingIntent;
+ import android.net.ConnectivityManager.NetworkCallback;
+ import android.net.LinkAddress;
+ import android.net.LinkProperties;
+@@ -417,6 +418,16 @@ public class IkeConnectionControllerTest extends IkeSessionTestBase {
+         verifySetupAndTeardownWithNw(null /* callerConfiguredNw */);
+     }
+ 
++    @Test
++    public void testTeardownRevokesKeepaliveAlarmIntent() {
++        final PendingIntent alarmIntent = mIkeConnectionCtrl.getKeepaliveAlarmConfig().pendingIntent;
++        assertNotNull(alarmIntent);
++
++        mIkeConnectionCtrl.tearDown();
++        assertThrows(PendingIntent.CanceledException.class, alarmIntent::send);
++        mIkeConnectionCtrl.tearDown();
++    }
++
+     @Test
+     public void testSetupAndTeardownWithConfiguredNw() throws Exception {
+         verifySetupAndTeardownWithNw(mMockCallerConfiguredNetwork);
+diff --git a/tests/iketests/src/java/com/android/internal/net/ipsec/ike/utils/IkeAlarmTest.java b/tests/iketests/src/java/com/android/internal/net/ipsec/ike/utils/IkeAlarmTest.java
+index c9709af..469ad3b 100644
+--- a/tests/iketests/src/java/com/android/internal/net/ipsec/ike/utils/IkeAlarmTest.java
++++ b/tests/iketests/src/java/com/android/internal/net/ipsec/ike/utils/IkeAlarmTest.java
+@@ -16,13 +16,19 @@
+ 
+ package com.android.internal.net.ipsec.test.ike.utils;
+ 
++import static android.app.AlarmManager.ELAPSED_REALTIME_WAKEUP;
++
+ import static com.android.internal.net.ipsec.test.ike.utils.IkeAlarm.Dependencies;
+ import static com.android.internal.net.ipsec.test.ike.utils.IkeAlarm.IkeAlarmConfig;
+ import static com.android.internal.net.ipsec.test.ike.utils.IkeAlarm.IkeAlarmWithListener;
+ import static com.android.internal.net.ipsec.test.ike.utils.IkeAlarm.IkeAlarmWithPendingIntent;
+ 
+ import static org.junit.Assert.assertTrue;
++import static org.mockito.ArgumentMatchers.anyLong;
++import static org.mockito.ArgumentMatchers.eq;
+ import static org.mockito.Mockito.mock;
++import static org.mockito.Mockito.never;
++import static org.mockito.Mockito.verify;
+ import static org.mockito.Mockito.when;
+ 
+ import android.app.AlarmManager;
+@@ -82,4 +88,22 @@ public class IkeAlarmTest {
+         IkeAlarm alarm = IkeAlarm.newExactAndAllowWhileIdleAlarm(mAlarmConfig, mMockDeps);
+         assertTrue(alarm instanceof IkeAlarmWithPendingIntent);
+     }
++
++    @Test
++    public void testCancelAlarmKeepsPendingIntentForReplacement() {
++        when(mMockDeps.getMyUid()).thenReturn(Process.SYSTEM_UID + 1);
++        IkeAlarm alarm = IkeAlarm.newExactAndAllowWhileIdleAlarm(mAlarmConfig, mMockDeps);
++        alarm.cancelAlarm();
++        verify(mMockAlarmMgr).cancel(mMockPendingIntent);
++        verify(mMockPendingIntent, never()).cancel();
++
++        final IkeAlarm replacement =
++                IkeAlarm.newExactAndAllowWhileIdleAlarm(mAlarmConfig, mMockDeps);
++        replacement.schedule();
++        verify(mMockAlarmMgr)
++                .setExactAndAllowWhileIdle(eq(ELAPSED_REALTIME_WAKEUP), anyLong(),
++                        eq(mMockPendingIntent));
++        replacement.cancel();
++        verify(mMockPendingIntent).cancel();
++    }
+ }

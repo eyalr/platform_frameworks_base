@@ -6,6 +6,39 @@ This review uses public Android 17 QPR2 sources. No retail phone was connected, 
 
 The five original changes cover Launcher3, ranking transport, SystemUI, JobScheduler and alarm delivery. The framework branch also includes [compact notification ranking keys](https://github.com/eyalr/platform_frameworks_base/commit/e298ade4654dcc31dc8820d87a19bd4f016b57e4). Patch files in the test folders are inputs for the verifiers. Use the clean revisions specified in each folder. The separate experiment branches start at the pinned framework revision so each change can be evaluated on its own.
 
+## Periodic syncs and keepalives
+
+The [sync change](https://github.com/eyalr/platform_frameworks_base/commit/f42660164012ea9c00a2ec6f3961d8ddd0e0d6db)
+checks whether a higher-priority request can still run before it interrupts another account's
+transfer. The [IPsec change](https://github.com/eyalr/platform_packages_modules_IPsec/commit/3c039a98639cabb0036dcc83db3294185882bf12)
+prevents retired hardware callbacks from starting obsolete keepalives and keeps software
+fallback available on the current network. Build the two branches at `frameworks/base` and
+`packages/modules/IPsec` respectively. Both preserve the app APIs.
+
+| Controlled case | Android 17 QPR2 | Previous battery build | Updated build |
+| --- | ---: | ---: | ---: |
+| [Adapter starts for six completed periodic syncs](periodicsync/README.md) with ineligible interruptions | 12 | 12 | 6 |
+| Modeled cellular activations in those six conflicts with an idle modem and five-second tail | 12 | 12 | 6 |
+| Same calculation with a fifteen-second tail | 6 | 6 | 6 |
+| [Loopback packets sent to the obsolete destination](keepalive/README.md) during a system-UID migration and offload failure | 4 | 4 | 0 |
+| Obsolete software alarm expiries in the same 160-second simulation | 3 | 3 | 0 |
+
+The previous framework commit was `69370fa7df33d9098089894d4a58dc3d2fea3b38`. Both controls
+used the same stock IPsec module. These tests deliberately trigger races. Ordinary syncs
+and keepalives retained their schedules. Successful recovery can send additional packets
+on the correct network. The host does not measure firmware transmissions, CPU resumes,
+modem energy or how often these races happen on a phone.
+
+The [recurring alarm experiment](heartbeats/README.md) stays in the replay. Moving a batch
+earlier eliminated six timer expiries in two scenarios. In one, the CPU would already
+have been awake at the original deadline and the new timing increased modeled radio
+activity from 126 to 162 seconds. Android's alarm policy remains unchanged.
+
+For a [device comparison](energy/README.md#wi-fi-and-modem-activity), separate idle and
+already-active networks, and keep successful transfers and connection continuity constant.
+Record ordinary sessions separately from forced races. Check timer starts, suspend cycles,
+radio active time, and rail energy per completed transfer where the device reports them.
+
 ## Wi-Fi and cellular activity
 
 The [cellular study](cellular-study.md) covers concurrent clock updates during
