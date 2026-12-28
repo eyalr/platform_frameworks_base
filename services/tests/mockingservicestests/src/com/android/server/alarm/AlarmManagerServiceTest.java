@@ -214,6 +214,7 @@ import java.util.Random;
 import java.util.TimeZone;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongConsumer;
 
 @Presubmit
@@ -302,6 +303,9 @@ public final class AlarmManagerServiceTest {
         private long mElapsed;
         boolean mExpired;
         private int mType;
+        private long mWakeupElapsed;
+        private long mNonWakeupElapsed;
+        private int mWakeupDisarms;
         private int mFlags; // Flags used to decide what needs to be evaluated.
 
         synchronized long getElapsed() {
@@ -311,6 +315,31 @@ public final class AlarmManagerServiceTest {
         synchronized void set(int type, long millisElapsed) {
             mType = type;
             mElapsed = millisElapsed;
+            switch (type) {
+                case ELAPSED_REALTIME_WAKEUP:
+                    mWakeupElapsed = millisElapsed;
+                    break;
+                case ELAPSED_REALTIME:
+                    mNonWakeupElapsed = millisElapsed;
+                    break;
+            }
+        }
+
+        synchronized void disarmWakeup() {
+            mWakeupElapsed = 0;
+            mWakeupDisarms++;
+        }
+
+        synchronized long getWakeupElapsed() {
+            return mWakeupElapsed;
+        }
+
+        synchronized long getNonWakeupElapsed() {
+            return mNonWakeupElapsed;
+        }
+
+        synchronized int getWakeupDisarms() {
+            return mWakeupDisarms;
         }
 
         synchronized int getType() {
@@ -368,8 +397,16 @@ public final class AlarmManagerServiceTest {
         }
 
         @Override
-        void setAlarm(int type, long millis) {
+        boolean setAlarm(int type, long millis) {
             mTestTimer.set(type, millis);
+            return true;
+        }
+
+        @Override
+        boolean disarmAlarm(int type) {
+            assertEquals(ELAPSED_REALTIME_WAKEUP, type);
+            mTestTimer.disarmWakeup();
+            return true;
         }
 
         @Override
@@ -1097,6 +1134,91 @@ public final class AlarmManagerServiceTest {
 
         mService.removeLocked(pi8, null, REMOVE_REASON_UNDEFINED);
         assertEquals(mNowElapsedTest + 9, mTestTimer.getElapsed());
+    }
+
+    @Test
+    public void cancelLastWakeupDisarmsOnlyWakeupTimer() {
+        final PendingIntent wakeup = getNewMockPendingIntent();
+        final long wakeupTime = mNowElapsedTest + 10_000;
+        final long nonWakeupTime = wakeupTime + 10_000;
+        setTestAlarm(ELAPSED_REALTIME_WAKEUP, wakeupTime, wakeup);
+        setTestAlarm(ELAPSED_REALTIME, nonWakeupTime, getNewMockPendingIntent());
+        assertEquals(wakeupTime, mTestTimer.getWakeupElapsed());
+
+        mService.removeImpl(wakeup, null);
+
+        assertEquals(0, mTestTimer.getWakeupElapsed());
+        assertEquals(1, mTestTimer.getWakeupDisarms());
+        assertEquals(nonWakeupTime, mTestTimer.getNonWakeupElapsed());
+    }
+
+    @Test
+    public void replaceLastWakeupKeepsWakeupTimerArmed() {
+        final PendingIntent wakeup = getNewMockPendingIntent();
+        final long wakeupTime = mNowElapsedTest + 10_000;
+        final long newWakeupTime = wakeupTime + 10_000;
+        setTestAlarm(ELAPSED_REALTIME_WAKEUP, wakeupTime, wakeup);
+
+        setTestAlarm(ELAPSED_REALTIME_WAKEUP, newWakeupTime, wakeup);
+
+        assertEquals(newWakeupTime, mTestTimer.getWakeupElapsed());
+        assertEquals(0, mTestTimer.getWakeupDisarms());
+    }
+
+    @Test
+    public void cancelWakeupLeavesUserStartScheduled() {
+        final PendingIntent wakeup = getNewMockPendingIntent();
+        final long userStartTime = mNowElapsedTest + 10_000;
+        final long wakeupTime = userStartTime + 10_000;
+        mService.mUserWakeupStore = mock(UserWakeupStore.class);
+        when(mService.mUserWakeupStore.getNextWakeupTime()).thenReturn(userStartTime);
+        setTestAlarm(ELAPSED_REALTIME_WAKEUP, wakeupTime, wakeup);
+
+        mService.removeImpl(wakeup, null);
+
+        assertEquals(userStartTime, mTestTimer.getWakeupElapsed());
+        assertEquals(0, mTestTimer.getWakeupDisarms());
+    }
+
+    @Test
+    public void replaceAlarmClockWithNonWakeupDisarmsRetiredUserStart() {
+        final PendingIntent operation = getNewMockPendingIntent();
+        final long userStartTime = mNowElapsedTest + 10_000;
+        final long clockTime = mNowRtcTest + 20_000;
+        final long nonWakeupTime = mNowElapsedTest + 30_000;
+        final AtomicLong userWakeup = new AtomicLong(userStartTime);
+        mService.mUserWakeupStore = mock(UserWakeupStore.class);
+        when(mService.mUserWakeupStore.getNextWakeupTime())
+                .thenAnswer(invocation -> userWakeup.get());
+        doAnswer(invocation -> {
+            userWakeup.set(-1);
+            return null;
+        }).when(mService.mUserWakeupStore).removeUserWakeup(TEST_CALLING_USER);
+        doReturn(true).when(mService).shouldAddWakeupForUser(TEST_CALLING_USER);
+        when(mActivityManagerInternal.isUserRunning(TEST_CALLING_USER, 0)).thenReturn(true);
+        final AlarmManager.AlarmClockInfo alarmClock =
+                new AlarmManager.AlarmClockInfo(clockTime, operation);
+
+        mService.setImpl(RTC_WAKEUP, clockTime, WINDOW_EXACT, 0, operation, null, "test",
+                FLAG_STANDALONE, null, alarmClock, TEST_CALLING_UID, TEST_CALLING_PACKAGE, null, 0);
+        assertEquals(userStartTime, mTestTimer.getWakeupElapsed());
+
+        setTestAlarm(ELAPSED_REALTIME, nonWakeupTime, operation);
+
+        assertEquals(0, mTestTimer.getWakeupElapsed());
+        assertEquals(1, mTestTimer.getWakeupDisarms());
+        assertEquals(nonWakeupTime, mTestTimer.getNonWakeupElapsed());
+    }
+
+    @Test
+    public void elapsedWakeupSkipsDisarm() throws Exception {
+        final long wakeupTime = mNowElapsedTest + 10_000;
+        setTestAlarm(ELAPSED_REALTIME_WAKEUP, wakeupTime, getNewMockPendingIntent());
+
+        mNowElapsedTest = wakeupTime;
+        mTestTimer.expire(1 << ELAPSED_REALTIME_WAKEUP);
+
+        assertEquals(0, mTestTimer.getWakeupDisarms());
     }
 
     private void testQuotasDeferralOnSet(LongConsumer alarmSetter, int quota, long window)

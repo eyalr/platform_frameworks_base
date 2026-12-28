@@ -2137,7 +2137,9 @@ public class AlarmManagerService extends SystemService {
             return;
         }
         final int callerProcState = mActivityManagerInternal.getUidProcessState(callingUid);
-        removeLocked(operation, directReceiver, REMOVE_REASON_UNDEFINED);
+        // Reprogram the kernel once after the replacement alarm is in the store.
+        removeAlarmsInternalLocked(b -> b.matches(operation, directReceiver),
+                REMOVE_REASON_UNDEFINED, false /* reschedule */);
         incrementAlarmCount(a.uid);
         setImplLocked(a);
         MetricsHelper.pushAlarmScheduled(a, callerProcState);
@@ -2440,8 +2442,8 @@ public class AlarmManagerService extends SystemService {
         adjustDeliveryTimeBasedOnBatterySaver(a);
         adjustDeliveryTimeBasedOnBucketLocked(a);
         mAlarmStore.add(a);
-        rescheduleKernelAlarmsLocked();
         updateNextAlarmClockLocked();
+        rescheduleKernelAlarmsLocked();
     }
 
     /**
@@ -3655,20 +3657,16 @@ public class AlarmManagerService extends SystemService {
                         formatNextAlarm(getContext(), alarmClock, userId));
             }
             mNextAlarmClockForUser.put(userId, alarmClock);
-            if (mStartUserBeforeScheduledAlarms) {
-                if (shouldAddWakeupForUser(userId)) {
-                    mUserWakeupStore.addUserWakeup(userId, convertToElapsed(
-                            mNextAlarmClockForUser.get(userId).getTriggerTime(), RTC));
-                }
+            if (mUserWakeupStore != null && shouldAddWakeupForUser(userId)) {
+                mUserWakeupStore.addUserWakeup(userId, convertToElapsed(
+                        mNextAlarmClockForUser.get(userId).getTriggerTime(), RTC));
             }
         } else {
             if (DEBUG_ALARM_CLOCK) {
                 Log.v(TAG, "Next AlarmClockInfoForUser(" + userId + "): None");
             }
-            if (mStartUserBeforeScheduledAlarms) {
-                if (mActivityManagerInternal.isUserRunning(userId, 0)) {
-                    mUserWakeupStore.removeUserWakeup(userId);
-                }
+            if (mUserWakeupStore != null && mActivityManagerInternal.isUserRunning(userId, 0)) {
+                mUserWakeupStore.removeUserWakeup(userId);
             }
             mNextAlarmClockForUser.remove(userId);
         }
@@ -3747,22 +3745,33 @@ public class AlarmManagerService extends SystemService {
         // prior to that which contains no wakeups, we schedule that as well.
         final long nowElapsed = mInjector.getElapsedRealtimeMillis();
         long nextNonWakeup = 0;
+        long nextWakeup = 0;
         if (mAlarmStore.size() > 0) {
-            long firstWakeup = mAlarmStore.getNextWakeupDeliveryTime();
-            if (mStartUserBeforeScheduledAlarms && mUserWakeupStore != null) {
+            nextWakeup = mAlarmStore.getNextWakeupDeliveryTime();
+            if (mUserWakeupStore != null) {
                 final long firstUserWakeup = mUserWakeupStore.getNextWakeupTime();
-                if (firstUserWakeup >= 0 && firstUserWakeup < firstWakeup) {
-                    firstWakeup = firstUserWakeup;
+                if (firstUserWakeup >= 0 && firstUserWakeup < nextWakeup) {
+                    nextWakeup = firstUserWakeup;
                 }
             }
             final long first = mAlarmStore.getNextDeliveryTime();
-            if (firstWakeup != 0) {
-                mNextWakeup = firstWakeup;
-                mNextWakeUpSetAt = nowElapsed;
-                setLocked(ELAPSED_REALTIME_WAKEUP, firstWakeup);
-            }
-            if (first != firstWakeup) {
+            if (first != nextWakeup) {
                 nextNonWakeup = first;
+            }
+        }
+        if (nextWakeup != 0) {
+            if (setLocked(ELAPSED_REALTIME_WAKEUP, nextWakeup)) {
+                mNextWakeup = nextWakeup;
+                mNextWakeUpSetAt = nowElapsed;
+            }
+        } else if (mNextWakeup != 0) {
+            // A one-shot timer is already disarmed once its deadline has elapsed.
+            // An expiry already reported by epoll still needs normal alarm evaluation.
+            if (mNextWakeup <= nowElapsed || !mInjector.isAlarmDriverPresent()) {
+                mNextWakeup = 0;
+            } else if (!hasUserWakeupByLocked(mNextWakeup)
+                    && mInjector.disarmAlarm(ELAPSED_REALTIME_WAKEUP)) {
+                mNextWakeup = 0;
             }
         }
         if (mPendingNonWakeupAlarms.size() > 0) {
@@ -3775,6 +3784,15 @@ public class AlarmManagerService extends SystemService {
             mNextNonWakeUpSetAt = nowElapsed;
             setLocked(ELAPSED_REALTIME, nextNonWakeup);
         }
+    }
+
+    @GuardedBy("mLock")
+    private boolean hasUserWakeupByLocked(long elapsedDeadline) {
+        if (mUserWakeupStore == null) {
+            return false;
+        }
+        final long userWakeup = mUserWakeupStore.getNextWakeupTime();
+        return userWakeup >= 0 && userWakeup <= elapsedDeadline;
     }
 
     /**
@@ -3806,6 +3824,12 @@ public class AlarmManagerService extends SystemService {
 
     @GuardedBy("mLock")
     private void removeAlarmsInternalLocked(Predicate<Alarm> whichAlarms, int reason) {
+        removeAlarmsInternalLocked(whichAlarms, reason, true /* reschedule */);
+    }
+
+    @GuardedBy("mLock")
+    private void removeAlarmsInternalLocked(Predicate<Alarm> whichAlarms, int reason,
+            boolean reschedule) {
         final long nowRtc = mInjector.getCurrentTimeMillis();
         final long nowElapsed = mInjector.getElapsedRealtimeMillis();
 
@@ -3867,8 +3891,10 @@ public class AlarmManagerService extends SystemService {
                 mAlarmStore.updateAlarmDeliveries(
                         alarm -> adjustDeliveryTimeBasedOnDeviceIdle(alarm));
             }
-            rescheduleKernelAlarmsLocked();
-            updateNextAlarmClockLocked();
+            if (reschedule) {
+                updateNextAlarmClockLocked();
+                rescheduleKernelAlarmsLocked();
+            }
         }
     }
 
@@ -4000,16 +4026,15 @@ public class AlarmManagerService extends SystemService {
         return false;
     }
 
-    private void setLocked(int type, long when) {
+    private boolean setLocked(int type, long when) {
         if (mInjector.isAlarmDriverPresent()) {
-            mInjector.setAlarm(type, when);
-        } else {
-            Message msg = Message.obtain();
-            msg.what = AlarmHandler.ALARM_EVENT;
-
-            mHandler.removeMessages(msg.what);
-            mHandler.sendMessageAtTime(msg, when);
+            return mInjector.setAlarm(type, when);
         }
+        Message msg = Message.obtain();
+        msg.what = AlarmHandler.ALARM_EVENT;
+
+        mHandler.removeMessages(msg.what);
+        return mHandler.sendMessageAtTime(msg, when);
     }
 
     static final void dumpAlarmList(IndentingPrintWriter ipw, ArrayList<Alarm> list,
@@ -4064,6 +4089,7 @@ public class AlarmManagerService extends SystemService {
     private static native long init();
     private static native void close(long nativeData);
     private static native int set(long nativeData, int type, long seconds, long nanoseconds);
+    private static native int disarm(long nativeData, int type);
     private static native int waitForAlarm(long nativeData);
     private static native long getNextAlarm(long nativeData, int type);
 
@@ -4243,7 +4269,7 @@ public class AlarmManagerService extends SystemService {
             return mNativeData != 0;
         }
 
-        void setAlarm(int type, long millis) {
+        boolean setAlarm(int type, long millis) {
             // The kernel never triggers alarms with negative wakeup times
             // so we ensure they are positive.
             final long alarmSeconds, alarmNanoseconds;
@@ -4263,6 +4289,16 @@ public class AlarmManagerService extends SystemService {
                         + " type=" + type + " @ (" + alarmSeconds + "," + alarmNanoseconds
                         + "), ret = " + result + " = " + Os.strerror(result));
             }
+            return result == 0;
+        }
+
+        boolean disarmAlarm(int type) {
+            final int result = AlarmManagerService.disarm(mNativeData, type);
+            if (result != 0) {
+                Slog.wtf(TAG, "Unable to disarm kernel alarm, type=" + type
+                        + ", ret = " + result + " = " + Os.strerror(result));
+            }
+            return result == 0;
         }
 
         int getCallingUid() {

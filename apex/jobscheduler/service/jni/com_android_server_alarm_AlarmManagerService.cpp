@@ -81,6 +81,7 @@ public:
     ~AlarmImpl();
 
     int set(int type, struct timespec *ts);
+    int disarm(int type);
     int waitForAlarm();
     int getTime(int type, struct itimerspec *spec);
 
@@ -117,6 +118,18 @@ int AlarmImpl::set(int type, struct timespec *ts)
     memcpy(&spec.it_value, ts, sizeof(spec.it_value));
 
     return timerfd_settime(fds[type], TFD_TIMER_ABSTIME, &spec, NULL);
+}
+
+int AlarmImpl::disarm(int type)
+{
+    // The extra timerfd is reserved for RTC changes.
+    if (static_cast<size_t>(type) >= ANDROID_ALARM_TYPE_COUNT) {
+        errno = EINVAL;
+        return -1;
+    }
+
+    const struct itimerspec spec = {};
+    return timerfd_settime(fds[type], TFD_TIMER_ABSTIME, &spec, nullptr);
 }
 
 int AlarmImpl::getTime(int type, struct itimerspec *spec)
@@ -276,6 +289,13 @@ static jint android_server_alarm_AlarmManagerService_set(JNIEnv*, jobject, jlong
     return result >= 0 ? 0 : errno;
 }
 
+static jint android_server_alarm_AlarmManagerService_disarm(JNIEnv*, jobject, jlong nativeData,
+                                                            jint type)
+{
+    AlarmImpl *impl = reinterpret_cast<AlarmImpl *>(nativeData);
+    return impl->disarm(type) == 0 ? 0 : errno;
+}
+
 static jint android_server_alarm_AlarmManagerService_waitForAlarm(JNIEnv*, jobject, jlong nativeData)
 {
     AlarmImpl *impl = reinterpret_cast<AlarmImpl *>(nativeData);
@@ -300,6 +320,7 @@ static const JNINativeMethod sMethods[] = {
     {"init", "()J", (void*)android_server_alarm_AlarmManagerService_init},
     {"close", "(J)V", (void*)android_server_alarm_AlarmManagerService_close},
     {"set", "(JIJJ)I", (void*)android_server_alarm_AlarmManagerService_set},
+    {"disarm", "(JI)I", (void*)android_server_alarm_AlarmManagerService_disarm},
     {"waitForAlarm", "(J)I", (void*)android_server_alarm_AlarmManagerService_waitForAlarm},
     {"getNextAlarm", "(JI)J", (void*)android_server_alarm_AlarmManagerService_getNextAlarm},
 };
