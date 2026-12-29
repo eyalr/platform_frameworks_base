@@ -22,7 +22,7 @@ public final class StoreBenchmark {
     static long alarmVisits;
 
     private enum Pattern { NONE, SPARSE, MIXED, OVERLAP }
-    private enum Action { READ, FAR, CLOSE, CHURN, POLICY, POLICY_NOOP }
+    private enum Action { READ, FAR, CLOSE, CHURN, POLICY, POLICY_FAR, POLICY_MANY, POLICY_NOOP }
 
     private record Scenario(String name, int size, Pattern pattern, Action action) {
         int operations(int updates) {
@@ -43,6 +43,8 @@ public final class StoreBenchmark {
             if (size == 128 || size == 2048) {
                 scenarios.add(new Scenario("churn", size, Pattern.SPARSE, Action.CHURN));
                 scenarios.add(new Scenario("policy-change", size, Pattern.MIXED, Action.POLICY));
+                scenarios.add(new Scenario("policy-far", size, Pattern.MIXED, Action.POLICY_FAR));
+                scenarios.add(new Scenario("policy-many", size, Pattern.MIXED, Action.POLICY_MANY));
                 scenarios.add(new Scenario("policy-noop", size, Pattern.MIXED, Action.POLICY_NOOP));
             }
         }
@@ -116,20 +118,45 @@ public final class StoreBenchmark {
                     checksum = deadlines(store, checksum);
                 }
                 break;
+            case POLICY_MANY:
+                // Apply and release a common delay to a group of alarms, creating ties.
+                for (int i = 0; i < operations; i++) {
+                    long until = (i & 1) == 0 ? BASE + scenario.size * 200L : BASE;
+                    boolean changed = store.updateAlarmDeliveries(alarm -> {
+                        if (alarm.id % 8 != 0) {
+                            return false;
+                        }
+                        long start = Math.max(until, BASE + 200L * alarm.id);
+                        if (alarm.first == start) {
+                            return false;
+                        }
+                        alarm.first = start;
+                        alarm.last = start + 100;
+                        return true;
+                    });
+                    checksum = deadlines(store, checksum * 31 + (changed ? 1 : 0));
+                }
+                break;
             case POLICY:
+            case POLICY_FAR:
             case POLICY_NOOP:
+                int target = scenario.action == Action.POLICY_FAR ? scenario.size - 1 : 0;
                 for (int i = 0; i < operations; i++) {
                     // Include a max-only change and an effective earliest-time change.
                     long first = scenario.action == Action.POLICY && i % 3 == 2
                             ? BASE + 350 : BASE;
                     long last = scenario.action == Action.POLICY && i % 3 != 0
                             ? first + 120 : policyLast;
+                    // The far-end entry changes places on every update, forcing a late re-sort.
+                    long start = scenario.action == Action.POLICY_FAR
+                            ? BASE + 200L * target - 350 * (i & 1) : first;
+                    long end = scenario.action == Action.POLICY_FAR ? start + 120 : last;
                     boolean changed = store.updateAlarmDeliveries(alarm -> {
-                        if (alarm.id != 0 || (alarm.first == first && alarm.last == last)) {
+                        if (alarm.id != target || (alarm.first == start && alarm.last == end)) {
                             return false;
                         }
-                        alarm.first = first;
-                        alarm.last = last;
+                        alarm.first = start;
+                        alarm.last = end;
                         return true;
                     });
                     checksum = deadlines(store, checksum * 31 + (changed ? 1 : 0));

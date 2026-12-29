@@ -76,7 +76,9 @@ final class RandomEvents {
             for (var a : group) end.add("b" + a.operation.id + "@" + a.earliest);
         return seed + "," + r.reschedules + "," + r.queries + "," + r.wakeupSets + ","
                 + r.nonwakeupSets + "," + wakes + "," + non + "," + r.sends + ","
-                + String.join(";", r.deliveries) + "," + String.join(";", end) + "," + events;
+                + String.join(";", r.deliveries) + "," + String.join(";", end) + "," + events
+                + "," + r.mAlarmStore.wakeScans + "," + r.mAlarmStore.allScans
+                + "," + r.mAlarmStore.wakeVisits + "," + r.mAlarmStore.allVisits;
     }
     public static void main(String[] args) {
         int start = args.length > 1 ? Integer.parseInt(args[1]) : 0;

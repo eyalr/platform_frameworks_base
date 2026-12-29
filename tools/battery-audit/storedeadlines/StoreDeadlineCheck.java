@@ -3,6 +3,9 @@ package com.android.server.alarm;
 import static android.app.AlarmManager.FLAG_STANDALONE;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.ConcurrentModificationException;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Random;
@@ -284,6 +287,60 @@ public final class StoreDeadlineCheck {
                 random.nextInt(5) == 0);
     }
 
+    private void policyOrder(long seed) {
+        Random random = new Random(seed);
+        // Compare every move to a full stable sort, including equal times, repeated instances
+        // and long moves in both directions. The public view reverses internal storage order.
+        ArrayList<Alarm> expected = new ArrayList<>();
+        for (int i = 0; i < 128; i++) {
+            long start = 1 + random.nextInt(32);
+            expected.add(alarm(start, start, false, 0, false));
+        }
+        expected.add(expected.get(0));
+        Comparator<Alarm> order = Comparator.comparingLong(Alarm::getWhenElapsed).reversed();
+        store.addAll(expected);
+        expected.sort(order);
+        for (int step = 0; step < 4096; step++) {
+            context = "stable policy order at step " + step;
+            Alarm target = expected.get(random.nextInt(expected.size()));
+            long when = 1 + random.nextInt(32);
+            boolean changed = target.first != when;
+            require(store.updateAlarmDeliveries(a -> {
+                if (a != target || a.first == when) {
+                    return false;
+                }
+                a.first = a.last = when;
+                return true;
+            }) == changed, "wrong change result");
+            expected.sort(order);
+            ArrayList<Alarm> actual = store.asList();
+            Collections.reverse(actual);
+            require(actual.equals(expected), "policy order differs");
+            require(store.getNextDeliveryTime() == expected.get(expected.size() - 1).last,
+                    "wrong deadline after policy update");
+        }
+        require(store.removePendingAlarms(32).equals(expected), "burst delivery order differs");
+        checkState(true);
+    }
+
+    private void policyMutation() {
+        context = "structural change inside policy callback";
+        store.add(alarm(20, 20, false, 0, false));
+        store.add(alarm(10, 10, false, 0, false));
+        try {
+            store.updateAlarmDeliveries(a -> {
+                if (store.size() == 2) {
+                    store.add(alarm(30, 30, false, 0, false));
+                }
+                return false;
+            });
+            throw new AssertionError("policy traversal silently skipped an entry");
+        } catch (ConcurrentModificationException expected) {
+            store.remove(a -> true);
+        }
+        checkState(false);
+    }
+
     private void randomSequence(long seed, int steps) {
         Random random = new Random(seed);
         for (int step = 0; step < steps; step++) {
@@ -330,6 +387,8 @@ public final class StoreDeadlineCheck {
         int steps = Integer.parseInt(args[1]);
         StoreDeadlineCheck check = new StoreDeadlineCheck();
         check.boundaries();
+        check.policyOrder(seed);
+        check.policyMutation();
         check.randomSequence(seed, steps);
         System.out.printf(
                 "seed=%d steps=%d reads=%d add=%d addAll=%d remove=%d callbacks=%d "

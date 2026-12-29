@@ -47,6 +47,8 @@ def replay_store(java):
         extract(java, "public boolean updateAlarmDeliveries("),
         extract(java, "public Alarm getNextWakeFromIdleAlarm("),
     ])
+    if "private void repositionAlarm(" in java:
+        members.append(extract(java, "private void repositionAlarm("))
     if "public boolean hasAlarmDueBy(" in java:
         members.append(extract(java, "public boolean hasAlarmDueBy("))
     return "\n".join(members)

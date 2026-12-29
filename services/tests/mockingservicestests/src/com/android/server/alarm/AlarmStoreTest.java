@@ -44,6 +44,7 @@ import org.junit.runners.Parameterized.Parameter;
 import org.junit.runners.Parameterized.Parameters;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 
 @Presubmit
 @RunWith(Parameterized.class)
@@ -257,6 +258,49 @@ public class AlarmStoreTest {
     }
 
     @Test
+    public void ordinaryDeadlineUsesLatestTimeAcrossInsertionsAndCancellations() {
+        final Alarm saturated = createAlarm(Long.MAX_VALUE - 10, 20);
+        final Alarm tight = createAlarm(10, 100);
+        final Alarm flexible = createAlarm(5, 200);
+        final Alarm zero = createAlarm(0, 0);
+
+        mAlarmStore.add(saturated);
+        assertEquals(Long.MAX_VALUE, mAlarmStore.getNextDeliveryTime());
+        mAlarmStore.add(tight);
+        assertEquals(110, mAlarmStore.getNextDeliveryTime());
+        mAlarmStore.add(flexible);
+        assertEquals(110, mAlarmStore.getNextDeliveryTime());
+        mAlarmStore.remove(flexible::equals);
+        assertEquals(110, mAlarmStore.getNextDeliveryTime());
+
+        mAlarmStore.add(zero);
+        assertEquals(0, mAlarmStore.getNextDeliveryTime());
+        mAlarmStore.remove(zero::equals);
+        assertEquals(110, mAlarmStore.getNextDeliveryTime());
+        mAlarmStore.remove(tight::equals);
+        assertEquals(Long.MAX_VALUE, mAlarmStore.getNextDeliveryTime());
+        mAlarmStore.remove(saturated::equals);
+        assertEquals(0, mAlarmStore.getNextDeliveryTime());
+    }
+
+    @Test
+    public void zeroStartWakeupInsertionAndCancellationRefreshCachedWakeupDeadline() {
+        final Alarm later = createWakeupAlarm(1_000, 0, 0);
+        final Alarm flexible = createWakeupAlarm(0, 100, 0);
+        final Alarm exact = createWakeupAlarm(0, 0, 0);
+        addAlarmsToStore(later, flexible);
+        assertEquals(100, mAlarmStore.getNextWakeupDeliveryTime());
+
+        // Inserting the exact alarm before the flexible alarm causes the reverse scan to
+        // encounter the flexible alarm first, then reset the wakeup deadline to zero.
+        mAlarmStore.add(exact);
+        assertEquals(1_000, mAlarmStore.getNextWakeupDeliveryTime());
+
+        mAlarmStore.remove(exact::equals);
+        assertEquals(100, mAlarmStore.getNextWakeupDeliveryTime());
+    }
+
+    @Test
     public void addAllRefreshesCachedDeadlines() {
         mAlarmStore.add(createWakeupAlarm(Long.MAX_VALUE, 0, 0));
         assertEquals(Long.MAX_VALUE, mAlarmStore.getNextDeliveryTime());
@@ -311,6 +355,33 @@ public class AlarmStoreTest {
             return true;
         });
         assertEquals(7, mAlarmStore.getNextDeliveryTime());
+    }
+
+    @Test
+    public void singleAlarmPolicyChangePreservesStableOrder() {
+        final Alarm later1 = createAlarm(40, 0);
+        final Alarm later2 = createAlarm(40, 0);
+        final Alarm middle = createAlarm(30, 0);
+        final Alarm changed = createAlarm(20, 0);
+        final Alarm earlier1 = createAlarm(10, 0);
+        final Alarm earlier2 = createAlarm(10, 0);
+        mAlarmStore.addAll(new ArrayList<>(Arrays.asList(
+                later1, later2, middle, changed, earlier1, earlier2)));
+
+        assertTrue(mAlarmStore.updateAlarmDeliveries(
+                a -> a == changed && a.setPolicyElapsed(Alarm.REQUESTER_POLICY_INDEX, 40)));
+        assertEquals(Arrays.asList(earlier2, earlier1, middle, changed, later2, later1),
+                mAlarmStore.asList());
+
+        assertTrue(mAlarmStore.updateAlarmDeliveries(
+                a -> a == changed && a.setPolicyElapsed(Alarm.REQUESTER_POLICY_INDEX, 39)));
+        assertEquals(Arrays.asList(earlier2, earlier1, middle, changed, later2, later1),
+                mAlarmStore.asList());
+
+        assertTrue(mAlarmStore.updateAlarmDeliveries(
+                a -> a == changed && a.setPolicyElapsed(Alarm.REQUESTER_POLICY_INDEX, 10)));
+        assertEquals(Arrays.asList(earlier2, earlier1, changed, middle, later2, later1),
+                mAlarmStore.asList());
     }
 
     @Test

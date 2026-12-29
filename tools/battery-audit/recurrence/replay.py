@@ -15,9 +15,32 @@ sys.path.insert(0, str(HERE.parent / "alarms"))
 from store_source import replay_store
 
 
-def compile_replay(tree, target):
+def count_deadline_reads(store):
+    # Instrument only the behavioral replay. Keep timings free of counters.
+    for prefix, suffix in (("wake", "Wakeup"), ("all", "")):
+        getter = definition(store, rf"public long getNext{suffix}DeliveryTime\(")
+        entry = "final long start = mStatLogger.getTime();"
+        if entry not in getter or "mAlarms.get(" not in getter:
+            raise ValueError("Deadline counter targets changed")
+        counted = getter.replace(entry, f"{prefix}Scans++; {entry}").replace(
+            "mAlarms.get(", f"{prefix}Read(")
+        store = store.replace(getter, counted)
+        store += f"""
+    int {prefix}Scans, {prefix}Visits;
+    Alarm {prefix}Read(int index) {{
+        {prefix}Visits++;
+        return mAlarms.get(index);
+    }}
+"""
+    return store
+
+
+def compile_replay(tree, target, *, count_reads=False):
     source = (tree / JAVA).read_text()
     store = (tree / JAVA.with_name("LazyAlarmStore.java")).read_text()
+    methods = replay_store(store)
+    if count_reads:
+        methods = count_deadline_reads(methods)
     service = [reschedule_methods(source)]
     for signature in (
         r"(?:boolean|void) setLocked\(",
@@ -68,7 +91,7 @@ def compile_replay(tree, target):
                          "    static final long MIN_FUZZABLE_INTERVAL"))
     fixture = ((HERE / "RecurrenceReplay.java.in").read_text()
                .replace("@SERVICE_METHODS@", "\n".join(service))
-               .replace("@STORE_METHODS@", replay_store(store))
+               .replace("@STORE_METHODS@", methods)
                .replace("@INJECTOR_METHODS@", "\n".join(injector)
                         .replace("AlarmManagerService.set(", "nativeSet(")
                         .replace("AlarmManagerService.disarm(", "nativeDisarm(")))
