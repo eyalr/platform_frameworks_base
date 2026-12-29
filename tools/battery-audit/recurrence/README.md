@@ -87,3 +87,25 @@ required ten non-wakeup sets on upstream, six on the prior fork and three
 with batching. The 16-wakeup case keeps the previous scheduling order.
 These counts describe the host simulation. A timer set is a programming
 operation and does not count as a device wakeup.
+
+## Deadline scan counts
+
+Add `--scan-report /tmp/deadline-scans.csv` to the randomized comparison to
+record the number of full getter evaluations and indexed list reads inside each
+deadline scan. Hit paths return before the counters. The counter instrumentation
+is confined to the behavioral replay and is absent from CPU timings.
+
+With `25d17c2621c2f50665f80cf0eb018bc32146ff5e` as the prior tree and
+`cc82336d21c804955ec40153192f9f0d24320b2b` as the candidate, the same 60,000
+schedules produced these totals.
+
+| Metric | Prior | Candidate |
+| --- | ---: | ---: |
+| Wakeup deadline scans | 837,133 | 528,722 |
+| General deadline scans | 1,534,759 | 572,932 |
+| Entries examined in wakeup scans | 3,421,957 | 2,368,794 |
+| Entries examined in general scans | 5,744,852 | 2,040,484 |
+
+The delivery and queue records and both timer expiry sequences matched. There
+were 301,758 simulated wakeup expirations and 452,330 non-wakeup expirations
+on both versions. The lower scan count measures framework work.

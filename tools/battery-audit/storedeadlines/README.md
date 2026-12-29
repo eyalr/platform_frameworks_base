@@ -1,40 +1,78 @@
 # Alarm store deadlines
 
-`LazyAlarmStore` caches the next delivery time and the next wakeup delivery time separately. An alarm starting after the end of the current batch cannot shorten it. Adding or removing such an alarm leaves the cached deadline valid. A wakeup result of zero may mean no wakeups were found, so a new wakeup must always invalidate that result. Ordinary deliveries can reuse the wakeup deadline.
+LazyAlarmStore caches the general and wakeup deadlines separately. For the general
+deadline, every window starts no later than its own end. The earliest end therefore
+closes the first overlapping batch. An insertion can tighten this deadline directly.
+A cancellation can change the minimum only when it removes a window ending there.
 
-The store still computes deadlines using the existing scan on a miss. The duration statistics count scans, including the time to compute the result. Cache hits return before timing starts. The cache adds two long fields per store and no per-alarm fields.
+The wakeup scan uses zero both for an exact deadline and for the absence of a
+deadline. Start times at zero can make tie order matter. The cache falls back to
+the scan on ambiguous changes. Store statistics time actual scans. Cache hits
+bypass the logger.
 
-## Run the checks
+An alarm outside the current range can go directly to the appropriate end of the
+list. Equal times still use the original binary search. A policy pass visits every
+alarm and repositions a single changed entry without moving it past a tie. Multiple
+changes or repeated references use the original stable sort. When the entire due
+batch can go out together, reversing the pending list preserves dispatch order.
 
-Use Python 3 and JDK 21 on a Linux host. Run from a frameworks/base checkout with this directory. The input trees can be sparse as long as they include the alarm store and interface under `apex/jobscheduler/service/java/com/android/server/alarm`.
+## Reproduce the host comparison
+
+Use JDK 21 and Python 3.10 or later. Run from the candidate frameworks/base tree.
+The other trees need only the alarm store and interface for these checks. Choose
+an available logical CPU for taskset.
 
 ```bash
 set -e
 a=tools/battery-audit/storedeadlines
 upstream=../aosp-base
-prior=../previous-base
+prior=../published-base
 python3 "$a/check.py" "$upstream" "$prior" . --seed 824603 --steps 60000
-export JAVA_TOOL_OPTIONS="-XX:-UsePerfData -Xmx96m -XX:ActiveProcessorCount=2 -Xbatch -XX:-TieredCompilation"
-taskset -c 4 python3 "$a/benchmark.py" "$upstream" "$prior" . --trials 24 --updates 16384 > /tmp/store-raw.csv
+export JAVA_TOOL_OPTIONS="-XX:-UsePerfData -Xmx88m -XX:ActiveProcessorCount=2 -XX:+UseSerialGC -Xbatch -XX:-TieredCompilation"
+taskset -c 7 python3 "$a/benchmark.py" "$upstream" "$prior" . --rotate --trials 12 --updates 16384 > /tmp/store-raw.csv
 python3 "$a/summary.py" /tmp/store-raw.csv > /tmp/store-summary.csv
 ```
 
-Choose an available logical CPU for `taskset`. The checker compiles the full store and interface from each tree with host substitutes for Android dependencies. It checks both query orders, repeated reads, insertion, bulk addition, cancellation, partial removal callbacks, policy edits, deferred alarms, standalone delivery and the 500 ms slop boundary. It also exercises zero-time ties and maximum deadlines. Use `atest FrameworksMockingServicesTests:AlarmStoreTest` in a configured Android tree to exercise the platform tests.
+The checker compiles each complete store with host substitutes for Android
+dependencies. It exercises both query orders, bulk operations, removal callbacks,
+zero-time ties, saturation, standalone alarms, deferrals and the 500 ms boundary.
+It compares 4,096 policy moves with a full stable sort and checks structural
+mutation during the callback. For the Android test target use
+`atest FrameworksMockingServicesTests:AlarmStoreTest` in a configured platform tree.
 
-## Recorded host comparison
+## Recorded comparison
 
 | Version | frameworks/base revision |
 | --- | --- |
 | AOSP | `008444ab4b0b846a884dcbe6de97d8d5cd4e7451` |
-| Prior fork | `23ca7478ef5c91891fc3e093ff2a2fe10c3bae39` |
-| Cached deadlines | `12bd36ee8ef97026d9ebe6b4261c969085d29ad5` |
+| Prior fork with cached deadlines | `25d17c2621c2f50665f80cf0eb018bc32146ff5e` |
+| Candidate | `cc82336d21c804955ec40153192f9f0d24320b2b` |
 
-[results.csv](results.csv) contains selected columns from the 36-scenario summary. The captured run used three warm-up rounds and 24 paired trials, rotating all six version orders in one JVM. It checked equal checksums for the three stores. Each row shows the median thread CPU time per operation in nanoseconds and the median of the paired percentage changes. Negative percentages mean lower CPU. The separate medians need not have the same ratio as the paired median. The slower-than-prior column counts trials.
+[results.csv](results.csv) gives all 40 cases. Each timing JVM warms up for three
+rounds and runs 12 paired trials. The six invocation orders are balanced. With
+`--rotate`, each tree occupies each generated class name once across three JVMs.
+All three checksums must match in every trial. Each CPU column is a median of
+thread CPU nanoseconds per operation. The percentage columns are medians of
+paired differences. Negative values indicate less CPU. Separate medians can give
+a different ratio. The slower-than-prior column counts trials.
 
-Each read queries the wakeup deadline followed by the general deadline. The read-only cases vary the presence, density and overlap of wakeups. The scheduling cases insert a near or far alarm, query the deadlines, cancel it and query them again. Churn inserts and delivers an ordinary alarm before a queue with sparse wakeups, querying both deadlines after each mutation. Policy cases include a no-op and changes to the end or start of a window.
+A read queries both deadlines. The scheduling cases insert an alarm before or
+after the current range, query both deadlines, cancel the alarm and query again.
+Churn delivers an ordinary alarm before a queue with sparse wakeups. Policy
+cases cover a single edit near either end, delaying and releasing a group of
+alarms, and an unchanged pass.
 
-The operation count is capped at 16,384 and at 1,048,576 divided by queue size for reads or 262,144 divided by queue size for updates. A separate instrumented pass counts indexed accesses to the alarm list per operation, including the initial cold query after setup. It caps the count at 128 operations and excludes comparator and iterator access.
+Trials cap operations at 16,384 and at 1,048,576 divided by queue size for reads
+or 262,144 divided by queue size for updates. A separate pass counts direct
+indexed list reads for up to 128 operations including cold queries. These counts
+exclude library traversal, comparisons and iterator access. For counts specific
+to deadline scans use the [service replay](../recurrence/README.md).
 
-With 512 ordinary alarms, repeated deadline reads took 98.4% less CPU than the prior fork. Inserting and delivering ordinary alarms with sparse wakeups took 69.4% less CPU at 128 entries and 70.5% less at 2,048. The largest increases against the prior fork were 4.9% for near insertion and cancellation with one existing alarm and 4.7% for changing policies at 128 entries.
+In this run, scheduling and cancelling an earlier alarm with one alarm already
+queued took 28.0% less CPU than the prior fork. Single policy edits at 128 and
+2,048 entries used 84.6% and 87.7% less CPU. Read-only timings varied in both
+directions, with a maximum increase of 4.0%. Both deadline getters and the
+bulk setup method have identical normalized host bytecode across the two forks.
 
-The benchmark excludes Android logging overhead, Binder, the kernel alarm driver and physical suspend. It measures host CPU and store work. Physical wakeups and battery consumption require separate device measurements.
+The host checks exclude Android logging overhead, Binder, the alarm driver and
+physical suspend. A device run is required for energy and physical wakeup data.
