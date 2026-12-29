@@ -11,6 +11,8 @@ HERE = Path(__file__).resolve().parent
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(HERE.parent / "disarm"))
 from replay import JAVA, definition, reschedule_methods
+sys.path.insert(0, str(HERE.parent / "alarms"))
+from store_source import replay_store
 
 
 def compile_replay(tree, target):
@@ -52,21 +54,6 @@ def compile_replay(tree, target):
     service.append("void evaluateHandlerAlarm() {"
                    + fallback.split("{", 1)[1].replace("                    break;\n", ""))
 
-    store_methods = [definition(store, signature) for signature in (
-        r"public void add\(Alarm a\)", r"public void addAll\(",
-        r"public ArrayList<Alarm> remove\(Predicate<Alarm>",
-        r"public int size\(", r"public long getNextWakeupDeliveryTime\(",
-        r"public long getNextDeliveryTime\(", r"public ArrayList<Alarm> removePendingAlarms\(",
-        r"public boolean updateAlarmDeliveries\(", r"public Alarm getNextWakeFromIdleAlarm\(",
-    )]
-    if "public boolean hasAlarmDueBy(" in store:
-        store_methods.append(definition(store, r"public boolean hasAlarmDueBy\("))
-    store_constants = re.findall(
-        r"^    private static final (?:long ALARM_DEADLINE_SLOP|Comparator<Alarm> sDecreasingTimeOrder)"
-        r"\s*=\s*[^;]+;", store, re.M)
-    if len(store_constants) != 2:
-        raise ValueError("Could not locate the alarm store comparator and deadline slop")
-
     injector = [definition(source, r"(?:boolean|void) setAlarm\(", indent="        ")]
     if "        boolean disarmAlarm(" in source:
         injector.append(definition(source, r"boolean disarmAlarm\(", indent="        "))
@@ -81,7 +68,7 @@ def compile_replay(tree, target):
                          "    static final long MIN_FUZZABLE_INTERVAL"))
     fixture = ((HERE / "RecurrenceReplay.java.in").read_text()
                .replace("@SERVICE_METHODS@", "\n".join(service))
-               .replace("@STORE_METHODS@", "\n".join(store_constants + store_methods))
+               .replace("@STORE_METHODS@", replay_store(store))
                .replace("@INJECTOR_METHODS@", "\n".join(injector)
                         .replace("AlarmManagerService.set(", "nativeSet(")
                         .replace("AlarmManagerService.disarm(", "nativeDisarm(")))

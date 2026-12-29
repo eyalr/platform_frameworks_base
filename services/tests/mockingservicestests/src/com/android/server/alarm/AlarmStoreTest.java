@@ -160,15 +160,43 @@ public class AlarmStoreTest {
         final Alarm wakeup = createWakeupAlarm(1_000, 1_000, AlarmManager.FLAG_STANDALONE);
         mAlarmStore.add(wakeup);
         final long deadline = wakeup.getMaxWhenElapsed();
+        assertEquals(deadline, mAlarmStore.getNextDeliveryTime());
+        assertEquals(deadline, mAlarmStore.getNextWakeupDeliveryTime());
 
         assertTrue(mAlarmStore.removePendingAlarms(deadline - 501).isEmpty());
         assertEquals(1, mAlarmStore.size());
+        assertEquals(deadline, mAlarmStore.getNextDeliveryTime());
+        assertEquals(deadline, mAlarmStore.getNextWakeupDeliveryTime());
 
         final ArrayList<Alarm> pending = mAlarmStore.removePendingAlarms(deadline - 500);
         assertEquals(1, pending.size());
         assertEquals(wakeup, pending.get(0));
         assertEquals(0, mAlarmStore.size());
+        assertEquals(0, mAlarmStore.getNextDeliveryTime());
+        assertEquals(0, mAlarmStore.getNextWakeupDeliveryTime());
         assertTrue(mAlarmStore.removePendingAlarms(deadline).isEmpty());
+    }
+
+    @Test
+    public void deferredWakeupTiesRefreshCachedWakeupDeadline() {
+        final Alarm later = createWakeupAlarm(1_000, 0, 0);
+        final Alarm flexible = createWakeupAlarm(0, 100, 0);
+        final Alarm exact = createWakeupAlarm(0, 0, 0);
+        final Alarm standalone = createAlarm(ELAPSED_REALTIME, 0, 0, AlarmManager.FLAG_STANDALONE);
+        final ArrayList<Alarm> alarms = new ArrayList<>();
+        alarms.add(later);
+        alarms.add(flexible);
+        alarms.add(exact);
+        alarms.add(standalone);
+        mAlarmStore.addAll(alarms);
+        assertEquals(0, mAlarmStore.getNextDeliveryTime());
+        assertEquals(100, mAlarmStore.getNextWakeupDeliveryTime());
+
+        final ArrayList<Alarm> pending = mAlarmStore.removePendingAlarms(0);
+        assertEquals(1, pending.size());
+        assertEquals(standalone, pending.get(0));
+        assertEquals(0, mAlarmStore.getNextDeliveryTime());
+        assertEquals(1_000, mAlarmStore.getNextWakeupDeliveryTime());
     }
 
     @Test
@@ -204,6 +232,42 @@ public class AlarmStoreTest {
 
         mAlarmStore.remove(unused -> true);
         assertEquals(0, mAlarmStore.getNextWakeupDeliveryTime());
+    }
+
+    @Test
+    public void addAndRemoveRefreshCachedDeadlines() {
+        final Alarm ordinary = createAlarm(10, 0);
+        final Alarm wakeup = createWakeupAlarm(20, 0, 0);
+        mAlarmStore.add(ordinary);
+        assertEquals(10, mAlarmStore.getNextDeliveryTime());
+        assertEquals(0, mAlarmStore.getNextWakeupDeliveryTime());
+
+        mAlarmStore.add(wakeup);
+        assertEquals(10, mAlarmStore.getNextDeliveryTime());
+        assertEquals(20, mAlarmStore.getNextWakeupDeliveryTime());
+
+        final Alarm earlierWakeup = createWakeupAlarm(5, 0, 0);
+        mAlarmStore.add(earlierWakeup);
+        assertEquals(5, mAlarmStore.getNextDeliveryTime());
+        assertEquals(5, mAlarmStore.getNextWakeupDeliveryTime());
+
+        mAlarmStore.remove(earlierWakeup::equals);
+        assertEquals(10, mAlarmStore.getNextDeliveryTime());
+        assertEquals(20, mAlarmStore.getNextWakeupDeliveryTime());
+    }
+
+    @Test
+    public void addAllRefreshesCachedDeadlines() {
+        mAlarmStore.add(createWakeupAlarm(Long.MAX_VALUE, 0, 0));
+        assertEquals(Long.MAX_VALUE, mAlarmStore.getNextDeliveryTime());
+        assertEquals(Long.MAX_VALUE, mAlarmStore.getNextWakeupDeliveryTime());
+
+        final ArrayList<Alarm> alarms = new ArrayList<>();
+        alarms.add(createAlarm(10, 0));
+        alarms.add(createWakeupAlarm(20, 0, 0));
+        mAlarmStore.addAll(alarms);
+        assertEquals(10, mAlarmStore.getNextDeliveryTime());
+        assertEquals(20, mAlarmStore.getNextWakeupDeliveryTime());
     }
 
     @Test
@@ -250,9 +314,28 @@ public class AlarmStoreTest {
     }
 
     @Test
+    public void maxOnlyPolicyChangeRefreshesCachedDeadlines() {
+        final Alarm wakeup = createWakeupAlarm(100, 100, 0);
+        wakeup.setPolicyElapsed(Alarm.APP_STANDBY_POLICY_INDEX, 150);
+        mAlarmStore.add(wakeup);
+        assertEquals(200, mAlarmStore.getNextDeliveryTime());
+        assertEquals(200, mAlarmStore.getNextWakeupDeliveryTime());
+
+        assertTrue(mAlarmStore.updateAlarmDeliveries(
+                a -> a.setPolicyElapsed(Alarm.REQUESTER_POLICY_INDEX, 60)));
+        assertEquals(150, wakeup.getWhenElapsed());
+        assertEquals(160, mAlarmStore.getNextDeliveryTime());
+        assertEquals(160, mAlarmStore.getNextWakeupDeliveryTime());
+    }
+
+    @Test
     public void alarmClockRemovalListener() {
         final Runnable onRemoved = mock(Runnable.class);
-        mAlarmStore.setAlarmClockRemovalListener(onRemoved);
+        mAlarmStore.setAlarmClockRemovalListener(() -> {
+            assertEquals(0, mAlarmStore.getNextDeliveryTime());
+            assertEquals(0, mAlarmStore.getNextWakeupDeliveryTime());
+            onRemoved.run();
+        });
 
         final Alarm simpleAlarm = createAlarm(5, 0);
         final Alarm alarmClock = createAlarmClock(10);
@@ -262,6 +345,8 @@ public class AlarmStoreTest {
         mAlarmStore.remove(simpleAlarm::equals);
         verifyNoMoreInteractions(onRemoved);
 
+        assertEquals(10, mAlarmStore.getNextDeliveryTime());
+        assertEquals(10, mAlarmStore.getNextWakeupDeliveryTime());
         mAlarmStore.remove(alarmClock::equals);
         verify(onRemoved).run();
     }

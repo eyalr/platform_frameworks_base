@@ -39,9 +39,12 @@ public class LazyAlarmStore implements AlarmStore {
     @VisibleForTesting
     static final String TAG = LazyAlarmStore.class.getSimpleName();
     private static final long ALARM_DEADLINE_SLOP = 500;
+    private static final long DEADLINE_UNKNOWN = -1;
 
     private final ArrayList<Alarm> mAlarms = new ArrayList<>();
     private Runnable mOnAlarmClockRemoved;
+    private long mNextDeliveryTime = DEADLINE_UNKNOWN;
+    private long mNextWakeupDeliveryTime = DEADLINE_UNKNOWN;
 
     interface Stats {
         int GET_NEXT_DELIVERY_TIME = 0;
@@ -66,15 +69,34 @@ public class LazyAlarmStore implements AlarmStore {
             index = 0 - index - 1;
         }
         mAlarms.add(index, a);
+        invalidateDeliveryTimes(a);
     }
 
     @Override
     public void addAll(ArrayList<Alarm> alarms) {
-        if (alarms == null) {
+        if (alarms == null || alarms.isEmpty()) {
             return;
         }
         mAlarms.addAll(alarms);
         Collections.sort(mAlarms, sDecreasingTimeOrder);
+        mNextDeliveryTime = DEADLINE_UNKNOWN;
+        mNextWakeupDeliveryTime = DEADLINE_UNKNOWN;
+    }
+
+    private void invalidateDeliveryTimes(Alarm alarm) {
+        final long whenElapsed = alarm.getWhenElapsed();
+        invalidateDeliveryTime(whenElapsed);
+        // A zero wakeup deadline can also mean there were no wakeup alarms.
+        if (alarm.wakeup && (mNextWakeupDeliveryTime == 0
+                || whenElapsed <= mNextWakeupDeliveryTime)) {
+            mNextWakeupDeliveryTime = DEADLINE_UNKNOWN;
+        }
+    }
+
+    private void invalidateDeliveryTime(long whenElapsed) {
+        if (whenElapsed <= mNextDeliveryTime) {
+            mNextDeliveryTime = DEADLINE_UNKNOWN;
+        }
     }
 
     @Override
@@ -83,6 +105,7 @@ public class LazyAlarmStore implements AlarmStore {
         for (int i = mAlarms.size() - 1; i >= 0; i--) {
             if (whichAlarms.test(mAlarms.get(i))) {
                 final Alarm removed = mAlarms.remove(i);
+                invalidateDeliveryTimes(removed);
                 if (removed.alarmClock != null && mOnAlarmClockRemoved != null) {
                     mOnAlarmClockRemoved.run();
                 }
@@ -121,6 +144,9 @@ public class LazyAlarmStore implements AlarmStore {
 
     @Override
     public long getNextWakeupDeliveryTime() {
+        if (mNextWakeupDeliveryTime != DEADLINE_UNKNOWN) {
+            return mNextWakeupDeliveryTime;
+        }
         final long start = mStatLogger.getTime();
         long nextWakeup = 0;
         for (int i = mAlarms.size() - 1; i >= 0; i--) {
@@ -138,11 +164,15 @@ public class LazyAlarmStore implements AlarmStore {
             }
         }
         mStatLogger.logDurationStat(Stats.GET_NEXT_WAKEUP_DELIVERY_TIME, start);
+        mNextWakeupDeliveryTime = nextWakeup;
         return nextWakeup;
     }
 
     @Override
     public long getNextDeliveryTime() {
+        if (mNextDeliveryTime != DEADLINE_UNKNOWN) {
+            return mNextDeliveryTime;
+        }
         final long start = mStatLogger.getTime();
         final int n = mAlarms.size();
         if (n == 0) {
@@ -157,6 +187,7 @@ public class LazyAlarmStore implements AlarmStore {
             nextDelivery = Math.min(nextDelivery, a.getMaxWhenElapsed());
         }
         mStatLogger.logDurationStat(Stats.GET_NEXT_DELIVERY_TIME, start);
+        mNextDeliveryTime = nextDelivery;
         return nextDelivery;
     }
 
@@ -180,17 +211,25 @@ public class LazyAlarmStore implements AlarmStore {
             }
             mAlarms.remove(i);
             pending.add(alarm);
-            if (alarm.wakeup && alarm.getMaxWhenElapsed() <= nowElapsed + ALARM_DEADLINE_SLOP) {
-                // Using some slop as it is better to send the wakeup alarm now, rather than
-                // waking up again a short time later, just to send it.
-                sendWakeups = true;
+            if (alarm.wakeup) {
+                // Reinsertion can reorder deferred wakeups with equal trigger times.
+                mNextWakeupDeliveryTime = DEADLINE_UNKNOWN;
+                if (alarm.getMaxWhenElapsed() <= nowElapsed + ALARM_DEADLINE_SLOP) {
+                    // Using some slop as it is better to send the wakeup alarm now, rather than
+                    // waking up again a short time later, just to send it.
+                    sendWakeups = true;
+                }
             }
             if ((alarm.flags & AlarmManager.FLAG_STANDALONE) != 0) {
                 standalonesOnly = true;
             }
         }
         // With at most one alarm, there is no standalone conflict or ordering to resolve.
-        if (pending.isEmpty() || (pending.size() == 1 && (sendWakeups || !pending.get(0).wakeup))) {
+        if (pending.isEmpty()) {
+            return pending;
+        }
+        if (pending.size() == 1 && (sendWakeups || !pending.get(0).wakeup)) {
+            invalidateDeliveryTime(pending.get(0).getWhenElapsed());
             return pending;
         }
         final ArrayList<Alarm> toSend = new ArrayList<>();
@@ -211,6 +250,9 @@ public class LazyAlarmStore implements AlarmStore {
             pending.sort(sDecreasingTimeOrder);
             mAlarms.addAll(pending);
         }
+        if (!toSend.isEmpty()) {
+            invalidateDeliveryTime(toSend.get(toSend.size() - 1).getWhenElapsed());
+        }
         return toSend;
     }
 
@@ -222,6 +264,8 @@ public class LazyAlarmStore implements AlarmStore {
         }
         if (changed) {
             Collections.sort(mAlarms, sDecreasingTimeOrder);
+            mNextDeliveryTime = DEADLINE_UNKNOWN;
+            mNextWakeupDeliveryTime = DEADLINE_UNKNOWN;
         }
         return changed;
     }

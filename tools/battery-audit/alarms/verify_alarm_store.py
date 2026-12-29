@@ -2,9 +2,12 @@
 """Compare the pinned AOSP alarm store with the historical patch or a candidate file."""
 import argparse
 from pathlib import Path
-import re
 import subprocess
+import sys
 import tempfile
+
+sys.dont_write_bytecode = True
+from store_source import extract_field, store_members
 
 HERE = Path(__file__).resolve().parent
 SOURCE_PATH = Path(
@@ -13,32 +16,9 @@ SOURCE_PATH = Path(
 SOURCE_BLOB = "020b510269f8e5c9af3de756931e836028956cb3"
 
 
-def extract(java, prefix):
-    match = re.search(r"^    " + re.escape(prefix) + r".*?^    }", java, re.M | re.S)
-    if match is None:
-        raise ValueError(f"Could not extract {prefix}")
-    return match.group()
-
-
-def extract_field(java, prefix):
-    match = re.search(r"^    " + re.escape(prefix) + r"[^;]+;", java, re.M)
-    if match is None:
-        raise ValueError(f"Could not extract {prefix}")
-    return match.group()
-
-
 def host_class(name, java):
-    fields = [
-        extract_field(java, "private static final long ALARM_DEADLINE_SLOP"),
-        extract_field(java, "private final ArrayList<Alarm> mAlarms"),
-        extract_field(java, "private static final Comparator<Alarm> sDecreasingTimeOrder"),
-    ]
-    methods = [
-        extract(java, "public void add(Alarm a)"),
-        extract(java, "public void addAll(ArrayList<Alarm> alarms)"),
-        extract(java, "public ArrayList<Alarm> removePendingAlarms(long nowElapsed)"),
-    ]
-    definitions = "\n\n".join(fields + methods)
+    members = [extract_field(java, "private final ArrayList<Alarm> mAlarms")]
+    definitions = "\n\n".join(members + store_members(java))
     definitions += "\n\n    public List<Alarm> contents() { return mAlarms; }"
     return (
         f"    private static final class {name} implements Store {{\n"

@@ -11,6 +11,8 @@ import tempfile
 
 sys.dont_write_bytecode = True
 from replay import HERE, JAVA, NATIVE, definition, native_replay, reschedule_methods
+sys.path.insert(0, str(HERE.parent / "alarms"))
+from store_source import replay_store
 
 
 def generate(source, store, native, root):
@@ -63,30 +65,10 @@ def generate(source, store, native, root):
             raise ValueError("Could not extract AlarmManager's replacement sequence")
         replacement = replacement[0]
 
-    store_methods = [definition(store, signature) for signature in (
-        r"public void add\(Alarm a\)",
-        r"public void addAll\(",
-        r"public ArrayList<Alarm> remove\(Predicate<Alarm>",
-        r"public int size\(",
-        r"public long getNextWakeupDeliveryTime\(",
-        r"public long getNextDeliveryTime\(",
-        r"public ArrayList<Alarm> removePendingAlarms\(",
-        r"public boolean updateAlarmDeliveries\(",
-        r"public Alarm getNextWakeFromIdleAlarm\(",
-    )]
-    if "public boolean hasAlarmDueBy(" in store:
-        store_methods.append(definition(store, r"public boolean hasAlarmDueBy\("))
-    store_constants = re.findall(
-        r"^    private static final (?:long ALARM_DEADLINE_SLOP|Comparator<Alarm> sDecreasingTimeOrder)"
-        r"\s*=\s*[^;]+;", store, re.M
-    )
-    if len(store_constants) != 2:
-        raise ValueError("Could not extract alarm store ordering and deadline slop")
-
     java = (HERE / "NonWakeupReplay.java.in").read_text()
     (root / "NonWakeupReplay.java").write_text(java
             .replace("@SERVICE_METHODS@", "\n".join(service_methods))
-            .replace("@STORE_METHODS@", "\n".join([*store_constants, *store_methods]))
+            .replace("@STORE_METHODS@", replay_store(store))
             .replace("@INJECTOR_SET@", kernel_set.replace("AlarmManagerService.set(", "NonWakeupReplay.set("))
             .replace("@INSERT@", insert)
             .replace("@REPLACEMENT@", replacement))
